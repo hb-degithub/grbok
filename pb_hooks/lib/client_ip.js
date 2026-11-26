@@ -230,8 +230,24 @@ function clientIp(c) {
   }
 }
 
+// 2026-11-26 Task 2：TCP peer 是否命中 PB_TRUSTED_PROXY_IPS。
+// 供 stats_geo 判断「ESA 注入的 ali-* 地理头是否可以采信」：不可信 peer 自带
+// 同名头一律忽略（fail closed）。语义与 clientIp 的可信判定完全一致，但只回答
+// 「是否可信」，不参与客户端 IP 取值，也不改变 clientIp 的既有行为。
+function isTrustedPeer(c) {
+  try {
+    var h = c && c.httpContext ? c.httpContext : c;
+    var req = h.request();
+    var peer = remoteHost(req.remoteAddr);
+    return !!(peer && isTrustedProxyHost(peer));
+  } catch (_) {
+    return false;
+  }
+}
+
 module.exports = {
   clientIp: clientIp,
+  isTrustedPeer: isTrustedPeer,
   // 仅测试/诊断用的内部解析器（不参与生产取值）。
   _remoteHost: remoteHost,
   _parseIpBytes: parseIpBytes,

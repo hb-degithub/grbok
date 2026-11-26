@@ -162,8 +162,12 @@ function Assert-StaticContracts {
     $baseServicePath = Join-Path $repoRoot 'astro\src\lib\services\baseService.ts'
     $analyticsTimePath = Join-Path $hooksSource 'lib\analytics_time.js'
     $analyticsContractPath = Join-Path $hooksSource 'lib\analytics_contract.js'
+    $analyticsSchemaPath = Join-Path $hooksSource 'lib\analytics_schema.js'
+    $statsGeoPath = Join-Path $hooksSource 'lib\stats_geo.js'
+    $clientIpPath = Join-Path $hooksSource 'lib\client_ip.js'
+    $analyticsMigrationPath = Join-Path $migrationsSource '20261126183000_create_analytics_rollups.pb.js'
     $analyticsTestPath = Join-Path $repoRoot 'tests\frontend-backend\analytics_contract_test.cjs'
-    foreach ($path in @($hookPath, $libPath, $migrationPath, $geoMigrationPath, $dashboardPath, $statsServicePath, $baseServicePath, $analyticsTimePath, $analyticsContractPath, $analyticsTestPath)) {
+    foreach ($path in @($hookPath, $libPath, $migrationPath, $geoMigrationPath, $dashboardPath, $statsServicePath, $baseServicePath, $analyticsTimePath, $analyticsContractPath, $analyticsSchemaPath, $statsGeoPath, $clientIpPath, $analyticsMigrationPath, $analyticsTestPath)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing stats/friend contract file: $path" }
     }
 
@@ -281,6 +285,81 @@ function Assert-StaticContracts {
     if ($analyticsContract -match '\.(?:map|filter|forEach|reduce|some|every)\s*\(') {
         throw 'analytics_contract.js must avoid native array methods for the PB JSVM'
     }
+
+    # Task 2：私有汇总 schema、可信地理采集与公开脱敏的静态契约。
+    # 真实行为由 node scripts/test-analytics-local.mjs（隔离 PB 0.22.48）与
+    # tests/frontend-backend/analytics_schema_fixture.pb.js 验证；这里只锁定
+    # 关键实现标记不被静默删掉。
+    $analyticsSchema = Get-Content -Raw -Encoding UTF8 -LiteralPath $analyticsSchemaPath
+    foreach ($marker in @(
+        'expectSchema',
+        'analytics_daily',
+        'analytics_daily_dimensions',
+        'analytics_meta',
+        'idx_page_views_event_created',
+        'idx_page_views_post_event_created',
+        'idx_page_views_visitor_path_created',
+        "'resolved'",
+        "'unavailable'",
+        "'unresolved'",
+        'unavailable',
+        'cascadeDelete'
+    )) {
+        if ($analyticsSchema -notmatch [regex]::Escape($marker)) { throw "Missing analytics schema marker: $marker" }
+    }
+    if ($analyticsSchema -match '\$app|\$security|\$http|__hooks') {
+        throw 'analytics_schema.js must stay pure (no PocketBase globals)'
+    }
+
+    $analyticsMigration = Get-Content -Raw -Encoding UTF8 -LiteralPath $analyticsMigrationPath
+    foreach ($marker in @(
+        'analytics_daily',
+        'analytics_daily_dimensions',
+        'analytics_meta',
+        'cascadeDelete: false',
+        "'CREATE UNIQUE INDEX IF NOT EXISTS idx_analytics_daily_day",
+        'idx_page_views_event_created',
+        'idx_page_views_post_event_created',
+        'idx_page_views_visitor_path_created',
+        "name: 'geo_status'",
+        "name: 'post_id'"
+    )) {
+        if ($analyticsMigration -notmatch [regex]::Escape($marker)) { throw "Missing analytics migration marker: $marker" }
+    }
+    if ($analyticsMigration -notmatch [regex]::Escape('listRule = null')) {
+        throw 'analytics collections must lock every API rule to null'
+    }
+
+    $statsGeo = Get-Content -Raw -Encoding UTF8 -LiteralPath $statsGeoPath
+    foreach ($marker in @(
+        "require('./client_ip.js').isTrustedPeer",
+        'function statusFor',
+        'function historicalStatus',
+        "'esa_header'",
+        "'geolite2'",
+        'unavailable',
+        'unresolved'
+    )) {
+        if ($statsGeo -notmatch [regex]::Escape($marker)) { throw "Missing stats_geo trusted-geo marker: $marker" }
+    }
+    if ($statsGeo -notmatch [regex]::Escape('trustedPeer(e)')) {
+        throw 'stats_geo must gate ESA geo headers on a trusted TCP peer'
+    }
+
+    $clientIp = Get-Content -Raw -Encoding UTF8 -LiteralPath $clientIpPath
+    if ($clientIp -notmatch [regex]::Escape('function isTrustedPeer(c)')) {
+        throw 'client_ip.js must expose isTrustedPeer(c) for geo header gating'
+    }
+
+    foreach ($marker in @('function normalizePath', "normalizePath: normalizePath", "require('./analytics_schema.js')")) {
+        if ($lib -notmatch [regex]::Escape($marker)) { throw "Missing stats_lib Task 2 marker: $marker" }
+    }
+    if ($lib -match 'regions: regionRaw') {
+        throw 'public blog-stats must not rebuild geo.regions'
+    }
+    if ($lib -notmatch [regex]::Escape('analyticsContract.publicCountry')) {
+        throw 'public geo.countries must reuse the tested publicCountry suppression'
+    }
 }
 
 $resolvedRunRoot = Assert-SafeRunRoot
@@ -311,6 +390,7 @@ Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\mail_crypto.js') -Destinatio
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\client_ip.js') -Destination $libPath -Force
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_time.js') -Destination $libPath -Force
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_contract.js') -Destination $libPath -Force
+Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_schema.js') -Destination $libPath -Force
 Copy-Item -LiteralPath $fixtureSource -Destination (Join-Path $hooksPath 'stats_friend_fixture.pb.js') -Force
 
 [Environment]::SetEnvironmentVariable('MAIL_HASH_SECRET', (New-RandomSecret), 'Process')
@@ -414,50 +494,42 @@ try {
         Assert-Status $legacy7d 200 'legacy blog-stats 7d'
         if ([string]$legacy7d.Json.range -cne '7d') { throw "Unexpected legacy 7d range: $($legacy7d.Raw)" }
 
-        # 公开 geo 契约：Task 2 的 analytics 汇总迁移（20261126183000）是行为切换信号。
-        #   * 迁移前：锁定现有 /api/blog-stats 行为（countries 首位 CN 且 views>=5、
-        #     regions 首位 beijing）。
-        #   * 迁移后：直接断言最终行为（plan Task 2 Step 6）——countries 只保留
-        #     max(views,uniqueVisitors) >= 5 的队列，regions 整体移除（属性缺失、
-        #     空数组或无数值均可），不得再返回地区计数或 city。
-        # 不再无条件要求 geo.regions 非空，否则 Task 2 落地后会与最终行为直接矛盾。
-        $analyticsMigration = Join-Path $migrationsSource '20261126183000_create_analytics_rollups.pb.js'
-        $geoHardeningLanded = Test-Path -LiteralPath $analyticsMigration
+        # 公开 geo 契约（Task 2 最终行为，直接断言，不再按迁移文件名分支）：
+        #   * countries 只披露 max(views, uniqueVisitors) >= 5 的队列，且必须包含
+        #     夹具种入的 CN 队列；
+        #   * regions 整体移除：属性缺失、null 或不含数字都算通过，但不得再出现
+        #     地区计数与 city；
+        #   * 公开响应里不得出现 city 字段。
         $geoCountries = @($legacyStats.Json.geo.countries)
-        if ($geoHardeningLanded) {
-            foreach ($country in $geoCountries) {
-                $largest = [Math]::Max([int]$country.views, [int]$country.uniqueVisitors)
-                if ($largest -lt 5) {
-                    throw "public geo.countries must suppress max(views,uniqueVisitors)<5: $($legacyStats.Raw)"
+        if ($geoCountries.Count -lt 1) { throw "public geo.countries must include seeded rows: $($legacyStats.Raw)" }
+        foreach ($country in $geoCountries) {
+            $largest = [Math]::Max([int]$country.views, [int]$country.uniqueVisitors)
+            if ($largest -lt 5) {
+                throw "public geo.countries must suppress max(views,uniqueVisitors)<5: $($legacyStats.Raw)"
+            }
+        }
+        if (@($geoCountries | Where-Object { [string]$_.country -ceq 'CN' }).Count -lt 1) {
+            throw "public geo.countries must disclose the seeded CN cohort: $($legacyStats.Raw)"
+        }
+        $regionsProperty = $legacyStats.Json.geo.PSObject.Properties['regions']
+        if ($null -ne $regionsProperty -and $null -ne $regionsProperty.Value) {
+            foreach ($entry in @($regionsProperty.Value)) {
+                if ($null -eq $entry) { continue }
+                if ($entry -is [int] -or $entry -is [long] -or $entry -is [double] -or $entry -is [decimal]) {
+                    throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
                 }
-            }
-            if (@($geoCountries | Where-Object { [string]$_.country -ceq 'CN' }).Count -lt 1) {
-                throw "public geo.countries must still disclose the seeded CN cohort: $($legacyStats.Raw)"
-            }
-            $regionsProperty = $legacyStats.Json.geo.PSObject.Properties['regions']
-            if ($null -ne $regionsProperty -and $null -ne $regionsProperty.Value) {
-                foreach ($entry in @($regionsProperty.Value)) {
-                    if ($null -eq $entry) { continue }
-                    if ($entry -is [int] -or $entry -is [long] -or $entry -is [double] -or $entry -is [decimal]) {
-                        throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
-                    }
-                    if ($entry -is [System.Management.Automation.PSCustomObject]) {
-                        foreach ($property in $entry.PSObject.Properties) {
-                            $value = $property.Value
-                            if ($value -is [int] -or $value -is [long] -or $value -is [double] -or $value -is [decimal]) {
-                                throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
-                            }
+                if ($entry -is [System.Management.Automation.PSCustomObject]) {
+                    foreach ($property in $entry.PSObject.Properties) {
+                        $value = $property.Value
+                        if ($value -is [int] -or $value -is [long] -or $value -is [double] -or $value -is [decimal]) {
+                            throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
                         }
                     }
                 }
             }
-        } else {
-            if ($geoCountries.Count -lt 1) { throw "legacy geo.countries must include seeded rows: $($legacyStats.Raw)" }
-            if ([string]$geoCountries[0].country -cne 'CN') { throw "Unexpected legacy geo country: $($legacyStats.Raw)" }
-            if ([int]$geoCountries[0].views -lt 5) { throw "legacy geo views must include seeded rows: $($legacyStats.Raw)" }
-            $geoRegions = @($legacyStats.Json.geo.regions)
-            if ($geoRegions.Count -lt 1) { throw "legacy geo.regions must include seeded rows: $($legacyStats.Raw)" }
-            if ([string]$geoRegions[0].region -cne 'beijing') { throw "Unexpected legacy geo region: $($legacyStats.Raw)" }
+        }
+        if ($legacyStats.Raw -match '"city"') {
+            throw "public geo must not expose city after Task 2: $($legacyStats.Raw)"
         }
 
         $inspect = Invoke-JsonRequest -Client $client -Method GET -Url "$baseUrl/api/test/stats-friend/inspect"
