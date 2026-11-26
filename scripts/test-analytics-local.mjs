@@ -42,6 +42,7 @@ const FIXTURES = [
   { source: path.join(REPO, 'tests', 'frontend-backend', 'analytics_schema_fixture.pb.js'), target: 'analytics_schema_fixture.pb.js' },
   { source: path.join(REPO, 'tests', 'frontend-backend', 'stats_friend_fixture.pb.js'), target: 'stats_friend_fixture.pb.js' },
   { source: path.join(REPO, 'tests', 'frontend-backend', 'analytics_rollup_fixture.pb.js'), target: 'analytics_rollup_fixture.pb.js' },
+  { source: path.join(REPO, 'tests', 'frontend-backend', 'analytics_api_fixture.pb.js'), target: 'analytics_api_fixture.pb.js' },
 ];
 
 const TRUSTED_PROXY_CIDR = '10.255.2.0/24';
@@ -244,7 +245,16 @@ async function http(base, method, urlPath, { body, form, headers = {}, timeoutMs
     const text = await response.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* non-JSON response */ }
-    return { status: response.status, body: json, text: text.slice(0, 800) };
+    // 2026-11-27 Task 4：导出端点必须验证 X-Exported-Rows / X-Truncated /
+    // Content-Disposition 响应头，因此驱动需要原始 header（只读，不改变既有调用方）。
+    // rawText 保留完整响应体（CSV 导出需逐行断言），上限 2MB 防止意外巨型响应。
+    return {
+      status: response.status,
+      body: json,
+      text: text.slice(0, 800),
+      rawText: text.length > 2 * 1024 * 1024 ? text.slice(0, 2 * 1024 * 1024) : text,
+      headers: response.headers,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -302,6 +312,9 @@ class PocketBase {
         MAIL_INTERNAL_SECRET: 'local-test-mail-internal-secret-000000',
         MAIL_ARCHIVE_HMAC_SECRET: 'local-test-mail-archive-secret-0000000',
         ADMIN_AUTH_INTERNAL_SECRET: 'local-test-admin-internal-secret-000000',
+        // Task 4：drilldown / export 走真实 requireAdminStepUp，夹具按同一 secret
+        // 生成 HMAC；缺少它时所有 step-up 请求都会 fail-closed 403。
+        ADMIN_AUTH_HASH_SECRET: 'local-test-admin-hash-secret-0000000000',
         ADMIN_AUTH_RP_ID: 'localhost',
         ADMIN_AUTH_ORIGIN: `http://127.0.0.1:${this.port}`,
         MAIL_GATEWAY_ENABLED: 'false',
@@ -1459,6 +1472,564 @@ async function runRollupFlow(pb) {
   log('[rollup] PASS');
 }
 
+// ---------------------------------------------------------------- analysis API 套件（Task 4）
+
+// 固定 UA：step-up 校验把 User-Agent 纳入 HMAC 绑定，所以这里必须与夹具
+// 生成凭证时使用的值逐字一致。
+const API_UA = 'AnalyticsApiUA/1.0';
+
+// 与 pb_hooks/lib/analytics_time.js 相同的「上海自然日」平移：把 day 当作
+// UTC 日期做 ±N 天算术（+08:00 无 DST，两个口径完全等价）。
+function shiftDayLocal(day, amount) {
+  const [year, month, date] = String(day).split('-').map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1, date) + amount * 86400000);
+  const pad = (value) => (value < 10 ? `0${value}` : String(value));
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`;
+}
+
+function ratioClose(value, ratio, label) {
+  const expected = ratio.numerator / ratio.denominator;
+  assert(
+    typeof value === 'number' && Number.isFinite(value),
+    `${label} must be a finite number, got ${JSON.stringify(value)}`,
+  );
+  assert(
+    Math.abs(value - expected) < 1e-9,
+    `${label}=${value}, expected ${ratio.numerator}/${ratio.denominator}=${expected}`,
+  );
+}
+
+function apiJson(res, label) {
+  assert(res && res.status === 200, `${label} returned ${brief(res)}`);
+  assert(res.body && typeof res.body === 'object', `${label} did not return a JSON object`);
+  return res.body;
+}
+
+function apiError(res, status, code, label) {
+  assert(res && res.status === status, `${label} expected ${status}, got ${brief(res)}`);
+  const text = JSON.stringify(res.body || {}) + String(res.rawText || '');
+  assert(
+    text.indexOf(code) !== -1,
+    `${label} expected code ${code}, got ${text.slice(0, 300)}`,
+  );
+}
+
+// 公开 DTO 不得出现城市/省/访问者标识。
+function assertPublicDtoSafe(body, label) {
+  const text = JSON.stringify(body);
+  const forbidden = ['"city"', '"region"', '"visitor_hash"', '"visitorHash"', 'beijing', 'california'];
+  for (const needle of forbidden) {
+    assert(text.indexOf(needle) === -1, `${label} leaked ${needle}: ${text.slice(0, 400)}`);
+  }
+}
+
+function withoutGeneratedAt(body) {
+  const clone = JSON.parse(JSON.stringify(body));
+  if (clone.meta) delete clone.meta.generatedAt;
+  return clone;
+}
+
+async function apiCall(pb, pathAndQuery, options = {}) {
+  const headers = { 'User-Agent': API_UA, ...(options.headers || {}) };
+  if (options.token) headers.Authorization = options.token;
+  if (options.stepUp) {
+    headers['X-Admin-Step-Up'] = options.stepUp.credential;
+    headers['X-Admin-Session'] = options.stepUp.clientSession;
+    headers['X-Browser-Fingerprint'] = options.stepUp.fingerprint;
+    headers['X-Auth-Client-Time'] = new Date().toISOString();
+    headers['X-Requested-With'] = 'XMLHttpRequest';
+  }
+  return http(pb.base, 'GET', pathAndQuery, { headers, timeoutMs: options.timeoutMs || 120000 });
+}
+
+// Task 4 真实 PB 套件：统一分析接口的 raw/rollup 矩阵、公开隐私、step-up 权限
+// 与有界 CSV。期望值全部来自夹具返回的常量（种子可手算），绝不反向调用被测
+// 接口推算期望。
+async function runAnalyticsApiFlow(pb) {
+  log('\n[api] fixture setup (deterministic seed + real backfill)');
+  const setupRes = await request(pb, 'POST', '/api/test/analytics-api/setup');
+  const seed = apiJson(setupRes, 'analytics api fixture setup');
+  assert(seed.ok === true, 'analytics api fixture setup did not return ok=true');
+  const expected = seed.expected || {};
+  const posts = seed.posts || {};
+  const auth = seed.auth || {};
+  const binding = seed.binding || {};
+  const today = seed.today;
+  const d10 = seed.d10;
+  log(`  today=${today} d10=${d10} d89=${seed.d89} d150=${seed.d150}`);
+
+  function stepUpOf(credential) {
+    return {
+      credential,
+      clientSession: binding.clientSession,
+      fingerprint: binding.fingerprint,
+    };
+  }
+  const adminStepUp = stepUpOf(auth.stepUp.admin);
+  const superAdminStepUp = stepUpOf(auth.stepUp.superAdmin);
+
+  // ---------------------------------------------------------------- 30d 无筛选
+  log('[api] 30d overview: rollup full days + today raw, no double count');
+  const overview30 = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=30d'),
+    '30d overview',
+  );
+  const e30 = expected.range30d;
+  assert(overview30.meta.range === '30d', `30d meta.range=${overview30.meta.range}`);
+  assert(overview30.coverage.mode === 'mixed-daily', `30d coverage.mode=${overview30.coverage.mode}`);
+  assert(overview30.coverage.detail === 'available', `30d coverage.detail=${overview30.coverage.detail}`);
+  assert(overview30.coverage.partial === false, '30d coverage.partial must be false for a fully covered window');
+  assert(
+    Array.isArray(overview30.coverage.missingDays) && overview30.coverage.missingDays.length === 0,
+    `30d missingDays=${JSON.stringify(overview30.coverage.missingDays)}`,
+  );
+  assert(overview30.coverage.timezone === 'Asia/Shanghai', `30d timezone=${overview30.coverage.timezone}`);
+  assert(overview30.coverage.rawFromDay === seed.d89, `rawFromDay=${overview30.coverage.rawFromDay}, expected ${seed.d89}`);
+  assert(overview30.coverage.lastFinalizedDay === seed.yesterday, `lastFinalizedDay=${overview30.coverage.lastFinalizedDay}`);
+  assert(overview30.coverage.sourceMinDay === seed.d150, `sourceMinDay=${overview30.coverage.sourceMinDay}`);
+  assert(overview30.coverage.coveredDays === e30.coveredDays, `coveredDays=${overview30.coverage.coveredDays}, expected ${e30.coveredDays}`);
+  assert(overview30.metrics.pageViews === e30.pageViews, `30d pageViews=${overview30.metrics.pageViews}, expected ${e30.pageViews}`);
+  assert(overview30.metrics.visitorDays === e30.visitorDays, `30d visitorDays=${overview30.metrics.visitorDays}, expected ${e30.visitorDays}`);
+  assert(overview30.metrics.todayPartial === e30.todayPartial, `30d todayPartial=${overview30.metrics.todayPartial}, expected ${e30.todayPartial}`);
+  ratioClose(overview30.metrics.averageDaily, e30.averageDaily, '30d averageDaily');
+  ratioClose(overview30.metrics.completeDayAverage, e30.completeDayAverage, '30d completeDayAverage');
+  ratioClose(overview30.metrics.coveredDayAverage, e30.averageDaily, '30d coveredDayAverage');
+  assert(overview30.metrics.interactions === e30.interactions, `30d interactions=${overview30.metrics.interactions}, expected ${e30.interactions}`);
+  assert(overview30.availability.interactions === true, '30d availability.interactions must be true');
+  assert(overview30.availability.views === true, '30d availability.views must be true');
+  assert(overview30.availability.geo === true, '30d availability.geo must be true');
+  assert(overview30.geo.status === e30.geoStatus, `30d geo.status=${overview30.geo.status}, expected ${e30.geoStatus}`);
+  assert(
+    JSON.stringify(overview30.countries) === JSON.stringify(e30.countries),
+    `30d countries=${JSON.stringify(overview30.countries)}, expected ${JSON.stringify(e30.countries)}`,
+  );
+  assert(overview30.smallCountryCount === e30.smallCountryCount, `smallCountryCount=${overview30.smallCountryCount}, expected ${e30.smallCountryCount}`);
+  assert(overview30.topDevices === null, 'anonymous overview must not expose the device distribution');
+  assert(Array.isArray(overview30.topPosts) && overview30.topPosts.length > 0, '30d topPosts is empty');
+  assert(overview30.topPosts[0].key === e30.topPostKey, `30d topPosts[0].key=${overview30.topPosts[0].key}, expected ${e30.topPostKey}`);
+  assert(overview30.topPosts[0].views === e30.topPostViews, `30d topPosts[0].views=${overview30.topPosts[0].views}, expected ${e30.topPostViews}`);
+  assert(Array.isArray(overview30.topReferrers) && overview30.topReferrers[0].key === 'https://ref-a.example', `30d topReferrers[0]=${JSON.stringify(overview30.topReferrers && overview30.topReferrers[0])}`);
+  assert(overview30.topReferrers[0].views === e30.referrerA, `30d topReferrers[0].views=${overview30.topReferrers[0].views}, expected ${e30.referrerA}`);
+  assertPublicDtoSafe(overview30, '30d anonymous overview');
+
+  // 序列：按日补零、零浏览日不计为缺失、今天单独标 partial。
+  const series30 = overview30.series || [];
+  assert(series30.length === 30, `30d series length=${series30.length}, expected 30`);
+  assert(
+    series30[0].bucket === shiftDayLocal(today, -29),
+    `30d series[0].bucket=${series30[0].bucket}, expected ${shiftDayLocal(today, -29)}`,
+  );
+  let seriesSum = 0;
+  for (const bucket of series30) seriesSum += Number(bucket.pageViews || 0);
+  assert(seriesSum === e30.pageViews, `30d series sum=${seriesSum}, expected ${e30.pageViews}`);
+  const d15 = series30.find((bucket) => Number(bucket.pageViews) === 0);
+  assert(d15, '30d series must keep the finalized zero-view day as an explicit 0 bucket');
+  assert(d15.complete === true, 'a finalized zero-view day must be marked complete');
+  assert(d15.bucket === shiftDayLocal(today, -15), `zero day bucket=${d15.bucket}, expected ${shiftDayLocal(today, -15)}`);
+  const todayBucket = series30.find((bucket) => bucket.bucket === today);
+  assert(todayBucket, '30d series is missing today');
+  assert(todayBucket.pageViews === e30.todayPartial, `today bucket pageViews=${todayBucket.pageViews}`);
+  assert(todayBucket.complete === false, 'today must never be marked complete');
+
+  // ---------------------------------------------------------------- 公开 detail=1
+  log('[api] anonymous ?detail=1 stays on the public DTO (no region/city)');
+  const overviewDetail = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=30d&detail=1&geo=1'),
+    '30d overview detail=1',
+  );
+  assertPublicDtoSafe(overviewDetail, '30d anonymous detail=1 overview');
+  assert(
+    JSON.stringify(withoutGeneratedAt(overviewDetail)) === JSON.stringify(withoutGeneratedAt(overview30)),
+    'anonymous ?detail=1 changed the public DTO',
+  );
+  assert(overviewDetail.topDevices === null, 'anonymous ?detail=1 must not expose topDevices');
+
+  // ---------------------------------------------------------------- 非法参数
+  log('[api] invalid range / filters fail closed with 400');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=999d'), 400, 'INVALID_RANGE', 'invalid range');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=30d&country=CN'), 400, 'INVALID_FILTER', 'public country filter');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=30d&region=CN%7Cbeijing'), 400, 'INVALID_FILTER', 'public region filter');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=30d&device=mobile'), 400, 'INVALID_FILTER', 'public device filter');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=30d&dimension=region'), 400, 'INVALID_FILTER', 'overview dimension');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=30d&visitor_hash=abc'), 400, 'INVALID_FILTER', 'unknown filter key');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=30d&postId=p1&path=%2Fabout'), 400, 'INVALID_FILTER', 'postId+path conflict');
+
+  // ---------------------------------------------------------------- 90d / 1y / all
+  log('[api] 90d overview: compare requested but unavailable, geo levels');
+  const overview90 = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=90d&compare=1'),
+    '90d overview',
+  );
+  const e90 = expected.range90d;
+  assert(overview90.coverage.mode === 'mixed-daily', `90d coverage.mode=${overview90.coverage.mode}`);
+  assert(overview90.metrics.pageViews === e90.pageViews, `90d pageViews=${overview90.metrics.pageViews}, expected ${e90.pageViews}`);
+  assert(overview90.metrics.visitorDays === e90.visitorDays, `90d visitorDays=${overview90.metrics.visitorDays}, expected ${e90.visitorDays}`);
+  ratioClose(overview90.metrics.completeDayAverage, e90.completeDayAverage, '90d completeDayAverage');
+  assert(overview90.metrics.interactions === e90.interactions, `90d interactions=${overview90.metrics.interactions}, expected ${e90.interactions}`);
+  assert(overview90.compare.available === false, '90d compare must never be available');
+  assert(overview90.compare.baseline === null, '90d compare.baseline must be null');
+  assert(overview90.compare.delta === null, '90d compare.delta must be null');
+  assert(
+    JSON.stringify(overview90.countries) === JSON.stringify(e90.countries),
+    `90d countries=${JSON.stringify(overview90.countries)}, expected ${JSON.stringify(e90.countries)}`,
+  );
+  assert(overview90.smallCountryCount === e90.smallCountryCount, `90d smallCountryCount=${overview90.smallCountryCount}`);
+
+  log('[api] 1y overview: monthly rollup only, no raw queries');
+  const overview1y = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=1y&compare=1'),
+    '1y overview',
+  );
+  const e1y = expected.range1y;
+  assert(overview1y.coverage.mode === 'rollup', `1y coverage.mode=${overview1y.coverage.mode}`);
+  assert(overview1y.metrics.pageViews === e1y.pageViews, `1y pageViews=${overview1y.metrics.pageViews}, expected ${e1y.pageViews}`);
+  assert(overview1y.metrics.visitorDays === e1y.visitorDays, `1y visitorDays=${overview1y.metrics.visitorDays}, expected ${e1y.visitorDays}`);
+  assert(overview1y.coverage.coveredDays === e1y.coveredDays, `1y coveredDays=${overview1y.coverage.coveredDays}, expected ${e1y.coveredDays}`);
+  assert(overview1y.coverage.partial === true, '1y coverage.partial must be true (window starts before source_min_day)');
+  assert(overview1y.metrics.todayPartial === null, '1y todayPartial must be null (no raw queries)');
+  ratioClose(overview1y.metrics.averageDaily, e1y.averageDaily, '1y averageDaily');
+  ratioClose(overview1y.metrics.completeDayAverage, e1y.completeDayAverage, '1y completeDayAverage');
+  assert(overview1y.metrics.interactions === e1y.interactions, `1y interactions=${overview1y.metrics.interactions}, expected ${e1y.interactions}`);
+  assert(overview1y.compare.available === false, '1y compare must be unavailable');
+  assert(
+    JSON.stringify(overview1y.countries) === JSON.stringify(e1y.countries),
+    `1y countries=${JSON.stringify(overview1y.countries)}, expected ${JSON.stringify(e1y.countries)}`,
+  );
+  assert(overview1y.smallCountryCount === e1y.smallCountryCount, `1y smallCountryCount=${overview1y.smallCountryCount}`);
+  assert(overview1y.topPosts[0].key === posts.p1, `1y topPosts[0].key=${overview1y.topPosts[0].key}`);
+  assert(overview1y.topPosts[0].views === e1y.topPostViews, `1y topPosts[0].views=${overview1y.topPosts[0].views}, expected ${e1y.topPostViews}`);
+  let monthlySum = 0;
+  for (const bucket of overview1y.series || []) {
+    assert(/^\d{4}-\d{2}$/.test(bucket.bucket), `1y series bucket=${bucket.bucket} is not YYYY-MM`);
+    monthlySum += Number(bucket.pageViews || 0);
+  }
+  assert(monthlySum === e1y.pageViews, `1y series sum=${monthlySum}, expected ${e1y.pageViews}`);
+  assertPublicDtoSafe(overview1y, '1y anonymous overview');
+
+  log('[api] all overview: derived from source_min_day (never windowForRange(all))');
+  const overviewAll = apiJson(await apiCall(pb, '/api/analytics/overview?range=all'), 'all overview');
+  assert(overviewAll.coverage.mode === 'rollup', `all coverage.mode=${overviewAll.coverage.mode}`);
+  assert(overviewAll.metrics.pageViews === e1y.pageViews, `all pageViews=${overviewAll.metrics.pageViews}, expected ${e1y.pageViews}`);
+  assert(overviewAll.coverage.sourceMinDay === seed.d150, `all sourceMinDay=${overviewAll.coverage.sourceMinDay}`);
+
+  // ---------------------------------------------------------------- CROSS_FILTER_REQUIRES_RAW
+  log('[api] pre-raw cross filter returns CROSS_FILTER_REQUIRES_RAW without fake zeros');
+  const cross1y = apiJson(
+    await apiCall(pb, `/api/analytics/overview?range=1y&postId=${encodeURIComponent(posts.p1)}`),
+    '1y filtered overview',
+  );
+  assert(cross1y.coverage.detail === 'CROSS_FILTER_REQUIRES_RAW', `1y filtered detail=${cross1y.coverage.detail}`);
+  assert(cross1y.metrics.pageViews === null, `1y filtered pageViews=${JSON.stringify(cross1y.metrics.pageViews)} (must be null, not 0)`);
+  assert(cross1y.metrics.visitorDays === null, '1y filtered visitorDays must be null');
+  assert(Array.isArray(cross1y.series) && cross1y.series.length === 0, '1y filtered series must be empty');
+  assert(Array.isArray(cross1y.topPosts) && cross1y.topPosts.length === 0, '1y filtered topPosts must be empty');
+  assert(cross1y.availability.views === true, 'CROSS_FILTER_REQUIRES_RAW is a capability limit, not a module failure');
+  const crossAll = apiJson(
+    await apiCall(pb, `/api/analytics/overview?range=all&postId=${encodeURIComponent(posts.p1)}`),
+    'all filtered overview',
+  );
+  assert(crossAll.coverage.detail === 'CROSS_FILTER_REQUIRES_RAW', `all filtered detail=${crossAll.coverage.detail}`);
+
+  // ---------------------------------------------------------------- 鉴权矩阵
+  log('[api] drilldown authorization matrix');
+  const drillPath = '/api/analytics/drilldown?range=30d&dimension=country';
+  apiError(await apiCall(pb, drillPath), 401, 'UNAUTHORIZED', 'anonymous drilldown');
+  apiError(await apiCall(pb, drillPath, { token: auth.reader }), 403, 'ADMIN_STEP_UP_REQUIRED', 'reader drilldown');
+  apiError(await apiCall(pb, drillPath, { token: auth.author }), 403, 'ADMIN_STEP_UP_REQUIRED', 'author drilldown');
+  apiError(
+    await apiCall(pb, drillPath, { token: auth.author, stepUp: stepUpOf(auth.stepUp.author) }),
+    403,
+    'ADMIN_STEP_UP_REQUIRED',
+    'author with a step-up credential drilldown',
+  );
+  apiError(await apiCall(pb, drillPath, { token: auth.admin }), 403, 'ADMIN_STEP_UP_REQUIRED', 'admin token without step-up');
+  apiError(
+    await apiCall(pb, drillPath, { token: auth.admin, stepUp: { ...adminStepUp, fingerprint: 'changed-fingerprint' } }),
+    403,
+    'ADMIN_STEP_UP_REQUIRED',
+    'admin step-up with a changed fingerprint',
+  );
+  apiError(
+    await apiCall(pb, drillPath, { token: auth.unverifiedAdmin, stepUp: stepUpOf(auth.stepUp.unverifiedAdmin) }),
+    403,
+    'ADMIN_STEP_UP_REQUIRED',
+    'unverified admin with a valid step-up',
+  );
+  const exportPath = '/api/analytics/export?range=30d&dimension=country';
+  apiError(await apiCall(pb, exportPath), 401, 'UNAUTHORIZED', 'anonymous export');
+  apiError(await apiCall(pb, exportPath, { token: auth.author }), 403, 'ADMIN_STEP_UP_REQUIRED', 'author export');
+  apiError(await apiCall(pb, exportPath, { token: auth.admin }), 403, 'ADMIN_STEP_UP_REQUIRED', 'admin export without step-up');
+
+  // ---------------------------------------------------------------- 下钻内容
+  log('[api] 30d drilldown: exact aggregates, stable ordering, bounded pagination');
+  const countryDrill = apiJson(
+    await apiCall(pb, drillPath, { token: auth.admin, stepUp: adminStepUp }),
+    '30d country drilldown',
+  );
+  const ec = expected.drilldown30d.country;
+  assert(countryDrill.coverage.mode === 'raw', `drilldown coverage.mode=${countryDrill.coverage.mode}`);
+  assert(countryDrill.metrics.pageViews === e30.pageViews, `drilldown pageViews=${countryDrill.metrics.pageViews}, expected ${e30.pageViews}`);
+  assert(JSON.stringify(countryDrill.items.map((row) => row.key)) === JSON.stringify(ec.keys), `drilldown country keys=${JSON.stringify(countryDrill.items.map((row) => row.key))}`);
+  assert(countryDrill.items[0].views === ec.CN, `CN views=${countryDrill.items[0].views}, expected ${ec.CN}`);
+  assert(countryDrill.items[1].views === ec.US, `US views=${countryDrill.items[1].views}, expected ${ec.US}`);
+  assert(countryDrill.items[2].views === ec.unknown, `unknown views=${countryDrill.items[2].views}, expected ${ec.unknown}`);
+  assert(countryDrill.items[3].views === ec.DE, `DE views=${countryDrill.items[3].views}, expected ${ec.DE}`);
+  assert(countryDrill.pagination.total === ec.total, `drilldown total=${countryDrill.pagination.total}, expected ${ec.total}`);
+  assert(countryDrill.pagination.page === 1 && countryDrill.pagination.limit === 20, `drilldown pagination=${JSON.stringify(countryDrill.pagination)}`);
+  assert(countryDrill.pagination.totalPages === 1, `drilldown totalPages=${countryDrill.pagination.totalPages}`);
+  const drillText = JSON.stringify(countryDrill);
+  for (const needle of ['visitor_hash', 'visitorHash', '"city"', '"ip"']) {
+    assert(drillText.indexOf(needle) === -1, `drilldown leaked ${needle}`);
+  }
+
+  const pagedPage1 = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=country&page=1&limit=2', { token: auth.admin, stepUp: adminStepUp }),
+    'drilldown page 1',
+  );
+  assert(JSON.stringify(pagedPage1.items.map((row) => row.key)) === JSON.stringify(['CN', 'US']), `page1 keys=${JSON.stringify(pagedPage1.items.map((row) => row.key))}`);
+  assert(pagedPage1.pagination.totalPages === 2, `page1 totalPages=${pagedPage1.pagination.totalPages}`);
+  const pagedPage2 = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=country&page=2&limit=2', { token: auth.admin, stepUp: adminStepUp }),
+    'drilldown page 2',
+  );
+  assert(JSON.stringify(pagedPage2.items.map((row) => row.key)) === JSON.stringify(['unknown', 'DE']), `page2 keys=${JSON.stringify(pagedPage2.items.map((row) => row.key))}`);
+  const pagedBeyond = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=country&page=99&limit=2', { token: auth.admin, stepUp: adminStepUp }),
+    'drilldown page beyond',
+  );
+  assert(pagedBeyond.items.length === 0, 'a page beyond totalPages must return an empty items array');
+  assert(pagedBeyond.pagination.total === ec.total, 'a page beyond totalPages must keep the pagination metadata');
+  const clamped = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=country&limit=1000', { token: auth.admin, stepUp: adminStepUp }),
+    'drilldown clamped limit',
+  );
+  assert(clamped.pagination.limit === 100, `limit clamp=${clamped.pagination.limit}, expected 100`);
+
+  log('[api] 30d drilldown: post/path/device dimensions reconcile with post+path=total');
+  const postDrill = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=post', { token: auth.admin, stepUp: adminStepUp }),
+    '30d post drilldown',
+  );
+  const postRows = new Map(postDrill.items.map((row) => [row.key, row]));
+  const p1Row = postRows.get(posts.p1);
+  assert(p1Row, `post drilldown is missing ${posts.p1}`);
+  assert(p1Row.views === e30.topPostViews, `P1 views=${p1Row.views}, expected ${e30.topPostViews}`);
+  assert(p1Row.label === 'Fixture One', `P1 label=${JSON.stringify(p1Row.label)}`);
+  const p2Row = postRows.get(posts.p2);
+  const p3Row = postRows.get(posts.p3);
+  assert(p2Row && p2Row.views === 1 && p2Row.label === posts.p2Title, `P2 row=${JSON.stringify(p2Row)}`);
+  assert(p3Row && p3Row.views === 1 && p3Row.label === posts.p3Title, `P3 row=${JSON.stringify(p3Row)}`);
+  const unavailableRow = postRows.get('unavailable');
+  assert(unavailableRow, 'post drilldown is missing the unavailable bucket');
+  assert(unavailableRow.views === 1, `unavailable views=${unavailableRow.views}`);
+  assert(unavailableRow.label === posts.unavailableLabel, `unavailable label=${JSON.stringify(unavailableRow.label)}`);
+  assert(JSON.stringify(postDrill).indexOf('Fixture Archived') === -1, 'an archived post title leaked into the post ranking');
+  let postTotal = 0;
+  for (const row of postDrill.items) postTotal += row.views;
+  assert(postTotal === e30.postTotal, `post dimension total=${postTotal}, expected ${e30.postTotal}`);
+
+  const pathDrill = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=path', { token: auth.admin, stepUp: adminStepUp }),
+    '30d path drilldown',
+  );
+  const ep = expected.drilldown30d.path;
+  assert(JSON.stringify(pathDrill.items.map((row) => row.key)) === JSON.stringify(ep.keys), `path keys=${JSON.stringify(pathDrill.items.map((row) => row.key))}`);
+  assert(pathDrill.items[0].views === ep.about && pathDrill.items[1].views === ep.x && pathDrill.items[2].views === ep.y, `path views=${JSON.stringify(pathDrill.items)}`);
+  let pathTotal = 0;
+  for (const row of pathDrill.items) pathTotal += row.views;
+  assert(pathTotal === e30.pathTotal, `path dimension total=${pathTotal}, expected ${e30.pathTotal}`);
+  assert(
+    postTotal + pathTotal === e30.pageViews,
+    `post+path=${postTotal + pathTotal} must equal the window total ${e30.pageViews} (no double counting)`,
+  );
+
+  const deviceDrill = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=device', { token: auth.admin, stepUp: adminStepUp }),
+    '30d device drilldown',
+  );
+  const deviceRows = new Map(deviceDrill.items.map((row) => [row.key, row.views]));
+  assert(deviceRows.get('mobile') === e30.deviceMobile, `mobile views=${deviceRows.get('mobile')}, expected ${e30.deviceMobile}`);
+  assert(deviceRows.get('desktop') === e30.deviceDesktop, `desktop views=${deviceRows.get('desktop')}, expected ${e30.deviceDesktop}`);
+
+  log('[api] 30d single country / cross post+country+device: raw query only');
+  const countryFiltered = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=post&country=CN', { token: auth.admin, stepUp: adminStepUp }),
+    '30d country-filtered drilldown',
+  );
+  assert(countryFiltered.coverage.mode === 'raw', `country-filtered mode=${countryFiltered.coverage.mode}`);
+  assert(countryFiltered.metrics.pageViews === ec.CN, `country-filtered pageViews=${countryFiltered.metrics.pageViews}, expected ${ec.CN}`);
+  let countryFilteredPostTotal = 0;
+  for (const row of countryFiltered.items) countryFilteredPostTotal += row.views;
+  assert(countryFilteredPostTotal <= ec.CN, 'a country filter must never exceed the country total');
+
+  const crossDrill = apiJson(
+    await apiCall(
+      pb,
+      `/api/analytics/drilldown?range=90d&dimension=post&postId=${encodeURIComponent(posts.p1)}&country=CN&device=mobile&compare=1`,
+      { token: auth.admin, stepUp: adminStepUp },
+    ),
+    '90d cross-filter drilldown',
+  );
+  assert(crossDrill.coverage.mode === 'raw', `90d cross-filter mode=${crossDrill.coverage.mode}`);
+  assert(crossDrill.compare.available === false, '90d cross-filter compare must be unavailable');
+  assert(crossDrill.metrics.pageViews === e90.crossPostCountryDevice, `90d cross-filter pageViews=${crossDrill.metrics.pageViews}, expected ${e90.crossPostCountryDevice}`);
+  assert(crossDrill.items.length === 1 && crossDrill.items[0].key === posts.p1, `90d cross-filter items=${JSON.stringify(crossDrill.items)}`);
+  assert(crossDrill.items[0].views === e90.crossPostCountryDevice, `90d cross-filter item views=${crossDrill.items[0].views}`);
+
+  log('[api] 1y drilldown: POLICY_LIMITED without raw data');
+  const limited = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=1y&dimension=country', { token: auth.admin, stepUp: adminStepUp }),
+    '1y drilldown',
+  );
+  assert(limited.coverage.detail === 'POLICY_LIMITED', `1y drilldown detail=${limited.coverage.detail}`);
+  assert(limited.coverage.mode === 'rollup', `1y drilldown mode=${limited.coverage.mode}`);
+  assert(limited.items.length === 0, '1y drilldown must not return drilldown rows');
+  assert(limited.pagination.total === 0, '1y drilldown pagination.total must be 0');
+  assert(limited.metrics.pageViews === e1y.pageViews, `1y drilldown summary pageViews=${limited.metrics.pageViews}, expected ${e1y.pageViews}`);
+  assert(limited.topDevices !== null, 'an admin drilldown response may expose the device distribution');
+
+  // ---------------------------------------------------------------- 缺失日
+  log('[api] failed finalization day is reported as missingDays and never zero-filled');
+  const dropped = apiJson(
+    await request(pb, 'POST', `/api/test/analytics-api/drop-day?day=${encodeURIComponent(d10)}`),
+    'drop day',
+  );
+  assert(dropped.daily === 0 && dropped.dimensions === 0, `drop-day leftovers=${JSON.stringify(dropped)}`);
+  const withGap = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d'), '30d overview with a gap');
+  const em = expected.missingDay;
+  assert(JSON.stringify(withGap.coverage.missingDays) === JSON.stringify([d10]), `missingDays=${JSON.stringify(withGap.coverage.missingDays)}`);
+  assert(withGap.coverage.partial === true, 'a missing finalized day must mark coverage.partial');
+  assert(withGap.metrics.pageViews === em.pageViews, `missing-day pageViews=${withGap.metrics.pageViews}, expected ${em.pageViews}`);
+  assert(withGap.metrics.visitorDays === em.visitorDays, `missing-day visitorDays=${withGap.metrics.visitorDays}, expected ${em.visitorDays}`);
+  ratioClose(withGap.metrics.completeDayAverage, em.completeDayAverage, 'missing-day completeDayAverage');
+  assert(
+    withGap.series.every((bucket) => bucket.bucket !== d10),
+    'a missing day must not be replaced by a zero-filled series bucket',
+  );
+  const restored = apiJson(
+    await request(pb, 'POST', `/api/test/analytics-api/restore-day?day=${encodeURIComponent(d10)}`),
+    'restore day',
+  );
+  assert(restored.result.page_views === em.views, `restored day views=${restored.result.page_views}, expected ${em.views}`);
+  const afterRestore = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d'), '30d overview after restore');
+  assert(afterRestore.metrics.pageViews === e30.pageViews, `after restore pageViews=${afterRestore.metrics.pageViews}, expected ${e30.pageViews}`);
+  assert(afterRestore.coverage.missingDays.length === 0, 'the restored day must leave missingDays');
+
+  // ---------------------------------------------------------------- 环比
+  log('[api] 30d compare uses complete days only on both sides');
+  const compared = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'), '30d compare overview');
+  assert(compared.compare.available === true, `30d compare availability=${JSON.stringify(compared.compare)}`);
+  ratioClose(compared.compare.baseline, expected.compare30d.baseline, '30d compare baseline');
+  ratioClose(compared.compare.delta, expected.compare30d.delta, '30d compare delta');
+
+  // ---------------------------------------------------------------- 设备分布（author+）
+  log('[api] author overview exposes the device distribution, reader does not');
+  const authorOverview = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.author }), 'author overview');
+  assert(Array.isArray(authorOverview.topDevices), 'author overview must expose topDevices');
+  const authorDevices = new Map(authorOverview.topDevices.map((row) => [row.key, row.views]));
+  assert(authorDevices.get('mobile') === e30.deviceMobile, `author mobile views=${authorDevices.get('mobile')}`);
+  assert(authorDevices.get('desktop') === e30.deviceDesktop, `author desktop views=${authorDevices.get('desktop')}`);
+  assertPublicDtoSafe(authorOverview, 'author overview');
+  const readerOverview = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.reader }), 'reader overview');
+  assert(readerOverview.topDevices === null, 'reader overview must not expose topDevices');
+  const adminOverview = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.admin }), 'admin overview');
+  assert(Array.isArray(adminOverview.topDevices), 'admin overview must expose topDevices');
+
+  // ---------------------------------------------------------------- CSV 导出
+  log('[api] bounded CSV export with definition headers and escaping');
+  const exportRes = await apiCall(pb, '/api/analytics/export?range=30d&dimension=country', {
+    token: auth.admin,
+    stepUp: adminStepUp,
+  });
+  assert(exportRes.status === 200, `admin export returned ${brief(exportRes)}`);
+  const contentType = String(exportRes.headers.get('content-type') || '');
+  assert(contentType.indexOf('text/csv') !== -1, `export content-type=${contentType}`);
+  assert(
+    String(exportRes.headers.get('x-exported-rows')) === String(expected.export.countryRows),
+    `export X-Exported-Rows=${exportRes.headers.get('x-exported-rows')}, expected ${expected.export.countryRows}`,
+  );
+  assert(String(exportRes.headers.get('x-truncated')) === 'false', `export X-Truncated=${exportRes.headers.get('x-truncated')}`);
+  assert(
+    String(exportRes.headers.get('content-disposition') || '').indexOf('attachment') !== -1,
+    `export content-disposition=${exportRes.headers.get('content-disposition')}`,
+  );
+  assert(String(exportRes.headers.get('cache-control') || '').indexOf('no-store') !== -1, 'export must not be cacheable');
+  const csv = String(exportRes.rawText || '');
+  for (const needle of ['range,30d', 'timezone,Asia/Shanghai', 'definition,', 'generatedAt,', 'filters,']) {
+    assert(csv.indexOf(needle) !== -1, `export header is missing ${needle}: ${csv.slice(0, 400)}`);
+  }
+  assert(csv.indexOf('dimension,key,label,views,visitorDays') !== -1, 'export is missing the data header row');
+  // CSV 行分隔是 CRLF：逐行断言前必须去掉行尾 \r（单元格内换行不在此列）。
+  const csvLines = csv.split(/\r?\n/).map((line) => line.replace(/\r$/, ''));
+  const dataLines = csvLines.filter((line) => /^country,/.test(line));
+  assert(dataLines.length === expected.export.countryRows, `export data rows=${dataLines.length}, expected ${expected.export.countryRows}`);
+  // CN 的 visitorDays 是 123：同一访客当天访问两个 CN 页面，按日去重后少 1。
+  assert(dataLines[0] === 'country,CN,CN,124,123', `export first row=${JSON.stringify(dataLines[0])}`);
+  assert(dataLines[1] === 'country,US,US,28,28', `export second row=${JSON.stringify(dataLines[1])}`);
+  for (const needle of ['city', 'visitor_hash', 'beijing', 'california', 'AnalyticsApiUA']) {
+    assert(csv.indexOf(needle) === -1, `export leaked ${needle}`);
+  }
+
+  log('[api] CSV formula injection and quote/newline escaping');
+  const postExport = await apiCall(pb, '/api/analytics/export?range=30d&dimension=post', {
+    token: auth.admin,
+    stepUp: adminStepUp,
+  });
+  assert(postExport.status === 200, `post export returned ${brief(postExport)}`);
+  const postCsv = String(postExport.rawText || '');
+  assert(
+    postCsv.indexOf(`"'=SUM(1,2) ""quoted"""`) !== -1,
+    `formula cell was not escaped: ${postCsv.slice(0, 600)}`,
+  );
+  assert(postCsv.indexOf('"line1\nline2"') !== -1, `newline cell was not quoted: ${postCsv.slice(0, 600)}`);
+  assert(postCsv.indexOf('Fixture One') !== -1, 'the published post title is missing from the export');
+  for (const line of postCsv.split('\n')) {
+    assert(!/^[=+\-@]/.test(line), `export produced a formula-leading line: ${JSON.stringify(line.slice(0, 80))}`);
+  }
+
+  log('[api] 1y/all export is explicitly policy-limited instead of faking rows');
+  const limitedExport = await apiCall(pb, '/api/analytics/export?range=1y&dimension=country', {
+    token: auth.admin,
+    stepUp: adminStepUp,
+  });
+  assert(limitedExport.status === 200, `1y export returned ${brief(limitedExport)}`);
+  assert(String(limitedExport.headers.get('x-exported-rows')) === '0', `1y export X-Exported-Rows=${limitedExport.headers.get('x-exported-rows')}`);
+  assert(String(limitedExport.headers.get('x-truncated')) === 'false', `1y export X-Truncated=${limitedExport.headers.get('x-truncated')}`);
+  const limitedCsv = String(limitedExport.rawText || '');
+  assert(limitedCsv.indexOf('detail=POLICY_LIMITED') !== -1, 'the 1y export header must state POLICY_LIMITED');
+  assert(
+    limitedCsv.split(/\r?\n/).filter((line) => /^country,/.test(line)).length === 0,
+    'the 1y export must not emit drilldown rows',
+  );
+
+  log('[api] CSV export truncates at 10000 aggregate rows');
+  const seeded = apiJson(
+    await request(pb, 'POST', `/api/test/analytics-api/seed-export-paths?day=${encodeURIComponent(seed.d10)}&count=10001`),
+    'seed export paths',
+  );
+  assert(seeded.inserted === 10001, `seeded rows=${seeded.inserted}`);
+  const truncatedRes = await apiCall(pb, '/api/analytics/export?range=30d&dimension=path', {
+    token: auth.admin,
+    stepUp: adminStepUp,
+  });
+  assert(truncatedRes.status === 200, `truncated export returned ${brief(truncatedRes)}`);
+  assert(String(truncatedRes.headers.get('x-exported-rows')) === '10000', `truncated X-Exported-Rows=${truncatedRes.headers.get('x-exported-rows')}`);
+  assert(String(truncatedRes.headers.get('x-truncated')) === 'true', `truncated X-Truncated=${truncatedRes.headers.get('x-truncated')}`);
+  const truncatedRows = String(truncatedRes.rawText || '')
+    .split(/\r?\n/)
+    .filter((line) => /^path,/.test(line));
+  assert(truncatedRows.length === 10000, `truncated data rows=${truncatedRows.length}, expected 10000`);
+
+  // 缓存隔离：公开与管理视角不得共用缓存条目（同一查询、不同权限）。
+  log('[api] cache keys are scoped by query and access scope');
+  const publicAgain = apiJson(await apiCall(pb, '/api/analytics/overview?range=7d'), '7d public overview');
+  const adminAgain = apiJson(await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin }), '7d admin overview');
+  assert(publicAgain.topDevices === null, 'the public 7d cache entry leaked the admin device distribution');
+  assert(Array.isArray(adminAgain.topDevices), 'the admin 7d cache entry lost the device distribution');
+
+  log('[api] PASS');
+}
+
 // ---------------------------------------------------------------- main
 
 async function main() {
@@ -1538,6 +2109,10 @@ async function main() {
     const rollupHealth = await pb.start();
     log(`health(TZ=UTC): ${rollupHealth.status} ${JSON.stringify(rollupHealth.body)}`);
     await runRollupFlow(pb);
+
+    // Task 4 统一分析接口：在同一个 TZ=UTC 进程里验证 raw/rollup 矩阵、公开隐私、
+    // step-up 权限与有界 CSV。夹具会先把 page_views / analytics_* 清零并重建数据。
+    await runAnalyticsApiFlow(pb);
 
     const fatal = await pb.fatalExcerpt();
     assert(!fatal, `PocketBase logged a Go fatal error during the analytics suite:\n${fatal}`);
