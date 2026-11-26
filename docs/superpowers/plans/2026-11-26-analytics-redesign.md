@@ -91,18 +91,20 @@ export interface AnalyticsOverview {
   meta: { range: AnalyticsRange; from: string; toExclusive: string; generatedAt: string };
   coverage: Coverage;
   metrics: {
-    pageViews: number;
-    visitorDays: number;
-    averageDaily: number;
-    completeDayAverage: number;
+    pageViews: number | null;
+    visitorDays: number | null;
+    averageDaily: number | null;
+    completeDayAverage: number | null;
     coveredDayAverage: number | null;
-    todayPartial: number;
-    interactions: number;
+    todayPartial: number | null;
+    interactions: number | null;
   };
   compare: { available: boolean; baseline: number | null; delta: number | null; reason?: string };
   series: { bucket: string; pageViews: number; visitorDays: number; complete: boolean }[];
   countries: { key: string; views: number; visitorDays: number }[];
   smallCountryCount: number;
+  geo: { status: 'ready' | 'empty' | 'unavailable' };
+  availability: { views: boolean; interactions: boolean; geo: boolean };
   topPosts: { key: string; title: string; slug: string; views: number }[];
   topReferrers: { key: string; views: number }[];
 }
@@ -323,7 +325,7 @@ assert.equal(pathRows().length <= 101, true); // top 100 + other
 
 - [ ] **Step 5: Apply privacy and authorization.** Public country DTO omits any country where `max(views,visitorDays)<5`; it has no numeric other bucket. Protected endpoints call `stepUp.requireAdminStepUp(e,{requireVerifiedEmail:true})`, then require actor role exactly admin or super_admin. Return no raw records or sensitive fields. Frontend `installAdminStepUpHeaders` includes `/api/analytics/drilldown` and `/api/analytics/export` in `isAdminApi`, so session/fingerprint headers are sent even when step-up expired; test 403 recovery, not silent retry loops.
 
-- [ ] **Step 6: Implement bounded CSV.** Export current filter aggregate up to 10000 rows, include range/filter/timezone/definition header, `exportedRows` and `truncated`. Escape quotes, commas/newlines and prefix dangerous spreadsheet cells beginning `=,+,-,@` with `'`. No city/IP/visitor hash/UA/raw timestamps.
+- [ ] **Step 6: Implement bounded CSV.** Export current filter aggregate up to 10000 rows, include range/filter/timezone/definition header. Return `X-Exported-Rows`, `X-Truncated: true|false` and `Content-Disposition` response headers so the frontend can announce truncation without parsing sensitive content. Escape quotes, commas/newlines and prefix dangerous spreadsheet cells beginning `=,+,-,@` with `'`. No city/IP/visitor hash/UA/raw timestamps. `exportCsv` must explicitly carry PB `Authorization`, admin session, fingerprint, client time, X-Requested-With and optional step-up headers, plus a unique `_ts` cache buster; raw `fetch` does not inherit `pb.beforeSend`.
 
 - [ ] **Step 7: Verify and commit.** Run API fixture, old stats/friend fixture, and `docker compose config` because Caddy changed. Expected: all new matrix cases PASS; anonymous and role-only admin cannot export. Commit `feat: add secure analytics overview and drilldown API`.
 
@@ -409,8 +411,8 @@ expect(screen.getByText('0')).toBeTruthy();
 
 ```tsx
 fireEvent.click(screen.getByRole('button',{name:/中国/}));
-expect(screen.getByRole('region',{name:'全球足迹'})).toHaveAttribute('data-selected','CN');
-expect(latestOption().series[0].data.find((d:any)=>d.regionId==='CN').selected).toBe(true);
+expect(screen.getByRole('region',{name:'全球足迹'}).getAttribute('data-selected')).toBe('CN');
+expect(latestOption().geo.regions.find((d:any)=>d.name==='中国').selected).toBe(true);
 expect(latestOption().series[0].data.some((d:any)=>d.regionId==='SMALL')).toBe(false);
 fireEvent.keyDown(screen.getByRole('tab',{name:'2D'}),{key:'ArrowRight'});
 expect(screen.getByRole('tab',{name:'3D'})).toHaveAttribute('aria-selected','true');
@@ -459,7 +461,7 @@ expect(screen.getByRole('tab',{name:'3D'})).toHaveAttribute('aria-selected','tru
 
 **Interfaces:** Canonical `/admin/insights?range=30d&postId=...&country=...&device=...&compare=1`; `/admin/stats` redirects preserving query. Filter component emits a complete sanitized `AnalyticsQuery`, not independent local filters.
 
-- [ ] **Step 1: Failing tests.** Old links navigate to canonical page; selecting multiple filters updates URL atomically; refresh/back restores; `postId` and path conflict is prevented; unknown values removed; mobile drawer applies/cancels without losing prior URL; admin guard remains admin+.
+- [ ] **Step 1: Failing tests.** Old links navigate to canonical page; selecting multiple filters updates URL atomically; refresh/back restores; `postId` and path conflict is prevented; unknown values removed; mobile drawer applies/cancels without losing prior URL. The page keeps `requiredRole="author"` for overview access; region/device cross filtering, object drilldown and export are rendered only for admin/super_admin and remain server-enforced. Filter options come from the current overview Top N plus already-selected URL values, without adding a broad options endpoint.
 
 - [ ] **Step 2:** Focused Vitest → FAIL duplicate nav and no filter URL behavior.
 
