@@ -40,9 +40,10 @@ services:
       # 保持 degraded（PB 记 unavailable），不会伪造位置。见 .env.example 的说明。
       - GEO_MMDB_PATH=/data/geoip/GeoLite2-City.mmdb
     volumes:
-      # 只读挂载；宿主机路径缺失时 Docker 会创建目录而不是报错，届时地理降级为
-      # unavailable。本地可用 `mkdir -p data/geoip && test -f ...` 检查真实文件。
-      - ${GEO_MMDB_HOST_PATH:-./data/geoip/GeoLite2-City.mmdb}:/data/geoip/GeoLite2-City.mmdb:ro
+      # 只读目录挂载（与生产一致）：宿主机目录缺失时 Docker 只创建空目录，
+      # 容器内仍读不到 GeoLite2-City.mmdb → degraded。本地用
+      # `mkdir -p data/geoip && test -f data/geoip/GeoLite2-City.mmdb` 检查真实文件。
+      - ${GEO_MMDB_HOST_DIR:-./data/geoip}:/data/geoip:ro
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8787/health"]
       interval: 5s

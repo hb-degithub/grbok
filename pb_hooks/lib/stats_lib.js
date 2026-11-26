@@ -540,10 +540,12 @@ function blogStats(e) {
     //     已测的 analytics_contract.publicCountry，避免两套实现漂移）；
     //   * 达到门槛的国家也只返回 { country, level }，不返回 views / uniqueVisitors，
     //     不设可差分的「其他国家」数值桶 —— 精确国家聚合仅限 step-up 管理员接口。
+    //   * 公开列表顺序固定按 country code 升序（应用层插入排序），不沿用 SQL 的
+    //     COUNT 顺序：同一等级内 5 次浏览与 49 次浏览的先后不能泄露精确相对数量。
     //   * 全站 totalViews 等既有公开总量口径保持不变。
     if (wantGeo) {
       const countryRaw = queryRows(
-        "SELECT country, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country ORDER BY c DESC",
+        "SELECT country, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country ORDER BY country ASC",
         { ev: 'pageview', from: from }, { country: '', c: 0, uv: 0 });
       const countries = [];
       for (let i = 0; i < countryRaw.length; i++) {
@@ -556,7 +558,13 @@ function blogStats(e) {
         if (!disclosed) continue;
         const level = publicCountryLevel(disclosed.views, disclosed.visitorDays);
         if (!level) continue;
-        countries.push({ country: disclosed.key, level: level });
+        const entry = { country: disclosed.key, level: level };
+        // 固定按国家代码升序插入（不用原生 sort，保持 PB JSVM 兼容约定）。
+        let insertAt = countries.length;
+        for (let j = 0; j < countries.length; j++) {
+          if (entry.country < countries[j].country) { insertAt = j; break; }
+        }
+        countries.splice(insertAt, 0, entry);
       }
       response.geo = { countries: countries };
     }

@@ -235,36 +235,63 @@ ssh -o IdentitiesOnly=yes -i C:\tmp\blog-ssh\blog_deploy_ed25519 root@47.115.134
 ```bash
 # 使用有 MaxMind 许可的账号自行下载 GeoLite2-City.tar.gz（或使用官方 geoipupdate）
 tar -xzf GeoLite2-City.tar.gz
-mkdir -p /opt/hlydwz-blog/current/data/geoip
-cp GeoLite2-City_*/GeoLite2-City.mmdb /opt/hlydwz-blog/current/data/geoip/GeoLite2-City.mmdb
-chmod 0644 /opt/hlydwz-blog/current/data/geoip/GeoLite2-City.mmdb
+# 目录必须在 docker compose up 之前由人工创建（不要依赖 Docker 自动建目录），
+# 否则目录会是 root 属主，后续替换数据库文件不方便。
+GEO_MMDB_HOST_DIR=/opt/hlydwz-blog/current/data/geoip
+mkdir -p "$GEO_MMDB_HOST_DIR"
+cp GeoLite2-City_*/GeoLite2-City.mmdb "$GEO_MMDB_HOST_DIR/GeoLite2-City.mmdb"
+chmod 0644 "$GEO_MMDB_HOST_DIR/GeoLite2-City.mmdb"
 ```
 
-数据库放哪里都行；`docker-compose.yml` 通过宿主环境变量 `GEO_MMDB_HOST_PATH` 决定只读挂载源，
-容器内固定为 `/data/geoip/GeoLite2-City.mmdb`（`GEO_MMDB_PATH`）。
+数据库放哪个目录都行；`docker-compose.yml` 通过宿主环境变量 `GEO_MMDB_HOST_DIR` 决定只读挂载的
+**宿主机目录**（不是单个文件），容器内固定为 `/data/geoip/GeoLite2-City.mmdb`（`GEO_MMDB_PATH`）。
+目录 bind 的意义：文件缺失时最多生成/保留一个空目录，不会在宿主机上凭空创建一个名为
+`GeoLite2-City.mmdb` 的目录来顶替数据库文件。
 
 #### 步骤2: 配置 `.env`
 
 ```bash
 # /opt/hlydwz-blog/current/.env
-GEO_MMDB_HOST_PATH=/opt/hlydwz-blog/current/data/geoip/GeoLite2-City.mmdb
+GEO_MMDB_HOST_DIR=/opt/hlydwz-blog/current/data/geoip
 ```
 
-留空时 compose 回退到 `./data/geoip/GeoLite2-City.mmdb`（相对 compose 项目目录）。
+留空时 compose 回退到 `./data/geoip`（相对 compose 项目目录）。注意该默认值**始终存在**，
+删除 `.env` 中的这一行并不会移除挂载，见「降级与回滚」。
 
 #### 步骤3: 部署前检查（必须执行）
 
-**关键**：Docker 短语法 bind mount 在宿主机源路径不存在时**不会报错，而是创建一个目录**。
-容器随后把目录当文件读取失败，地理全部降级为 `unavailable`。因此必须先确认真实文件：
+**关键**：先创建目录、确认数据库是真实文件，再执行 `docker compose up`。Docker 短语法 bind mount
+在宿主机源路径不存在时**不会报错，而是创建一个目录**；文件 bind 甚至会在该位置留下一个同名目录。
 
 ```bash
-test -f "$GEO_MMDB_HOST_PATH" && echo MMDB_FILE_OK || echo MMDB_MISSING
-file "$GEO_MMDB_HOST_PATH"          # 期望 "MaxMind DB ..."
-docker compose config | grep -A2 geoip   # 确认只读挂载源/目标
+MMDB_DIR="${GEO_MMDB_HOST_DIR:-./data/geoip}"
+mkdir -p "$MMDB_DIR"
+test -f "$MMDB_DIR/GeoLite2-City.mmdb" && echo MMDB_FILE_OK || echo MMDB_MISSING
+file "$MMDB_DIR/GeoLite2-City.mmdb"      # 期望 "MaxMind DB ..."
+docker compose config | grep -A3 geoip   # 确认 source 是目录、target 是 /data/geoip、read_only: true
 ```
 
 - `MMDB_MISSING` 或路径是目录时不要继续宣称地理已就绪：先放好文件。
 - 文件存在但 `file` 显示不是 MaxMind DB（例如误存 HTML/压缩包）同样会在容器内解析失败。
+
+##### 清理旧版遗留的错误嵌套目录（谨慎执行）
+
+旧版本把宿主路径配成 `.../data/geoip/GeoLite2-City.mmdb` 并做**文件 bind**。当该文件不存在时，
+Docker 会创建一个**同名目录** `.../data/geoip/GeoLite2-City.mmdb/`。切到目录 bind 后应清掉它，
+避免它继续占用「数据库文件」这个路径：
+
+```bash
+MMDB_DIR=/opt/hlydwz-blog/current/data/geoip
+# 1) 只针对明确的 GeoLite2-City.mmdb 路径判断，先确认它确实是目录（而不是真实数据库文件）：
+test -d "$MMDB_DIR/GeoLite2-City.mmdb" && echo STALE_DIR || echo NOT_A_DIR
+# 2) 再确认它为空；Docker 创建的占位目录应当为空：
+ls -la "$MMDB_DIR/GeoLite2-City.mmdb"
+# 3) 只有 STALE_DIR 且为空时用 rmdir（只删空目录，比 rm -rf 安全）：
+rmdir "$MMDB_DIR/GeoLite2-City.mmdb"
+```
+
+非空目录、`NOT_A_DIR`、或对其它路径一律停下人工确认；**不要 `rm -rf`**，也不要删除
+`data/geoip` 目录本身。真正的数据库文件必须保留并放回 `$MMDB_DIR/GeoLite2-City.mmdb`。
 
 #### 步骤4: 启动/重启并验证
 
@@ -293,8 +320,14 @@ docker compose exec admin-auth node -e "fetch('http://127.0.0.1:8787/health').th
 
 - **缺文件/目录**：admin-auth 启动不会失败，`/internal/mail/geo/lookup` 返回
   `{ok:true,degraded:true}`；PocketBase 记 `geo_status=unavailable`，公开接口不输出国家等级。
-- **回滚**：从 `.env` 移除 `GEO_MMDB_HOST_PATH` 或移除该卷后重建 admin-auth 容器即可；
-  不需要回滚数据库迁移，历史行保留原有 `geo_status`。
+- **回滚（停用采集 geo）**：`GEO_MMDB_HOST_DIR` 在 compose 里有默认值 `./data/geoip`，所以
+  **不能靠删除 `.env` 里的这一行移除卷** —— compose 会回退到默认目录继续挂载。
+  要真正停用地理解析，二选一：
+  1. 把 `GEO_MMDB_HOST_DIR` 指向一个不含数据库的空目录（例如 `/var/lib/geoip-empty`），确保
+     `${GEO_MMDB_HOST_DIR}/GeoLite2-City.mmdb` 不存在 → admin-auth `degraded`、PB 记 `unavailable`；
+  2. 或从 `docker-compose.yml` 的 `admin-auth.volumes` 删除目录 bind 行，然后
+     `docker compose up -d --force-recreate admin-auth`（这是显式配置变更，需评审与记录）。
+  两种方式都不需要回滚数据库迁移，历史行保留原有 `geo_status`。
 - **更新数据库**：MaxMind 每周更新；替换宿主机文件后 `docker compose restart admin-auth` 生效
   （读取器在首次查询时打开文件，重启可确保用上新文件）。
 - 不要为了"让测试变绿"而创建空文件或伪造 MMDB；空/损坏文件同样只会得到 `degraded`。
