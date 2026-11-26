@@ -22,7 +22,10 @@
 //   POST /api/test/analytics-rollup/fail?day=...&enabled=1    临时触发器模拟日结失败
 //   POST /api/test/analytics-rollup/cron?nowMs=&forceLocked=1 stats_lib.runAnalyticsDailyFinalize（生产 cron 同一导出）
 //   POST /api/test/analytics-rollup/legacy-retention?nowMs=   旧 stats_lib.retentionCleanup 入口（委托守卫）
-//   POST /api/test/analytics-rollup/reseed-oldest             补两行最老自然日的原始事件
+//   POST /api/test/analytics-rollup/reseed-oldest?day=YYYY-MM-DD 补两行「指定自然日」的原始事件
+//       day 必须由驱动显式传 setup 返回的 seed.d91：绝不能在路由里用 Date.now()
+//       重算 today-91，否则跨上海零点时锚点会漂到另一天，与 driver 的
+//       seed.today / nowMs 固定锚点不一致（2026-11-27 修正）。
 //
 // 失败一律 400 + {code, stage, detail, rollupCode}，让 Node 驱动既能报出具体阶段，
 // 又能只凭 rollup 模块自己抛出的安全错误码（rollupCode）做断言。
@@ -721,14 +724,34 @@ routerAdd('POST', '/api/test/analytics-rollup/legacy-retention', function (e) {
 
 routerAdd('POST', '/api/test/analytics-rollup/reseed-oldest', function (e) {
   try {
-    var time = require(__hooks + '/lib/analytics_time.js');
+    var DAY_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+    // 锚点只能来自 setup 返回的 seed.d91：这里不接受「缺省就 Date.now() 推导」，
+    // 否则跨上海零点时 today-91 会漂到另一天，与 driver 的固定 seed.today 不一致。
+    var day = String(e.queryParam('day') || '');
+    if (!DAY_PATTERN.test(day)) {
+      throw new Error('reseed-oldest requires an explicit day=YYYY-MM-DD query parameter');
+    }
+
+    var parts = day.split('-');
+    var year = Number(parts[0]);
+    var month = Number(parts[1]);
+    var date = Number(parts[2]);
+    // 格式对但日期假（2026-02-31 / 2026-13-01）必须 400，不能静默滚到别的自然日。
+    var utcMidnight = Date.UTC(year, month - 1, date);
+    var check = new Date(utcMidnight);
+    if (
+      check.getUTCFullYear() !== year
+      || check.getUTCMonth() !== month - 1
+      || check.getUTCDate() !== date
+    ) {
+      throw new Error('reseed-oldest day is not a real calendar day: ' + day);
+    }
+    // 固定 +08:00 的上海自然日 UTC 起点（与 setup 同一算术，不读进程时区）。
+    var startMs = utcMidnight - 8 * 3600000;
+
     var dao = $app.dao();
     var views = dao.findCollectionByNameOrId('page_views');
-    var today = time.localDay(new Date(Date.now()));
-    var oldest = time.shiftDay(today, -91);
     dao.db().newQuery("DELETE FROM page_views WHERE visitor_hash LIKE 'h91%'").execute();
-    var parts = oldest.split('-');
-    var startMs = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) - 8 * 3600000;
     for (var i = 0; i < 2; i++) {
       var record = new Record(views);
       record.set('path', '/probe/oldest-reseed-' + i);
@@ -748,7 +771,7 @@ routerAdd('POST', '/api/test/analytics-rollup/reseed-oldest', function (e) {
         })
         .execute();
     }
-    return e.json(200, { ok: true, day: oldest, inserted: 2 });
+    return e.json(200, { ok: true, day: day, inserted: 2 });
   } catch (error) {
     return e.json(400, { code: 'FIXTURE_RESEED_FAILED', detail: String(error) });
   }

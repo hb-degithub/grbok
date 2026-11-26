@@ -838,6 +838,38 @@ async function runSchedulerContract() {
     'stats_lib.retentionCleanup must keep the legacy failure log marker',
   );
 
+  // Task 3 reseed 夹具的锚点必须由驱动显式传入 setup 返回的 seed.d91：路由内部
+  // 一旦用 Date.now() 重算 today-91，跨上海零点时锚点会漂到另一天，与 driver
+  // 固定的 seed.today / nowMs 不一致（详见 task-3-report）。
+  const rollupFixtureSource = await readFile(
+    path.join(REPO, 'tests', 'frontend-backend', 'analytics_rollup_fixture.pb.js'),
+    'utf8',
+  );
+  const reseedStart = rollupFixtureSource.indexOf(
+    "routerAdd('POST', '/api/test/analytics-rollup/reseed-oldest'",
+  );
+  assert(reseedStart !== -1, 'the rollup fixture is missing the reseed-oldest route');
+  const reseedEnd = rollupFixtureSource.indexOf('});', reseedStart);
+  assert(reseedEnd > reseedStart, 'the reseed-oldest route is not closed');
+  const reseedRoute = rollupFixtureSource.slice(reseedStart, reseedEnd);
+  // 先剔除注释行：注释里提到 Date.now() 是在解释「为什么不允许」，不是墙钟依赖。
+  const reseedCode = reseedRoute
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n');
+  assert(
+    reseedCode.indexOf("e.queryParam('day')") !== -1,
+    'reseed-oldest must take the anchor day from an explicit day=YYYY-MM-DD parameter',
+  );
+  assert(
+    reseedCode.indexOf('Date.now()') === -1,
+    'reseed-oldest must not derive its anchor from Date.now() (cross-midnight drift)',
+  );
+  assert(
+    reseedCode.indexOf('time.localDay') === -1 && reseedCode.indexOf('time.shiftDay') === -1,
+    'reseed-oldest must not recompute today-91 from the wall clock',
+  );
+
   log('[scheduler] source contract: one analytics-daily-finalize cron -> guarded backfill+cleanup pipeline');
 }
 
@@ -1255,10 +1287,37 @@ async function runRollupFlow(pb) {
 
   // 9. Task 3 调度契约（真实 PB，行为层）：旧 stats_lib 清理入口必须有水位保护；
   //    新 pipeline 先回填再清理、重入 skip、失败释放锁（全局 finally）。
-  log('[rollup] legacy stats_lib cleanup refuses to delete raw rows without a finalized watermark');
-  const reseed = await request(pb, 'POST', '/api/test/analytics-rollup/reseed-oldest');
+  log('[rollup] reseed-oldest is anchored to the seeded day (never Date.now())');
+  // 缺失 day 必须 400 且不产生/删除任何原始行：路由不得用墙钟重算 today-91。
+  const reseedMissingDay = await request(pb, 'POST', '/api/test/analytics-rollup/reseed-oldest');
+  assert(
+    reseedMissingDay.status === 400,
+    `reseed-oldest without day must be refused, got ${brief(reseedMissingDay)}`,
+  );
+  assert((await rollupRaw(pb, 'h91')) === 0, 'a day-less reseed-oldest still inserted raw rows');
+  // 格式合法但日历上不存在（2026-02-31）同样 400，不能静默滚到别的自然日。
+  const reseedBadDay = await request(
+    pb,
+    'POST',
+    '/api/test/analytics-rollup/reseed-oldest?day=2026-02-31',
+  );
+  assert(
+    reseedBadDay.status === 400,
+    `reseed-oldest with a non-existent calendar day must be refused, got ${brief(reseedBadDay)}`,
+  );
+  assert((await rollupRaw(pb, 'h91')) === 0, 'an invalid reseed-oldest request still inserted raw rows');
+  const reseed = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/reseed-oldest?day=${encodeURIComponent(seed.d91)}`,
+  );
   assert(reseed.status === 200, `reseed-oldest returned ${brief(reseed)}`);
+  assert(
+    (reseed.body || {}).day === seed.d91,
+    `reseed-oldest anchored to ${JSON.stringify((reseed.body || {}).day)}, expected ${seed.d91}`,
+  );
   assert((await rollupRaw(pb, 'h91')) === 2, 'reseed-oldest did not create two old raw rows');
+  log('[rollup] legacy stats_lib cleanup refuses to delete raw rows without a finalized watermark');
   const clearWatermark = await request(
     pb,
     'POST',
