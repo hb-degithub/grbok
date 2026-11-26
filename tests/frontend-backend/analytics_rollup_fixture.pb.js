@@ -18,9 +18,11 @@
 //   POST /api/test/analytics-rollup/backfill                  rollup.backfill
 //   POST /api/test/analytics-rollup/retention?nowMs=...       rollup.retentionCleanup
 //   POST /api/test/analytics-rollup/meta?last=...&source=...  直接改水位（跨水位场景）
+//   POST /api/test/analytics-rollup/delete-daily?day=...     删掉某日的每日/维度行（保护守卫场景）
 //   POST /api/test/analytics-rollup/fail?day=...&enabled=1    临时触发器模拟日结失败
 //
-// 失败一律 400 + {code, stage, detail}，让 Node 驱动能报出具体阶段。
+// 失败一律 400 + {code, stage, detail, rollupCode}，让 Node 驱动既能报出具体阶段，
+// 又能只凭 rollup 模块自己抛出的安全错误码（rollupCode）做断言。
 // PB JSVM 兼容：不使用原生数组方法，循环一律用 for。
 //
 // 2026-11-27 修正：routerAdd 回调会按源码字符串在请求级 runtime 重新 eval，
@@ -57,6 +59,7 @@ routerAdd('POST', '/api/test/analytics-rollup/setup', function (e) {
     var yesterday = time.shiftDay(today, -1);
     var d2 = time.shiftDay(today, -2);
     var d3 = time.shiftDay(today, -3);
+    var d4 = time.shiftDay(today, -4);
     var d90 = time.shiftDay(today, -90);
     var d91 = time.shiftDay(today, -91);
     var d92 = time.shiftDay(today, -92);
@@ -115,7 +118,9 @@ routerAdd('POST', '/api/test/analytics-rollup/setup', function (e) {
       return record;
     }
 
-    // D-91：2 次浏览、无任何地理证据（历史行）——整日应判定为「GeoIP 未配置」。
+    // D-91：2 次浏览、无任何地理证据（迁移前历史行）。整天既没有显式
+    // geo_status=unavailable，也没有 country，因此只能是 unresolved：
+    // 没有证据就绝不能把它推定成「GeoIP 未配置」。
     var d91Start = dayStartMs(d91);
     createView({
       path: '/posts/rollup-published',
@@ -128,6 +133,70 @@ routerAdd('POST', '/api/test/analytics-rollup/setup', function (e) {
       visitorHash: 'h91-bot',
       uaCategory: 'bot',
       created: stamp(d91Start + 7200000),
+    });
+
+    // D-3：模拟「地理解析整天异常」——解析器抛错被吞，所有行都没写 geo_status
+    // 也没有 country。这类整天无证据的行仍然是 unresolved，绝不能被算成
+    // unavailable（未配置）。另外补 1 行显式 geo_status=unavailable，证明只有
+    // 显式标记才计入 unavailable。
+    var d3Start = dayStartMs(d3);
+    createView({
+      path: '/probe/resolve-threw-1',
+      visitorHash: 'h3-a',
+      uaCategory: 'desktop',
+      created: stamp(d3Start + 1000),
+    });
+    createView({
+      path: '/probe/resolve-threw-2',
+      visitorHash: 'h3-b',
+      uaCategory: 'mobile',
+      created: stamp(d3Start + 2000),
+    });
+    createView({
+      path: '/probe/resolve-threw-3',
+      visitorHash: 'h3-c',
+      uaCategory: 'desktop',
+      created: stamp(d3Start + 3000),
+    });
+    createView({
+      path: '/probe/geo-unavailable',
+      visitorHash: 'h3-d',
+      uaCategory: 'desktop',
+      geoStatus: 'unavailable',
+      created: stamp(d3Start + 4000),
+    });
+
+    // D-4：region 汇总键必须统一为 country|规范 region。这里混入大小写/空白
+    // 变体与中文写法，回填后同一个省只能落在一个键上。
+    var d4Start = dayStartMs(d4);
+    createView({
+      path: '/probe/region-1', visitorHash: 'h4-a', country: 'CN', regionCode: 'Beijing ',
+      geoStatus: 'resolved', uaCategory: 'desktop', created: stamp(d4Start + 1000),
+    });
+    createView({
+      path: '/probe/region-2', visitorHash: 'h4-b', country: 'cn', regionCode: 'beijing',
+      geoStatus: 'resolved', uaCategory: 'desktop', created: stamp(d4Start + 2000),
+    });
+    createView({
+      path: '/probe/region-3', visitorHash: 'h4-c', country: 'CN', regionCode: 'BEIJING ',
+      geoStatus: 'resolved', uaCategory: 'desktop', created: stamp(d4Start + 3000),
+    });
+    createView({
+      path: '/probe/region-4', visitorHash: 'h4-d', country: 'CN', regionCode: '北京',
+      uaCategory: 'desktop', created: stamp(d4Start + 4000),
+    });
+    createView({
+      path: '/probe/region-5', visitorHash: 'h4-e', country: 'CN', regionCode: ' 北京 ',
+      uaCategory: 'desktop', created: stamp(d4Start + 5000),
+    });
+    createView({
+      path: '/probe/region-6', visitorHash: 'h4-f', country: 'CN', regionCode: '',
+      geoStatus: 'resolved', uaCategory: 'desktop', created: stamp(d4Start + 6000),
+    });
+    // 没有国家只剩 region 的行：region 键只能是 unknown（不能拼出 |x）。
+    createView({
+      path: '/probe/region-7', visitorHash: 'h4-g', country: '', regionCode: 'x',
+      uaCategory: 'desktop', created: stamp(d4Start + 7000),
     });
 
     // D-90：完全零浏览日（不种任何行），回填仍必须写 day=0 的汇总行。
@@ -217,11 +286,15 @@ routerAdd('POST', '/api/test/analytics-rollup/setup', function (e) {
       created: stamp(d1Start),
     });
     // h) 101 条不同非文章 path：path 维度必须只保留 top 100 + other（每天 <= 101 行）。
+    //    每条 path 再各配一个唯一 referrer：referrer 维度同样必须封顶 top 100 + other。
+    //    m099..m101 共用一个访客（同日同访客访问多个页面很常见）：被截断的那批键
+    //    必须按整批重新 DISTINCT，而不是把各键的 visitor_days 相加。
     for (var m = 1; m <= 101; m++) {
       var suffix = m < 10 ? '00' + m : (m < 100 ? '0' + m : String(m));
       createView({
         path: '/many/p' + suffix,
-        visitorHash: 'hd1-m' + suffix,
+        visitorHash: m >= 99 ? 'hd1-m099' : 'hd1-m' + suffix,
+        referrer: 'https://ref-m' + suffix + '.example',
         country: 'CN',
         regionCode: 'beijing',
         geoStatus: 'resolved',
@@ -273,6 +346,7 @@ routerAdd('POST', '/api/test/analytics-rollup/setup', function (e) {
       yesterday: yesterday,
       d2: d2,
       d3: d3,
+      d4: d4,
       d90: d90,
       d91: d91,
       d92: d92,
@@ -288,17 +362,42 @@ routerAdd('POST', '/api/test/analytics-rollup/setup', function (e) {
         d91: {
           pageViews: 2,
           visitorDays: 2,
+          // 历史空地理且无任何证据 = unresolved（不是 unavailable）。
           geoResolved: 0,
-          geoUnavailable: 2,
-          geoUnresolved: 0,
+          geoUnavailable: 0,
+          geoUnresolved: 2,
           postUnavailable: 1,
           pathViews: 1,
         },
         d90: { pageViews: 0, visitorDays: 0 },
+        // D-3：解析整天异常（3 行空 geo_status）+ 1 行显式 unavailable。
+        d3: {
+          pageViews: 4,
+          visitorDays: 4,
+          geoResolved: 0,
+          geoUnavailable: 1,
+          geoUnresolved: 3,
+        },
+        // D-4：region 键规范化（大小写 / 空白 / 中文统一）。
+        d4: {
+          pageViews: 7,
+          visitorDays: 7,
+          geoResolved: 6,
+          geoUnavailable: 0,
+          geoUnresolved: 1,
+          countryCn: 6,
+          countryUnknown: 1,
+          regionRows: 4,
+          regionBeijing: 3,
+          regionCnChinese: 2,
+          regionCnUnknown: 1,
+          regionUnknown: 1,
+        },
         d2: { pageViews: 1, visitorDays: 1, geoResolved: 1 },
         d1: {
           pageViews: 108,
-          visitorDays: 107,
+          // 108 行里 hd1-a 出现两次、hd1-m099 出现三次 => 105 个不同访客日。
+          visitorDays: 105,
           geoResolved: 107,
           geoUnavailable: 0,
           geoUnresolved: 1,
@@ -307,7 +406,14 @@ routerAdd('POST', '/api/test/analytics-rollup/setup', function (e) {
           pathRows: 101,
           pathViews: 105,
           pathOther: 5,
-          referrerUnknown: 107,
+          pathOtherVisitors: 3,
+          // referrer 封顶：101 个唯一 origin + ref-a + 6 条空 referrer。
+          // unknown 有 6 次浏览，排在 top 100 内；被截断的是 3 个 1 次的 origin
+          // （ref-m099 / ref-m100 / ref-m101），它们共用一个访客，所以
+          // other 必须是 3 次浏览 / 1 个 visitor_day（相加会得到 3）。
+          referrerRows: 101,
+          referrerOther: 3,
+          referrerOtherVisitors: 1,
           referrerRefA: 1,
           countryUnknown: 1,
           countryCn: 107,
@@ -448,7 +554,13 @@ routerAdd('POST', '/api/test/analytics-rollup/finalize', function (e) {
     var result = rollup.finalizeDay(day);
     return e.json(200, { ok: true, result: result });
   } catch (error) {
-    return e.json(400, { ok: false, code: 'FIXTURE_FINALIZE_FAILED', stage: stage, detail: String(error) });
+    return e.json(400, {
+      ok: false,
+      code: 'FIXTURE_FINALIZE_FAILED',
+      rollupCode: error && error.code ? String(error.code) : '',
+      stage: stage,
+      detail: String(error),
+    });
   }
 });
 
@@ -460,7 +572,12 @@ routerAdd('POST', '/api/test/analytics-rollup/backfill', function (e) {
     if (!isFinite(nowMs)) throw new Error('backfill nowMs must be a finite timestamp');
     return e.json(200, { ok: true, result: rollup.backfill(nowMs) });
   } catch (error) {
-    return e.json(400, { ok: false, code: 'FIXTURE_BACKFILL_FAILED', detail: String(error) });
+    return e.json(400, {
+      ok: false,
+      code: 'FIXTURE_BACKFILL_FAILED',
+      rollupCode: error && error.code ? String(error.code) : '',
+      detail: String(error),
+    });
   }
 });
 
@@ -472,7 +589,12 @@ routerAdd('POST', '/api/test/analytics-rollup/retention', function (e) {
     if (!isFinite(nowMs)) throw new Error('retention nowMs must be a finite timestamp');
     return e.json(200, { ok: true, result: rollup.retentionCleanup(nowMs) });
   } catch (error) {
-    return e.json(400, { ok: false, code: 'FIXTURE_RETENTION_FAILED', detail: String(error) });
+    return e.json(400, {
+      ok: false,
+      code: 'FIXTURE_RETENTION_FAILED',
+      rollupCode: error && error.code ? String(error.code) : '',
+      detail: String(error),
+    });
   }
 });
 
@@ -515,6 +637,20 @@ routerAdd('POST', '/api/test/analytics-rollup/meta', function (e) {
     return e.json(200, { ok: true, meta: rollup.readMeta() });
   } catch (error) {
     return e.json(400, { ok: false, code: 'FIXTURE_META_FAILED', stage: stage, detail: String(error) });
+  }
+});
+
+routerAdd('POST', '/api/test/analytics-rollup/delete-daily', function (e) {
+  try {
+    var DAY_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+    var day = String(e.queryParam('day') || '');
+    if (!DAY_PATTERN.test(day)) throw new Error('delete-daily requires a day=YYYY-MM-DD query parameter');
+    var dao = $app.dao();
+    dao.db().newQuery('DELETE FROM analytics_daily WHERE day = {:day}').bind({ day: day }).execute();
+    dao.db().newQuery('DELETE FROM analytics_daily_dimensions WHERE day = {:day}').bind({ day: day }).execute();
+    return e.json(200, { ok: true, day: day });
+  } catch (error) {
+    return e.json(400, { code: 'FIXTURE_DELETE_DAILY_FAILED', detail: String(error) });
   }
 });
 
