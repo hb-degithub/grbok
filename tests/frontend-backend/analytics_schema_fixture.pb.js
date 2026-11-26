@@ -65,6 +65,26 @@ routerAdd('POST', '/api/test/analytics-schema/setup', function (e) {
     var dimensions = dao.findCollectionByNameOrId(schema.COLLECTIONS.dimensions);
     var meta = dao.findCollectionByNameOrId(schema.COLLECTIONS.meta);
 
+    // 2026-11-26 复审：schema guard 必须区分 SQL NULL 与空字符串。PocketBase 里
+    // createRule = '' 表示「公开可创建」，旧 guard 却把它当成已关闭（fail-open）。
+    // 这里把 meta.createRule 临时设为 ''，guard 必须拒绝；随即恢复 NULL 并再次通过。
+    stage = 'schema-empty-rule-rejected';
+    var emptyRuleRejected = false;
+    try {
+      meta.createRule = '';
+      dao.saveCollection(meta);
+      try {
+        schema.expectSchema(dao);
+      } catch (_) {
+        emptyRuleRejected = true;
+      }
+    } finally {
+      meta.createRule = null;
+      dao.saveCollection(meta);
+    }
+    // 恢复后 guard 必须重新通过（证明负向测试没有污染运行根）。
+    schema.expectSchema(dao);
+
     stage = 'clear';
     dao.db().newQuery('DELETE FROM page_views').execute();
     dao.db().newQuery('DELETE FROM ' + schema.COLLECTIONS.daily).execute();
@@ -252,6 +272,7 @@ routerAdd('POST', '/api/test/analytics-schema/setup', function (e) {
       duplicateDayRejected: duplicateDay,
       duplicateDimensionRejected: duplicateDimension,
       duplicateMetaRejected: duplicateMeta,
+      emptyRuleRejected: emptyRuleRejected,
     });
   } catch (error) {
     return e.json(400, {
@@ -456,13 +477,17 @@ routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
     expectEqual(stats.normalizePath(''), '', 'empty path rejected');
 
     stage = 'geo-status-matrix';
-    expectEqual(statsGeo._statusFor(true, 'US', true, ''), 'resolved', 'trusted header resolves');
-    expectEqual(statsGeo._statusFor(false, 'US', false, ''), 'unavailable', 'untrusted header + unconfigured lookup');
-    expectEqual(statsGeo._statusFor(false, 'US', true, ''), 'unresolved', 'untrusted header + failed lookup');
-    expectEqual(statsGeo._statusFor(false, '', true, 'CN'), 'resolved', 'geolite2 resolves');
-    expectEqual(statsGeo._statusFor(true, '', false, ''), 'unavailable', 'no header + unconfigured lookup');
-    expectEqual(statsGeo._historicalStatus(true), 'unavailable', 'historical empty country with config evidence');
-    expectEqual(statsGeo._historicalStatus(false), 'unresolved', 'historical empty country without config evidence');
+    expectEqual(statsGeo._statusFor(true, 'US', true, '', false), 'resolved', 'trusted header resolves');
+    expectEqual(statsGeo._statusFor(false, 'US', false, '', false), 'unavailable', 'untrusted header + unconfigured lookup');
+    expectEqual(statsGeo._statusFor(false, 'US', true, '', false), 'unresolved', 'untrusted header + failed lookup');
+    expectEqual(statsGeo._statusFor(false, '', true, 'CN', false), 'resolved', 'geolite2 resolves');
+    expectEqual(statsGeo._statusFor(true, '', false, '', false), 'unavailable', 'no header + unconfigured lookup');
+    // 2026-11-26 复审：admin-auth 报告 degraded（MMDB 缺失/不可读）是「未部署」，
+    // 必须映射 unavailable，不能冒充「已配置但解析失败」的 unresolved。
+    expectEqual(statsGeo._statusFor(false, '', true, '', true), 'unavailable', 'degraded MMDB is unavailable');
+    expectEqual(statsGeo._statusFor(true, 'US', true, '', true), 'resolved', 'trusted header still resolves while degraded');
+    expectEqual(statsGeo._historicalStatus(true), 'unavailable', 'historical row proven unconfigured');
+    expectEqual(statsGeo._historicalStatus(false), 'unresolved', 'historical row without unconfigured proof');
 
     stage = 'geo-trusted-peer';
     var spoofHeaders = {
@@ -471,6 +496,8 @@ routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
       'ali-geo-region': 'california',
       'ali-geo-city': 'Los Angeles',
     };
+    statsGeo._clearGeoCache();
+    var callsBeforeUntrusted = statsGeo._lookupCalls();
     var untrusted = statsGeo.resolve(fakeEvent({
       peer: '203.0.113.9:52000',
       headers: spoofHeaders,
@@ -478,15 +505,59 @@ routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
     expectEqual(untrusted.country, 'CN', 'untrusted peer forged country must be ignored (GeoLite2 CN)');
     expectEqual(untrusted.status, 'resolved', 'untrusted peer geo status comes from GeoLite2');
     expectEqual(untrusted.source, 'geolite2', 'untrusted peer geo source');
+    expectEqual(statsGeo._lookupCalls(), callsBeforeUntrusted + 1,
+      'untrusted peer must query GeoLite2 exactly once');
 
+    // 2026-11-26 复审：可信 peer 的头部已经带 country+region+city 时，resolve 必须
+    // 直接短路，不再发起内网 GeoLite2 查询（原实现无条件查询）。
+    stage = 'geo-complete-header-no-lookup';
+    var callsBeforeTrusted = statsGeo._lookupCalls();
     var trusted = statsGeo.resolve(fakeEvent({
       peer: '10.255.2.9:443',
       headers: spoofHeaders,
     }), '127.0.0.1');
     expectEqual(trusted.country, 'US', 'trusted peer (inside PB_TRUSTED_PROXY_IPS) may send ESA geo headers');
+    expectEqual(trusted.region_code, 'california', 'trusted peer region header');
+    expectEqual(trusted.city, 'Los Angeles', 'trusted peer city header');
     expectEqual(trusted.source, 'esa_header', 'trusted peer geo source');
     expectEqual(trusted.status, 'resolved', 'trusted peer geo status');
+    expectEqual(statsGeo._lookupCalls(), callsBeforeTrusted,
+      'complete trusted header must not call the GeoLite2 lookup');
 
+    // 不完整头部（只有国家）才回退查询，且查询结果按国家一致性补全。
+    stage = 'geo-incomplete-header-lookup';
+    var callsBeforeIncomplete = statsGeo._lookupCalls();
+    var incomplete = statsGeo.resolve(fakeEvent({
+      peer: '10.255.2.9:443',
+      headers: { 'ali-ip-country': 'US' },
+    }), '203.0.113.7');
+    expectEqual(statsGeo._lookupCalls(), callsBeforeIncomplete + 1,
+      'incomplete trusted header must query the GeoLite2 lookup');
+    expectEqual(incomplete.country, 'US', 'incomplete header keeps the header country');
+    expectEqual(incomplete.source, 'esa_header', 'mismatched lookup country must not be merged');
+
+    // 进程内缓存：同一当日 visitor hash 只查询一次，且不缓存原始 IP。
+    stage = 'geo-lookup-cache';
+    statsGeo._clearGeoCache();
+    var cacheFixtureKey = 'analytics-fixture-visitor-' + String(Date.now());
+    var callsBeforeCache = statsGeo._lookupCalls();
+    var cachedFirst = statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), '198.51.100.7', cacheFixtureKey);
+    expectEqual(statsGeo._lookupCalls(), callsBeforeCache + 1, 'first cached resolve must query once');
+    expectEqual(cachedFirst.cached, false, 'first resolve is a cache miss');
+    var cachedSecond = statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), '198.51.100.7', cacheFixtureKey);
+    expectEqual(statsGeo._lookupCalls(), callsBeforeCache + 1, 'second resolve must hit the in-process cache');
+    expectEqual(cachedSecond.cached, true, 'second resolve is a cache hit');
+    expectEqual(cachedSecond.country, cachedFirst.country, 'cached country matches the live lookup');
+    expectEqual(statsGeo._lookupGeo('198.51.100.7').geo.country, 'CN', 'cache value must be derived, never raw IP');
+    // 缓存值里绝不出现原始 IP（只允许派生国家/地区/城市与状态）。
+    var cacheBlob = JSON.stringify(globalThis.statsGeoCache || {});
+    expectEqual(cacheBlob.indexOf('198.51.100.7') === -1, true, 'geo cache must not contain raw IPs');
+    // 旧 2 参调用不读写缓存：仍会真实查询。
+    var callsBeforeTwoArg = statsGeo._lookupCalls();
+    statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), '198.51.100.7');
+    expectEqual(statsGeo._lookupCalls(), callsBeforeTwoArg + 1, 'two-arg resolve must not use the cache');
+
+    stage = 'geo-unresolved';
     var noHeader = statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), 'not-an-ip');
     expectEqual(noHeader.status, 'unresolved', 'configured channel with invalid ip is unresolved');
     expectEqual(noHeader.country, '', 'unresolved geo has no country');
@@ -501,16 +572,38 @@ routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
     expectEqual(JSON.stringify(payload).indexOf('"city"') === -1, true, 'public payload must not expose city');
     expectEqual(JSON.stringify(payload).indexOf('region_code') === -1, true, 'public payload must not expose region codes');
 
+    // 2026-11-26 复审（设计 §8）：公开国家只有离散等级，没有国家级精确计数。
+    // 断言 DTO 结构恰好是 { country, level }，且整个 geo.countries 序列化里不含任何数字
+    // —— 防止通过「总量 - 其它国家」差分反推小样本精确值。
     var disclosed = {};
     for (var ci = 0; ci < payload.geo.countries.length; ci++) {
       var country = payload.geo.countries[ci];
-      var largest = Math.max(Number(country.views), Number(country.uniqueVisitors));
-      expectTrue(largest >= 5, 'public country ' + country.country + ' disclosed with max < 5');
+      expectEqual(typeof country.views, 'undefined', 'public country must not expose views');
+      expectEqual(typeof country.uniqueVisitors, 'undefined', 'public country must not expose uniqueVisitors');
+      var keys = [];
+      for (var key in country) keys.push(key);
+      expectEqual(keys.length, 2, 'public country DTO must have exactly country + level');
+      expectTrue(
+        country.level === 'low' || country.level === 'medium' || country.level === 'high',
+        'public country level must be low/medium/high, got ' + JSON.stringify(country.level),
+      );
       disclosed[String(country.country)] = country;
     }
+    var countryBlob = JSON.stringify(payload.geo.countries);
+    expectEqual(/[0-9]/.test(countryBlob), false, 'public geo.countries must not contain any numeric value');
     expectTrue(!!disclosed.CN, 'public geo must disclose the seeded CN cohort');
     expectEqual(disclosed.JP, undefined, 'public geo must suppress the small JP cohort');
-    expectTrue(disclosed.CN.views >= 5, 'CN views must include seeded rows');
+    // 夹具 + HTTP 流程后的 CN 队列远低于 50 次浏览：等级必须是固定阈值下的 low。
+    expectEqual(disclosed.CN.level, 'low', 'CN cohort below 50 must be level low');
+
+    // 等级边界是固定阈值，不随当前最大值动态计算；逐档断言。
+    expectEqual(stats.publicCountryLevel(4, 1), '', 'below the 5-sample floor has no level');
+    expectEqual(stats.publicCountryLevel(5, 1), 'low', '5 views is low');
+    expectEqual(stats.publicCountryLevel(49, 1), 'low', '49 views is low');
+    expectEqual(stats.publicCountryLevel(50, 1), 'medium', '50 views is medium');
+    expectEqual(stats.publicCountryLevel(499, 1), 'medium', '499 views is medium');
+    expectEqual(stats.publicCountryLevel(500, 1), 'high', '500 views is high');
+    expectEqual(stats.publicCountryLevel(3, 50), 'medium', 'level follows the larger of views and visitor days');
 
     // 清掉 60s 聚合缓存：随后的 HTTP /api/blog-stats 断言必须基于它自己的
     // 种子数据计算，而不是本夹具刚写入缓存的结果。

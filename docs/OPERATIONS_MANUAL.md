@@ -224,6 +224,83 @@ ssh -o IdentitiesOnly=yes -i C:\tmp\blog-ssh\blog_deploy_ed25519 root@47.115.134
 
 ---
 
+### 2.4 GeoLite2 地理库部署（2026-11-26）
+
+> 仓库**不包含** `GeoLite2-City.mmdb`：数据库受 MaxMind 许可约束，禁止提交、打包进镜像或放进 `astro/public`。
+> 本节只描述部署动作，不代表生产已经配置。没有真实文件时，地理状态必须保持 `unavailable`，
+> 不得伪造位置或声称 "GeoLite2 已生效"。
+
+#### 步骤1: 取得并放置数据库（在生产服务器上）
+
+```bash
+# 使用有 MaxMind 许可的账号自行下载 GeoLite2-City.tar.gz（或使用官方 geoipupdate）
+tar -xzf GeoLite2-City.tar.gz
+mkdir -p /opt/hlydwz-blog/current/data/geoip
+cp GeoLite2-City_*/GeoLite2-City.mmdb /opt/hlydwz-blog/current/data/geoip/GeoLite2-City.mmdb
+chmod 0644 /opt/hlydwz-blog/current/data/geoip/GeoLite2-City.mmdb
+```
+
+数据库放哪里都行；`docker-compose.yml` 通过宿主环境变量 `GEO_MMDB_HOST_PATH` 决定只读挂载源，
+容器内固定为 `/data/geoip/GeoLite2-City.mmdb`（`GEO_MMDB_PATH`）。
+
+#### 步骤2: 配置 `.env`
+
+```bash
+# /opt/hlydwz-blog/current/.env
+GEO_MMDB_HOST_PATH=/opt/hlydwz-blog/current/data/geoip/GeoLite2-City.mmdb
+```
+
+留空时 compose 回退到 `./data/geoip/GeoLite2-City.mmdb`（相对 compose 项目目录）。
+
+#### 步骤3: 部署前检查（必须执行）
+
+**关键**：Docker 短语法 bind mount 在宿主机源路径不存在时**不会报错，而是创建一个目录**。
+容器随后把目录当文件读取失败，地理全部降级为 `unavailable`。因此必须先确认真实文件：
+
+```bash
+test -f "$GEO_MMDB_HOST_PATH" && echo MMDB_FILE_OK || echo MMDB_MISSING
+file "$GEO_MMDB_HOST_PATH"          # 期望 "MaxMind DB ..."
+docker compose config | grep -A2 geoip   # 确认只读挂载源/目标
+```
+
+- `MMDB_MISSING` 或路径是目录时不要继续宣称地理已就绪：先放好文件。
+- 文件存在但 `file` 显示不是 MaxMind DB（例如误存 HTML/压缩包）同样会在容器内解析失败。
+
+#### 步骤4: 启动/重启并验证
+
+```bash
+docker compose up -d admin-auth pocketbase      # 仅配置变化也可 restart 这两个服务
+
+# 容器内确认挂载点是普通文件，而不是 Docker 创建的目录
+docker compose exec admin-auth node -e "const fs=require('node:fs');const p=process.env.GEO_MMDB_PATH;const s=fs.statSync(p);if(!s.isFile()){console.error('GEO_MMDB_NOT_A_FILE',p);process.exit(2)};console.log('GEO_MMDB_FILE_OK',p,s.size)"
+
+# 真实解析一次（GeoLite2 应能解析 8.8.8.8 → US）；失败退出码 2
+docker compose exec admin-auth node --input-type=module -e "const {readFile}=await import('node:fs/promises');const maxmind=await import('maxmind');const reader=await maxmind.open(await readFile(process.env.GEO_MMDB_PATH));const rec=reader.get('8.8.8.8');if(!rec||!rec.country){console.error('GEO_MMDB_LOOKUP_FAILED');process.exit(2)}console.log('GEO_MMDB_AVAILABLE',rec.country.iso_code)"
+
+# admin-auth 自身健康检查（容器内端口，不对外发布）
+docker compose exec admin-auth node -e "fetch('http://127.0.0.1:8787/health').then(r=>r.json()).then(j=>{console.log(j);process.exit(j.status==='ok'?0:1)}).catch(()=>process.exit(1))"
+```
+
+> `/health` 只证明 admin-auth 进程存活，**不**包含 MMDB 状态；地理库是否可用以上面的
+> `GEO_MMDB_FILE_OK` 与 `GEO_MMDB_AVAILABLE` 两条检查为准。缺库时进程仍健康、
+> 返回 `degraded:true`，这是设计内的降级，不要把它当成"地理已配置"。
+
+端到端确认：产生一次真实访问后，在 PocketBase 后台 `page_views` 集合查看最新记录——
+`geo_status=resolved` 且 `country` 非空才说明通道 B 生效；`geo_status=unavailable` + 空 `country`
+表示库未就绪（这是设计内降级，不是崩溃，也不会伪造地理位置）；`unresolved` 表示库可用但该 IP 解析失败。
+
+#### 降级与回滚
+
+- **缺文件/目录**：admin-auth 启动不会失败，`/internal/mail/geo/lookup` 返回
+  `{ok:true,degraded:true}`；PocketBase 记 `geo_status=unavailable`，公开接口不输出国家等级。
+- **回滚**：从 `.env` 移除 `GEO_MMDB_HOST_PATH` 或移除该卷后重建 admin-auth 容器即可；
+  不需要回滚数据库迁移，历史行保留原有 `geo_status`。
+- **更新数据库**：MaxMind 每周更新；替换宿主机文件后 `docker compose restart admin-auth` 生效
+  （读取器在首次查询时打开文件，重启可确保用上新文件）。
+- 不要为了"让测试变绿"而创建空文件或伪造 MMDB；空/损坏文件同样只会得到 `degraded`。
+
+---
+
 ## 三、监控告警
 
 ### 3.1 服务监控

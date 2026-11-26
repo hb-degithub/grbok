@@ -7,11 +7,18 @@
 // 2026-11-26 Task 2 加固（fail closed）：
 //   * 通道 A 只在 TCP peer 命中 PB_TRUSTED_PROXY_IPS 时采信；任何客户端自带
 //     ali-ip-country / ali-geo-* 在不可信 peer 上一律忽略，改用 GeoLite2；
-//   * resolve(e, ip) 额外返回 status：resolved / unavailable（GeoIP 未配置）/
-//     unresolved（已配置但解析失败或无匹配），供 page_views.geo_status 记录，
-//     让历史空地理可以区分「未配置」与「解析失败」；
-//   * Caddy 侧同时删除客户端传入的这四个地理头（见 Caddyfile），避免 Caddy 作为
-//     PB 唯一可信 peer 时把伪造值「洗白」。
+//   * resolve(e, ip, cacheKey) 额外返回 status：resolved / unavailable / unresolved，
+//     供 page_views.geo_status 记录，让历史空地理可以区分「未配置」与「解析失败」；
+//   * Caddy 侧同时删除客户端传入的这四个地理头（见 Caddyfile / Caddyfile.local），
+//     避免 Caddy 作为 PB 唯一可信 peer 时把伪造值「洗白」。
+//
+// 2026-11-26 Task 2 复审修复：
+//   * 可信 peer 的头部已有 country+region+city 时直接短路，不再查询内网 GeoLite2；
+//   * admin-auth 返回 degraded:true（MMDB 缺失/不可读）→ unavailable，
+//     不能冒充「已配置但解析失败」的 unresolved；
+//   * lookup 结果按「当日 HMAC visitor hash」做进程内短 TTL 缓存（成功 60s /
+//     失败 15s），只缓存派生后的国家/地区/城市字符串，绝不缓存或落库原始 IP；
+//   * 旧的 2 参 resolve(e, ip) 语义保持不变，只是不参与缓存。
 var analyticsSchema = require('./analytics_schema.js');
 var GEO_STATUS = analyticsSchema.GEO_STATUS;
 
@@ -170,6 +177,91 @@ function isValidIP(ip) {
 
 var GEO_LOOKUP_PATH = '/internal/mail/geo/lookup';
 
+// ---------------------------------------------------------------- 进程内短 TTL 缓存
+//
+// 设计 §8：GeoLite2 查询按「按日轮换 visitor hash」做进程内正／负缓存，不记录原始 IP。
+//   * 成功（拿到国家）缓存 60s；失败/降级（degraded、空结果、网络错误）缓存 15s，
+//     避免一个坏库把每个请求都变成内网调用，又不会把故障状态钉住太久；
+//   * 缓存键是调用方传入的当日 HMAC visitor hash（同日同 visitor 稳定、跨日自动换键），
+//     缓存值只有 country/region_code/city/source 这些派生字符串，绝无 IP；
+//   * 缓存只存在于 JSVM 进程内存（globalThis），不写数据库、不进汇总表；
+//   * 2 参 resolve(e, ip) 不读写缓存；缓存条目数超过上限时整体清空（隐私优先）。
+var GEO_CACHE_TTL_SUCCESS_MS = 60 * 1000;
+var GEO_CACHE_TTL_FAILURE_MS = 15 * 1000;
+var GEO_CACHE_MAX_ENTRIES = 4096;
+var GEO_CACHE_PREFIX = 'stats-geo:';
+
+function geoCacheStore() {
+  return globalThis.statsGeoCache || (globalThis.statsGeoCache = {});
+}
+
+function geoCacheSize() {
+  var size = Number(globalThis.statsGeoCacheSize);
+  return isFinite(size) && size > 0 ? size : 0;
+}
+
+function geoCacheKey(cacheKey) {
+  return GEO_CACHE_PREFIX + String(cacheKey);
+}
+
+function readGeoCache(cacheKey) {
+  if (!cacheKey) return null;
+  var store = geoCacheStore();
+  var key = geoCacheKey(cacheKey);
+  var entry = store[key];
+  if (!entry) return null;
+  if (!(entry.expiry > Date.now())) {
+    delete store[key];
+    return null;
+  }
+  return entry;
+}
+
+function clearGeoCache() {
+  globalThis.statsGeoCache = {};
+  globalThis.statsGeoCacheSize = 0;
+}
+
+function writeGeoCache(cacheKey, lookup) {
+  if (!cacheKey) return;
+  var key = geoCacheKey(cacheKey);
+  var store = geoCacheStore();
+  var isNew = !store[key];
+  // 超过上限时整体清空（隐私优先，也避免为淘汰维护 LRU）；清空后重新取 store，
+  // 否则会把新条目写进已被丢弃的旧对象。
+  if (isNew && geoCacheSize() >= GEO_CACHE_MAX_ENTRIES) {
+    clearGeoCache();
+    store = geoCacheStore();
+  }
+  var country = lookup.geo && lookup.geo.country ? String(lookup.geo.country) : '';
+  store[key] = {
+    configured: lookup.configured === true,
+    degraded: lookup.degraded === true,
+    geo: country ? {
+      country: country,
+      region_code: lookup.geo.region_code || '',
+      city: lookup.geo.city || '',
+      source: lookup.geo.source || 'geolite2',
+    } : null,
+    // 成功 = 真的解析出国家；degraded / 空结果 / 网络失败都按失败 TTL 缓存。
+    expiry: Date.now() + (country ? GEO_CACHE_TTL_SUCCESS_MS : GEO_CACHE_TTL_FAILURE_MS),
+  };
+  if (isNew) globalThis.statsGeoCacheSize = geoCacheSize() + 1;
+}
+
+// 诊断计数：只有真正发出内网查询时才 +1，供真实 PB 夹具断言「完整头部零查询」
+// 与「同一 visitor 当日只查一次」。计数不含任何访客标识。
+function bumpLookupCalls() {
+  var current = Number(globalThis.statsGeoLookupCalls);
+  if (!isFinite(current) || current < 0) current = 0;
+  globalThis.statsGeoLookupCalls = current + 1;
+}
+
+function lookupCalls() {
+  var current = Number(globalThis.statsGeoLookupCalls);
+  return isFinite(current) && current > 0 ? current : 0;
+}
+
 // 可信 peer 判定：只有 TCP peer 命中 PB_TRUSTED_PROXY_IPS 时才采信 ESA 地理头。
 // client_ip 模块缺失/抛错一律按不可信处理（fail closed），绝不因解析失败而放宽。
 function trustedPeer(e) {
@@ -182,11 +274,13 @@ function trustedPeer(e) {
 
 // 通道 B：经内网签名通道发给 admin-auth 的 GeoLite2 解析
 // 复用 mail_gateway 的签名请求机制（同一 internalBaseUrl + HMAC 签名）。
-// 返回 { configured, geo }：configured 表示「内网通道与签名 secret 都已配置」，
-// 用于区分 unavailable（未配置）与 unresolved（已配置但失败/无匹配），
-// 两者绝不能混为一谈。
+// 返回 { configured, geo, degraded }：
+//   * configured=false 表示「内网通道与签名 secret 都未配置」→ unavailable；
+//   * configured=true 且 geo=null、degraded=false → 已配置但网络失败/无匹配 → unresolved；
+//   * degraded=true 表示 admin-auth 明确报告 MMDB 缺失/不可读 → unavailable。
+// 三者绝不能混为一谈（设计 §8）。
 function lookupGeo(ip) {
-  var result = { configured: false, geo: null };
+  var result = { configured: false, geo: null, degraded: false };
 
   var baseUrl = null;
   try {
@@ -214,6 +308,7 @@ function lookupGeo(ip) {
   // 已配置但没有可解析的 IP：属于解析失败（unresolved），不是「未配置」。
   if (!isValidIP(ip)) return result;
 
+  bumpLookupCalls();
   try {
     var response = $http.send({
       url: baseUrl + GEO_LOOKUP_PATH,
@@ -228,7 +323,14 @@ function lookupGeo(ip) {
       timeout: 3,
     });
     var json = response && response.json;
-    if (json && json.ok === true && typeof json.country === 'string') {
+    if (!json || json.ok !== true) return result;
+    // admin-auth 的 geo.mjs 在 MMDB 缺失/不可读时返回 degraded:true + 空地理：
+    // 这是「未部署/未就绪」，必须映射为 unavailable，而不是解析失败。
+    if (json.degraded === true) {
+      result.degraded = true;
+      return result;
+    }
+    if (typeof json.country === 'string' && json.country) {
       result.geo = {
         country: json.country || '',
         region_code: normalizeRegion(json.region_code, json.country),
@@ -248,32 +350,59 @@ function fromIpLookup(ip) {
 // 纯状态判定（不读环境变量，可在 JSVM/Node 直接断言）：
 //   * 可信 peer 的头部国家 → resolved（ESA 头部权威）
 //   * GeoLite2 返回国家 → resolved
-//   * GeoIP 未配置 → unavailable（不是解析失败）
-//   * 已配置但无结果 → unresolved
-function statusFor(headerAccepted, headerCountry, lookupConfigured, lookupCountry) {
+//   * admin-auth 明确 degraded（MMDB 缺失/不可读）→ unavailable（未部署，不是解析失败）
+//   * GeoIP 通道未配置 → unavailable
+//   * 已配置但网络失败 / 空结果 → unresolved
+function statusFor(headerAccepted, headerCountry, lookupConfigured, lookupCountry, lookupDegraded) {
   if (headerAccepted && headerCountry) return GEO_STATUS.RESOLVED;
   if (lookupCountry) return GEO_STATUS.RESOLVED;
+  if (lookupDegraded === true) return GEO_STATUS.UNAVAILABLE;
   if (!lookupConfigured) return GEO_STATUS.UNAVAILABLE;
   return GEO_STATUS.UNRESOLVED;
 }
 
-// 历史空 country 的判定：只有存在「当时已配置 GeoIP」的配置证据时才标
-// unavailable，否则 unresolved；绝不把未配置伪装成解析失败。
-function historicalStatus(hasConfigEvidence) {
-  return hasConfigEvidence ? GEO_STATUS.UNAVAILABLE : GEO_STATUS.UNRESOLVED;
+// 历史空 country 的判定。参数是「是否已证明当时没有配置 GeoIP」：
+//   * provenUnconfigured=true → unavailable（当时确实没配置，不是解析失败）；
+//   * false → unresolved（不能证明未配置，就按配置了但解析失败处理）。
+// 绝不在没有证据时把历史空国家伪装成「未部署」，也绝不反过来把未配置说成失败。
+function historicalStatus(provenUnconfigured) {
+  return provenUnconfigured === true ? GEO_STATUS.UNAVAILABLE : GEO_STATUS.UNRESOLVED;
 }
 
 // 主入口：给 stats_lib.trackView 调用
 // e: 请求上下文（读头与 TCP peer），ip: 已解析的真实访客 IP（来自 client_ip.js）
-// 返回 { country, region_code, city, source, status }，status 见 statusFor。
-function resolve(e, ip) {
+// cacheKey: 可选的当日 HMAC visitor hash；只有传入时才启用进程内缓存（不存 IP）。
+// 返回 { country, region_code, city, source, status, cached }。
+function resolve(e, ip, cacheKey) {
   var headerAccepted = trustedPeer(e);
   var headerGeo = headerAccepted ? fromHeaders(e) : null;
   var headerCountry = headerGeo && headerGeo.country ? headerGeo.country : '';
 
-  var lookup = lookupGeo(ip);
+  // 可信头部已带 country+region+city：完整信息无需再查 GeoLite2（省一次内网调用，
+  // 也避免把本可短路的结果写进缓存）。不完整（缺 region 或 city）才回退查询。
+  if (headerCountry && headerGeo.region_code && headerGeo.city) {
+    return {
+      country: headerCountry,
+      region_code: headerGeo.region_code,
+      city: headerGeo.city,
+      source: 'esa_header',
+      status: GEO_STATUS.RESOLVED,
+      cached: false,
+    };
+  }
+
+  var cacheKeyText = typeof cacheKey === 'string' ? cacheKey.trim() : '';
+  var lookup = cacheKeyText ? readGeoCache(cacheKeyText) : null;
+  var cached = false;
+  if (lookup) {
+    cached = true;
+  } else {
+    lookup = lookupGeo(ip);
+    if (cacheKeyText) writeGeoCache(cacheKeyText, lookup);
+  }
+
   var lookupCountry = lookup.geo && lookup.geo.country ? lookup.geo.country : '';
-  var status = statusFor(headerAccepted, headerCountry, lookup.configured, lookupCountry);
+  var status = statusFor(headerAccepted, headerCountry, lookup.configured, lookupCountry, lookup.degraded);
 
   if (headerCountry) {
     // ESA 头返回了国家但省份/城市为空时，用 GeoLite2 补全（国家必须一致）。
@@ -285,7 +414,7 @@ function resolve(e, ip) {
       if (!city && lookup.geo.city) city = lookup.geo.city;
       source = 'esa_header+geolite2';
     }
-    return { country: headerCountry, region_code: region, city: city, source: source, status: status };
+    return { country: headerCountry, region_code: region, city: city, source: source, status: status, cached: cached };
   }
 
   if (lookup.geo) {
@@ -295,10 +424,11 @@ function resolve(e, ip) {
       city: lookup.geo.city || '',
       source: 'geolite2',
       status: status,
+      cached: cached,
     };
   }
 
-  return { country: '', region_code: '', city: '', source: 'none', status: status };
+  return { country: '', region_code: '', city: '', source: 'none', status: status, cached: cached };
 }
 
 module.exports = {
@@ -310,4 +440,7 @@ module.exports = {
   _statusFor: statusFor,
   _historicalStatus: historicalStatus,
   _GEO_STATUS: GEO_STATUS,
+  // 仅供真实 PB 夹具做「零查询 / 缓存命中」断言，不含任何访客数据。
+  _lookupCalls: lookupCalls,
+  _clearGeoCache: clearGeoCache,
 };
