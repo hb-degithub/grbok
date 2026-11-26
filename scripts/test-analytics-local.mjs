@@ -41,6 +41,7 @@ const RUN_ROOT = path.join(REPO, 'tmp');
 const FIXTURES = [
   { source: path.join(REPO, 'tests', 'frontend-backend', 'analytics_schema_fixture.pb.js'), target: 'analytics_schema_fixture.pb.js' },
   { source: path.join(REPO, 'tests', 'frontend-backend', 'stats_friend_fixture.pb.js'), target: 'stats_friend_fixture.pb.js' },
+  { source: path.join(REPO, 'tests', 'frontend-backend', 'analytics_rollup_fixture.pb.js'), target: 'analytics_rollup_fixture.pb.js' },
 ];
 
 const TRUSTED_PROXY_CIDR = '10.255.2.0/24';
@@ -724,6 +725,312 @@ async function runAnalyticsFlow(pb, geoPort) {
   log(`  publicGeo.countries=${JSON.stringify(observed.publicGeo.countries)}`);
 }
 
+// ---------------------------------------------------------------- rollup 套件
+
+// 固定 +08:00 的「当天中午」：让 backfill/retention 的 nowMs 与夹具种下的自然日
+// 对齐，避免测试恰好跨过上海零点时把 D-1 当成 D-2。夹具自己也是用固定 +08:00
+// 换算 UTC 起点，这里复用同一套算术（不读进程时区）。
+function localNoonMs(day) {
+  const [year, month, date] = String(day || '').split('-').map(Number);
+  return Date.UTC(year, month - 1, date) - 8 * 3600000 + 12 * 3600000;
+}
+
+function indexDimensions(dimensions) {
+  const index = new Map();
+  for (const row of dimensions || []) index.set(`${row.dimension}:${row.key}`, row);
+  return index;
+}
+
+function dimensionViews(dimensions, dimension) {
+  let total = 0;
+  for (const row of dimensions || []) {
+    if (row.dimension === dimension) total += Number(row.pageViews || 0);
+  }
+  return total;
+}
+
+function assertRollupDimension(index, dimension, key, expected, label) {
+  const row = index.get(`${dimension}:${key}`);
+  assert(row, `${label}: missing analytics_daily_dimensions row ${dimension}:${key}`);
+  assert(
+    Number(row.pageViews) === Number(expected.pageViews),
+    `${label}: ${dimension}:${key} pageViews=${row.pageViews}, expected ${expected.pageViews}`,
+  );
+  if (expected.visitorDays !== undefined) {
+    assert(
+      Number(row.visitorDays) === Number(expected.visitorDays),
+      `${label}: ${dimension}:${key} visitorDays=${row.visitorDays}, expected ${expected.visitorDays}`,
+    );
+  }
+}
+
+async function rollupSnapshot(pb, day) {
+  const res = await request(pb, 'GET', `/api/test/analytics-rollup/snapshot?day=${encodeURIComponent(day)}`);
+  assert(res.status === 200, `rollup snapshot ${day} returned ${brief(res)}`);
+  return res.body || {};
+}
+
+async function rollupRaw(pb, prefix) {
+  const res = await request(pb, 'GET', `/api/test/analytics-rollup/raw?prefix=${encodeURIComponent(prefix)}`);
+  assert(res.status === 200, `rollup raw ${prefix} returned ${brief(res)}`);
+  return Number((res.body && res.body.total) || 0);
+}
+
+async function rollupRetention(pb, nowMs) {
+  const res = await request(pb, 'POST', `/api/test/analytics-rollup/retention?nowMs=${encodeURIComponent(nowMs)}`);
+  assert(res.status === 200, `rollup retention returned ${brief(res)}`);
+  return (res.body && res.body.result) || {};
+}
+
+// Task 3 真实 PB 套件：日结（幂等替换）、零浏览日、连续水位、失败保留、回填、
+// 固定 +08:00 日界、101 条 path 的 top100+other、以及 raw / rollup 对账。
+// 夹具已自行把 page_views / analytics 集合清零，不影响前面跑完的 schema/legacy 套件。
+async function runRollupFlow(pb) {
+  log('\n[rollup] fixture setup (TZ=UTC PocketBase, fixed +08:00 day boundary)');
+  const setup = await request(pb, 'POST', '/api/test/analytics-rollup/setup');
+  assert(setup.status === 200, `rollup fixture setup returned ${brief(setup)}`);
+  const seed = setup.body || {};
+  assert(seed.ok === true, 'rollup fixture setup did not return ok=true');
+  assert(seed.unknownKey === 'unknown', `rollup UNKNOWN_KEY=${JSON.stringify(seed.unknownKey)}`);
+  assert(seed.topPathLimit === 100, `rollup TOP_PATH_LIMIT=${JSON.stringify(seed.topPathLimit)}`);
+  const expected = seed.expected || {};
+  const nowMs = localNoonMs(seed.today);
+  log(`  today=${seed.today} yesterday=${seed.yesterday} oldest=${seed.d91} backfillDays=${seed.backfillDays}`);
+  assert(seed.backfillDays === 91, `backfill day count ${seed.backfillDays}, expected 91 (D-91..D-1 inclusive)`);
+  assert(
+    seed.archivedRawPostId === seed.archivedId,
+    `archived raw relation was not preserved (get=${JSON.stringify(seed.archivedRawPostId)} expected=${seed.archivedId})`,
+  );
+  log(`  deleted-post raw post_id after delete: ${JSON.stringify(seed.deletedRawPostId)} (PB 0.22 may clear the relation)`);
+
+  const initial = await rollupSnapshot(pb, seed.yesterday);
+  assert(initial.daily === null, 'a day produced a daily row before any finalize');
+  assert(initial.meta.last_finalized_day === '', `watermark is ${JSON.stringify(initial.meta.last_finalized_day)} before finalize`);
+
+  // 1. 最老的一天写入失败：事务回滚、水位不前进、保留原始行，清理不得删除。
+  log('[rollup] forced failure on the oldest day keeps raw rows and the watermark');
+  const failOn = await request(pb, 'POST', `/api/test/analytics-rollup/fail?day=${encodeURIComponent(seed.d91)}&enabled=1`);
+  assert(failOn.status === 200, `fail toggle returned ${brief(failOn)}`);
+  assert((await rollupRaw(pb, 'h91')) === 2, 'D-91 seed rows are missing before the failure run');
+
+  const preFailureRetention = await rollupRetention(pb, nowMs);
+  assert(preFailureRetention.deleted === 0, `pre-finalize retention deleted ${preFailureRetention.deleted} raw row(s)`);
+
+  const failedBackfill = await request(pb, 'POST', `/api/test/analytics-rollup/backfill?nowMs=${encodeURIComponent(nowMs)}`);
+  assert(failedBackfill.status === 400, `backfill must fail while D-91 insert is blocked, got ${brief(failedBackfill)}`);
+  const failureText = JSON.stringify(failedBackfill.body || {});
+  assert(failureText.includes(seed.d91), `backfill failure does not name the failed day: ${failureText.slice(0, 400)}`);
+
+  const afterFailure = await rollupSnapshot(pb, seed.d91);
+  assert(afterFailure.daily === null, 'a failed day left a daily row behind (transaction did not roll back)');
+  assert(
+    afterFailure.meta.last_finalized_day === '',
+    `watermark advanced across the failed day: ${JSON.stringify(afterFailure.meta.last_finalized_day)}`,
+  );
+  assert(
+    afterFailure.meta.source_min_day === seed.d91,
+    `source_min_day=${JSON.stringify(afterFailure.meta.source_min_day)}, expected ${seed.d91}`,
+  );
+  assert((await rollupRaw(pb, 'h91')) === 2, 'the failed day raw rows were deleted');
+  const failedRetention = await rollupRetention(pb, nowMs);
+  assert(failedRetention.deleted === 0, `retention after a failed rollup deleted ${failedRetention.deleted} row(s)`);
+  assert((await rollupRaw(pb, 'h91')) === 2, 'retention deleted raw rows for a day that never finalized');
+
+  // 2. 去掉故障后重试：按日连续回填，随后才允许清理已汇总的最老一天。
+  log('[rollup] retry backfill -> contiguous watermark + explicit zero days');
+  const disableFail = await request(pb, 'POST', `/api/test/analytics-rollup/fail?day=${encodeURIComponent(seed.d91)}&enabled=0`);
+  assert(disableFail.status === 200, `fail disable returned ${brief(disableFail)}`);
+  const backfill = await request(pb, 'POST', `/api/test/analytics-rollup/backfill?nowMs=${encodeURIComponent(nowMs)}`);
+  assert(backfill.status === 200, `backfill returned ${brief(backfill)}`);
+  const backfillResult = (backfill.body && backfill.body.result) || {};
+  assert(
+    backfillResult.finalized === seed.backfillDays,
+    `backfill finalized ${backfillResult.finalized} day(s), expected ${seed.backfillDays}`,
+  );
+  assert(
+    backfillResult.last_finalized_day === seed.yesterday,
+    `backfill watermark=${JSON.stringify(backfillResult.last_finalized_day)}, expected ${seed.yesterday}`,
+  );
+  assert(
+    backfillResult.source_min_day === seed.d91,
+    `backfill source_min_day=${JSON.stringify(backfillResult.source_min_day)}, expected ${seed.d91}`,
+  );
+
+  const dailyResponse = await request(pb, 'GET', '/api/test/analytics-rollup/daily');
+  assert(dailyResponse.status === 200, `daily list returned ${brief(dailyResponse)}`);
+  const dailyRows = (dailyResponse.body && dailyResponse.body.rows) || [];
+  assert(dailyRows.length === seed.backfillDays, `daily rows=${dailyRows.length}, expected ${seed.backfillDays}`);
+  const dailyByDay = new Map();
+  for (const row of dailyRows) dailyByDay.set(row.day, row);
+  assert(!dailyByDay.has(seed.today), 'backfill wrote a row for the unfinished current day');
+
+  const zeroDay = await rollupSnapshot(pb, seed.d90);
+  assert(zeroDay.daily, `zero-browse day ${seed.d90} has no analytics_daily row`);
+  assert(
+    zeroDay.daily.pageViews === 0 && zeroDay.daily.visitorDays === 0,
+    `zero day ${seed.d90} stored pageViews=${zeroDay.daily.pageViews} visitorDays=${zeroDay.daily.visitorDays}`,
+  );
+  assert(zeroDay.dimensions.length === 0, `zero day ${seed.d90} wrote ${zeroDay.dimensions.length} dimension row(s)`);
+
+  // 固定 +08:00 日界：PB 以 TZ=UTC 运行，仍必须把上海 23:59:59 归到 D-2、
+  // 把正好等于 D-1 UTC 起点的行归到 D-1（用 DATE(created,'localtime') 会失败）。
+  const boundaryBefore = await rollupSnapshot(pb, seed.d2);
+  assert(
+    boundaryBefore.daily && boundaryBefore.daily.pageViews === expected.d2.pageViews,
+    `D-2 boundary row pageViews=${JSON.stringify(boundaryBefore.daily && boundaryBefore.daily.pageViews)}, expected ${expected.d2.pageViews}`,
+  );
+  const boundaryBeforeKeys = new Set((boundaryBefore.dimensions || []).map((row) => `${row.dimension}:${row.key}`));
+  assert(boundaryBeforeKeys.has('path:/probe/boundary-before'), 'local 23:59:59 row was not attributed to D-2');
+
+  // 3. D-1 主断言：总量、地理状态、post/path 互斥、各维度 explicit bucket。
+  const main = await rollupSnapshot(pb, seed.yesterday);
+  assert(main.daily, `D-1 ${seed.yesterday} has no daily row`);
+  assert(main.daily.pageViews === expected.d1.pageViews, `D-1 pageViews=${main.daily.pageViews}, expected ${expected.d1.pageViews}`);
+  assert(main.daily.visitorDays === expected.d1.visitorDays, `D-1 visitorDays=${main.daily.visitorDays}, expected ${expected.d1.visitorDays}`);
+  assert(main.daily.geoResolved === expected.d1.geoResolved, `D-1 geoResolved=${main.daily.geoResolved}, expected ${expected.d1.geoResolved}`);
+  assert(main.daily.geoUnavailable === expected.d1.geoUnavailable, `D-1 geoUnavailable=${main.daily.geoUnavailable}, expected ${expected.d1.geoUnavailable}`);
+  assert(main.daily.geoUnresolved === expected.d1.geoUnresolved, `D-1 geoUnresolved=${main.daily.geoUnresolved}, expected ${expected.d1.geoUnresolved}`);
+  assert(main.meta.last_finalized_day === seed.yesterday, `D-1 meta watermark=${JSON.stringify(main.meta.last_finalized_day)}`);
+  assert(main.meta.source_min_day === seed.d91, `D-1 meta source_min_day=${JSON.stringify(main.meta.source_min_day)}`);
+  assert(main.meta.timezone === 'Asia/Shanghai', `D-1 meta timezone=${JSON.stringify(main.meta.timezone)}`);
+
+  const dims = indexDimensions(main.dimensions);
+  assertRollupDimension(dims, 'post', seed.publishedId, { pageViews: expected.d1.postPublished }, 'D-1');
+  assertRollupDimension(dims, 'post', 'unavailable', { pageViews: expected.d1.postUnavailable }, 'D-1');
+  assert(!dims.has(`post:${seed.archivedId}`), 'archived post leaked its ID into the post dimension');
+  assert(!dims.has(`post:${seed.deletedId}`), 'deleted post leaked its ID into the post dimension');
+
+  const pathRows = (main.dimensions || []).filter((row) => row.dimension === 'path');
+  assert(pathRows.length === expected.d1.pathRows, `path dimension rows=${pathRows.length}, expected ${expected.d1.pathRows}`);
+  assert(pathRows.length <= 101, `path dimension rows=${pathRows.length}, expected <= 101 (top 100 + other)`);
+  // top100+other 会按「浏览数降序、路径升序」截断：D-1 的 5 条孤立 path（含
+  // /probe/boundary-start）都落在 other 里。other 的 visitorDays=5 同时证明
+  // 边界起点那一行的访客 hd1-boundary 确实被归到了 D-1，而不是 D-2。
+  assertRollupDimension(dims, 'path', 'other', { pageViews: expected.d1.pathOther, visitorDays: 5 }, 'D-1');
+  let pathViews = 0;
+  for (const row of pathRows) {
+    pathViews += Number(row.pageViews);
+    assert(row.key.indexOf('/posts/') !== 0, `article path ${row.key} leaked into the path dimension`);
+    assert(row.key !== 'unavailable', 'post/unavailable leaked into the path dimension');
+  }
+  assert(pathViews === expected.d1.pathViews, `path dimension views=${pathViews}, expected ${expected.d1.pathViews}`);
+  const postViews = dimensionViews(main.dimensions, 'post');
+  assert(
+    postViews + pathViews === main.daily.pageViews,
+    `post(${postViews}) + path(${pathViews}) != pageViews(${main.daily.pageViews})`,
+  );
+  for (const dimension of ['referrer', 'country', 'region', 'device']) {
+    const total = dimensionViews(main.dimensions, dimension);
+    assert(
+      total === main.daily.pageViews,
+      `${dimension} dimension views=${total}, expected ${main.daily.pageViews} (every row must land in an explicit bucket)`,
+    );
+  }
+  assertRollupDimension(dims, 'referrer', 'unknown', { pageViews: expected.d1.referrerUnknown }, 'D-1');
+  assertRollupDimension(dims, 'referrer', 'https://ref-a.example', { pageViews: expected.d1.referrerRefA, visitorDays: 1 }, 'D-1');
+  assertRollupDimension(dims, 'country', 'unknown', { pageViews: expected.d1.countryUnknown }, 'D-1');
+  assertRollupDimension(dims, 'country', 'CN', { pageViews: expected.d1.countryCn }, 'D-1');
+  assertRollupDimension(dims, 'region', 'unknown', { pageViews: expected.d1.regionUnknown }, 'D-1');
+  assertRollupDimension(dims, 'region', 'CN|unknown', { pageViews: expected.d1.regionCnUnknown }, 'D-1');
+  assertRollupDimension(dims, 'region', 'CN|beijing', { pageViews: expected.d1.regionCnBeijing }, 'D-1');
+  assertRollupDimension(dims, 'device', 'desktop', { pageViews: expected.d1.deviceDesktop }, 'D-1');
+  assertRollupDimension(dims, 'device', 'mobile', { pageViews: expected.d1.deviceMobile }, 'D-1');
+  assertRollupDimension(dims, 'device', 'bot', { pageViews: expected.d1.deviceBot }, 'D-1');
+  log(`  pageViews=${main.daily.pageViews} visitorDays=${main.daily.visitorDays} post=${postViews} path=${pathViews} pathRows=${pathRows.length}`);
+
+  // 4. D-91 历史行完全无地理证据 => provenUnconfigured => unavailable（不是 unresolved）。
+  const oldest = await rollupSnapshot(pb, seed.d91);
+  assert(oldest.daily, `D-91 ${seed.d91} has no daily row`);
+  assert(oldest.daily.pageViews === expected.d91.pageViews, `D-91 pageViews=${oldest.daily.pageViews}, expected ${expected.d91.pageViews}`);
+  assert(oldest.daily.visitorDays === expected.d91.visitorDays, `D-91 visitorDays=${oldest.daily.visitorDays}, expected ${expected.d91.visitorDays}`);
+  assert(oldest.daily.geoResolved === expected.d91.geoResolved, `D-91 geoResolved=${oldest.daily.geoResolved}, expected ${expected.d91.geoResolved}`);
+  assert(oldest.daily.geoUnavailable === expected.d91.geoUnavailable, `D-91 geoUnavailable=${oldest.daily.geoUnavailable}, expected ${expected.d91.geoUnavailable}`);
+  assert(oldest.daily.geoUnresolved === expected.d91.geoUnresolved, `D-91 geoUnresolved=${oldest.daily.geoUnresolved}, expected ${expected.d91.geoUnresolved}`);
+  const oldestDims = indexDimensions(oldest.dimensions);
+  assertRollupDimension(oldestDims, 'post', 'unavailable', { pageViews: expected.d91.postUnavailable }, 'D-91');
+  assertRollupDimension(oldestDims, 'path', '/legacy/bot', { pageViews: expected.d91.pathViews }, 'D-91');
+
+  // 5. raw / rollup 对账：同一批夹具里，已日结日的 raw 行数与 daily.page_views 相等，
+  //    今天残日尚未出汇总行。
+  const rawD1 = await rollupRaw(pb, 'hd1');
+  const rawD2 = await rollupRaw(pb, 'hd2');
+  const rawD91 = await rollupRaw(pb, 'h91');
+  const rawToday = await rollupRaw(pb, 'htoday');
+  assert(rawD1 === expected.d1.pageViews, `raw hd1 rows=${rawD1}, rollup D-1=${expected.d1.pageViews}`);
+  assert(rawD2 === expected.d2.pageViews, `raw hd2 rows=${rawD2}, rollup D-2=${expected.d2.pageViews}`);
+  assert(rawD91 === expected.d91.pageViews, `raw h91 rows=${rawD91}, rollup D-91=${expected.d91.pageViews}`);
+  assert(rawToday === 1, `raw htoday rows=${rawToday}`);
+  let dailySum = 0;
+  for (const row of dailyRows) dailySum += Number(row.pageViews);
+  assert(
+    dailySum === rawD1 + rawD2 + rawD91,
+    `sum(daily)=${dailySum} != raw rows in finalized days (${rawD1 + rawD2 + rawD91})`,
+  );
+
+  // 6. 重复执行必须整体替换，不是 +=；第二次 backfill 必须是 0 天。
+  log('[rollup] finalize is idempotent (replace, not accumulate)');
+  const beforeRepeat = await rollupSnapshot(pb, seed.yesterday);
+  const finalizeFirst = await request(pb, 'POST', `/api/test/analytics-rollup/finalize?day=${encodeURIComponent(seed.yesterday)}`);
+  assert(finalizeFirst.status === 200, `finalize returned ${brief(finalizeFirst)}`);
+  const finalizeSecond = await request(pb, 'POST', `/api/test/analytics-rollup/finalize?day=${encodeURIComponent(seed.yesterday)}`);
+  assert(finalizeSecond.status === 200, `second finalize returned ${brief(finalizeSecond)}`);
+  const afterRepeat = await rollupSnapshot(pb, seed.yesterday);
+  assert(
+    JSON.stringify(afterRepeat.daily) === JSON.stringify(beforeRepeat.daily),
+    `repeated finalize changed the daily row: before=${JSON.stringify(beforeRepeat.daily)} after=${JSON.stringify(afterRepeat.daily)}`,
+  );
+  assert(
+    JSON.stringify(afterRepeat.dimensions) === JSON.stringify(beforeRepeat.dimensions),
+    'repeated finalize changed the dimension rows',
+  );
+  assert(
+    afterRepeat.meta.last_finalized_day === seed.yesterday,
+    `repeated finalize moved the watermark to ${JSON.stringify(afterRepeat.meta.last_finalized_day)}`,
+  );
+  const backfillAgain = await request(pb, 'POST', `/api/test/analytics-rollup/backfill?nowMs=${encodeURIComponent(nowMs)}`);
+  assert(backfillAgain.status === 200, `second backfill returned ${brief(backfillAgain)}`);
+  assert(
+    backfillAgain.body.result.finalized === 0,
+    `second backfill finalized ${backfillAgain.body.result.finalized} day(s), expected 0`,
+  );
+  const dailyAgain = await request(pb, 'GET', '/api/test/analytics-rollup/daily');
+  assert(
+    JSON.stringify((dailyAgain.body || {}).rows) === JSON.stringify(dailyRows),
+    'second backfill changed the daily rows',
+  );
+
+  // 7. 保留清理只删 today-89 之前且 <= watermark 的原始事件，绝不碰汇总。
+  log('[rollup] guarded retention deletes only finalized rows older than today-89');
+  const retention = await rollupRetention(pb, nowMs);
+  assert(retention.deleted === rawD91, `retention deleted ${retention.deleted} row(s), expected ${rawD91}`);
+  assert((await rollupRaw(pb, 'h91')) === 0, 'finalized D-91 raw rows were not deleted');
+  assert((await rollupRaw(pb, 'hd1')) === rawD1, 'retention deleted rows inside the 89-day window');
+  assert(
+    (await rollupSnapshot(pb, seed.d91)).daily.pageViews === expected.d91.pageViews,
+    'retention deleted rollup rows',
+  );
+  const retentionAgain = await rollupRetention(pb, nowMs);
+  assert(retentionAgain.deleted === 0, `second retention deleted ${retentionAgain.deleted} row(s)`);
+
+  // 8. 水位不得跳过缺口：手动回拨到 D-91 后直接日结 D-2 不能把水位推过去。
+  log('[rollup] watermark never jumps a gap');
+  const rewind = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/meta?last=${encodeURIComponent(seed.d91)}&source=${encodeURIComponent(seed.d91)}`,
+  );
+  assert(rewind.status === 200, `meta rewind returned ${brief(rewind)}`);
+  const gapFinalize = await request(pb, 'POST', `/api/test/analytics-rollup/finalize?day=${encodeURIComponent(seed.d2)}`);
+  assert(gapFinalize.status === 200, `gap finalize returned ${brief(gapFinalize)}`);
+  const gapMeta = await rollupSnapshot(pb, seed.d2);
+  assert(
+    gapMeta.meta.last_finalized_day === seed.d91,
+    `watermark jumped across a gap to ${JSON.stringify(gapMeta.meta.last_finalized_day)}`,
+  );
+
+  log('[rollup] PASS');
+}
+
 // ---------------------------------------------------------------- main
 
 async function main() {
@@ -741,7 +1048,7 @@ async function main() {
   log(`temp: ${path.relative(REPO, root)} (port ${port}, geoLite2 stub ${geoPort})`);
 
   const geoStub = await startGeoLiteStub(geoPort);
-  const pb = new PocketBase(bin, root, port, {
+  let pb = new PocketBase(bin, root, port, {
     // 只信任「Caddy 所在网段」：本机 127.0.0.1 的 HTTP 请求一律不可信，
     // 夹具用伪造 remoteAddr=10.255.2.9 覆盖可信分支。
     PB_TRUSTED_PROXY_IPS: TRUSTED_PROXY_CIDR,
@@ -791,10 +1098,21 @@ async function main() {
     await runAnalyticsFlow(pb, geoPort);
     await runLegacyStatsFlow(pb);
 
+    // Task 3 的日界断言必须在 TZ=UTC 的 PocketBase 上跑：固定 +08:00 的实现不受
+    // 进程时区影响，而 DATE(created,'localtime') 会在这里把 D-1 的 UTC 起点行
+    // 错归到 D-2。复用同一个数据目录与已应用的迁移，只重启进程换时区。
+    log('\n[rollup] restarting PocketBase with TZ=UTC (fixed +08:00 boundary proof)');
+    await pb.stop();
+    const rollupPort = await getFreePort();
+    pb = new PocketBase(bin, root, rollupPort, { TZ: 'UTC' });
+    const rollupHealth = await pb.start();
+    log(`health(TZ=UTC): ${rollupHealth.status} ${JSON.stringify(rollupHealth.body)}`);
+    await runRollupFlow(pb);
+
     const fatal = await pb.fatalExcerpt();
     assert(!fatal, `PocketBase logged a Go fatal error during the analytics suite:\n${fatal}`);
 
-    log('\nANALYTICS SCHEMA SUITE PASSED');
+    log('\nANALYTICS SCHEMA + ROLLUP SUITE PASSED');
   } catch (error) {
     failure = error;
     console.error('\nANALYTICS SCHEMA SUITE FAILED:', error && error.stack ? error.stack : error);
