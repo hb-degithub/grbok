@@ -16,10 +16,14 @@ interface StatsDashboardProps {
   variant?: 'public' | 'admin';
 }
 
-/** 合并 / 归一后的国家条目：numeric 用于世界地图定位，weight 仅表示热度档位。 */
+/**
+ * 合并 / 归一后的国家条目。
+ * `numeric` 只用于世界地图定位，缺失时该国仍参与排行与计数（不虚构地图区域）；
+ * `weight` 仅表示热度档位。
+ */
 interface GeoEntry extends GeoMapDatum {
   country: string;
-  numeric: string;
+  numeric?: string;
 }
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -52,17 +56,17 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
     const merged = new Map<string, GeoEntry>();
     for (const c of geoCountries ?? []) {
       const country = MERGE_TO_CN.has(c.country) ? 'CN' : c.country;
-      const numeric = ALPHA2_TO_NUMERIC[country];
       const weight = geoLevelWeight(c.level);
-      // 世界地图上没有对应区域、或等级无法识别时不编造，直接跳过。
-      if (!numeric || !weight) continue;
+      // 等级无法识别时不编造档位；其余国家全部保留，numeric 只影响地图绘制。
+      if (!weight) continue;
       const previous = merged.get(country);
       if (!previous) {
         merged.set(country, {
           country,
-          numeric,
+          numeric: ALPHA2_TO_NUMERIC[country],
           level: c.level,
           weight,
+          // 无中文名时退回国家代码，仍然可展示。
           name: ALPHA2_TO_ZH_NAME[country] || country,
         });
       } else if (weight > previous.weight) {
@@ -70,17 +74,25 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
         previous.weight = weight;
       }
     }
-    // 后端已按热度排序；稳定排序只把同一档位聚在一起，不改变同级顺序。
-    return [...merged.values()].sort((a, b) => b.weight - a.weight);
+    // 热度档位降序；同一档位按国家代码升序。等级本身不能比较精确热度，
+    // 固定用代码顺序可以保证确定性，也不泄漏任何数量信息。
+    return [...merged.values()].sort(
+      (a, b) => b.weight - a.weight || (a.country < b.country ? -1 : a.country > b.country ? 1 : 0),
+    );
   }, [geoCountries]);
 
+  // 只有能映射到世界地图 numeric 的国家才绘制区域；其余仍出现在排行榜与计数里。
   const worldMapData = useMemo<Record<string, GeoMapDatum>>(() => {
     const result: Record<string, GeoMapDatum> = {};
     for (const entry of geoEntries) {
+      if (!entry.numeric) continue;
       result[entry.numeric] = { level: entry.level, weight: entry.weight, name: entry.name };
     }
     return result;
   }, [geoEntries]);
+
+  const mapRegionCount = Object.keys(worldMapData).length;
+  const hasUnmappedCountries = geoEntries.length > mapRegionCount;
 
   if (error) {
     return (
@@ -229,7 +241,7 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
         </motion.div>
       </div>
 
-      {/* 访客地理分布 - 所有变体都显示；公开数据只有国家级热度等级 */}
+      {/* 访客地理分布 - 所有变体都显示；数据只有国家级热度等级 */}
       {geoEntries.length > 0 && (
         <motion.div variants={fadeUp} className="overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 sm:p-6">
           <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
@@ -240,18 +252,25 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
             <span className="text-xs text-[var(--sf-ink-3)]"><b className="mr-1 font-mono text-base font-medium text-[var(--sf-accent)] tabular-nums">{geoEntries.length}</b> 个国家 / 地区</span>
           </div>
           <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_220px]">
-            {/* 地图 */}
-            <DualModeGeoMap
-              worldData={worldMapData}
-            />
+            {/* 地图：只绘制能映射到世界地图 numeric 的国家/地区 */}
+            <div className="min-w-0">
+              <DualModeGeoMap
+                worldData={worldMapData}
+              />
+              {hasUnmappedCountries && (
+                <p className="mt-3 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
+                  地图仅展示可识别区域，其余国家 / 地区计入排行。
+                </p>
+              )}
+            </div>
             {/* 排名 */}
             <div className="min-w-0 border-t border-[var(--sf-line-soft)] pt-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-2">
               <div className="mb-2 flex items-baseline justify-between gap-2">
                 <h4 className="text-xs font-semibold text-[var(--sf-ink-2)]">热度排行</h4>
                 <span className="font-mono text-[9px] tracking-wider text-[var(--sf-ink-3)]">TOP 10</span>
               </div>
-              <p className="mb-5 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">仅展示公开热度等级，不含精确访问量。</p>
-              <div className="space-y-5">
+              <p className="mb-5 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">仅展示热度等级，不含精确访问量。</p>
+              <div className="space-y-5" data-testid="geo-ranking">
                 {geoEntries.slice(0, 10).map((c, i) => (
                   <div key={c.country} className="flex items-center gap-3">
                     <span className="w-5 shrink-0 text-right font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useId, memo } from 'react';
 import { Globe3DEngine, type GlobeHoverData } from '../../lib/globe-3d';
-import { GEO_LEVEL_LABELS, type GeoMapDatum } from '../../lib/services/statsService';
+import { geoLevelLabel, type GeoMapDatum } from '../../lib/services/statsService';
 import styles from './Globe3D.module.css';
 
 interface Globe3DProps {
@@ -56,6 +56,8 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
   }, [worldData, loading, error]);
 
   const hasHeat = Object.values(worldData).some(item => item.weight > 0);
+  // 未知等级（后端新增档位 / 脏数据）统一走 geoLevelLabel → 「未知」，不输出 undefined。
+  const hoverLevel = tooltip && tooltip.data.level !== null ? geoLevelLabel(tooltip.data.level) : null;
   return (
     <div className={styles.globe}>
       <div className={styles.stage}>
@@ -94,9 +96,9 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
             }}
           >
             <strong>{tooltip.data.name}</strong>
-            {tooltip.data.level
-              ? <span>热度：<b>{GEO_LEVEL_LABELS[tooltip.data.level]}</b></span>
-              : <span>暂无热度数据</span>}
+            {hoverLevel === null
+              ? <span>暂无热度数据</span>
+              : <span>热度：<b>{hoverLevel}</b></span>}
           </div>
         )}
         {!hasHeat && !loading && !error && <div className={styles.empty}>暂无热度数据</div>}
@@ -117,7 +119,7 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
       <div className={styles.legend} aria-label="热度等级图例，低到高">
         {/* 与 2D 的 visualMap 一致：只有低 / 中 / 高三档。 */}
         <span>热度</span><span className={styles.scale}><i /><i /><i /></span>
-        <span>低 → 高</span><span className={styles.legendEnd}>{hasHeat ? '公开等级' : '暂无数据'}</span>
+        <span>低 → 高</span><span className={styles.legendEnd}>{hasHeat ? '热度等级' : '暂无数据'}</span>
       </div>
     </div>
   );
