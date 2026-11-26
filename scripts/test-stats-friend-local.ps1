@@ -230,7 +230,8 @@ function Assert-StaticContracts {
         'function utcBoundary',
         'function rangeDayCount',
         'function windowForRange',
-        'OFFSET_MINUTES = 8 * 60'
+        'OFFSET_MINUTES = 8 * 60',
+        'ALL_REQUIRES_SOURCE_MIN_DAY'
     )) {
         if ($analyticsTime -notmatch [regex]::Escape($marker)) { throw "Missing analytics time marker: $marker" }
     }
@@ -413,7 +414,9 @@ try {
         Assert-Status $legacy7d 200 'legacy blog-stats 7d'
         if ([string]$legacy7d.Json.range -cne '7d') { throw "Unexpected legacy 7d range: $($legacy7d.Raw)" }
 
-        # 公开 geo.regions：Task 1 锁定含 city；Task 2（新增 analytics 迁移）落地后必须无 city。
+        # 公开 geo.regions：Task 1 只锁定「迁移前不强制含 city、迁移后禁止 city」，
+        # 不再要求必须存在 city（Task 2 计划移除该字段，旧强制会让 Task 2 无关失败）。
+        # 迁移信号 = Task 2 的 analytics 汇总迁移落地；在此之前 city 出现与否都允许。
         $geoCountries = @($legacyStats.Json.geo.countries)
         if ($geoCountries.Count -lt 1) { throw "legacy geo.countries must include seeded rows: $($legacyStats.Raw)" }
         if ([string]$geoCountries[0].country -cne 'CN') { throw "Unexpected legacy geo country: $($legacyStats.Raw)" }
@@ -423,13 +426,11 @@ try {
         if ([string]$geoRegions[0].region -cne 'beijing') { throw "Unexpected legacy geo region: $($legacyStats.Raw)" }
         $analyticsMigration = Join-Path $migrationsSource '20261126183000_create_analytics_rollups.pb.js'
         $geoHardeningLanded = Test-Path -LiteralPath $analyticsMigration
-        foreach ($region in $geoRegions) {
-            $regionHasCity = $null -ne $region.PSObject.Properties['city']
-            if ($geoHardeningLanded -and $regionHasCity) {
-                throw 'public legacy geo.regions must not expose city after Task 2'
-            }
-            if (-not $geoHardeningLanded -and -not $regionHasCity) {
-                throw 'Task 1 lock: legacy public geo.regions is expected to still carry city before Task 2'
+        if ($geoHardeningLanded) {
+            foreach ($region in $geoRegions) {
+                if ($null -ne $region.PSObject.Properties['city']) {
+                    throw 'public legacy geo.regions must not expose city after Task 2'
+                }
             }
         }
 

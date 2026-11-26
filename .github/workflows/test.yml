@@ -57,7 +57,9 @@ jobs:
 
       # 校验 PocketBase fixture 语法 + 运行真实断言测试
       # 1) find + xargs + node --check 对全部 *.pb.js 做语法门禁（xargs 会传播 node --check 的失败退出码）
-      # 2) node --test 运行 security-rate 日志安全与 mail-local 保留契约断言
+      # 2) node --test 运行 security-rate 日志安全、mail-local 保留契约与 analytics 纯契约断言
+      # analytics_contract_test.cjs 是硬门禁（无 continue-on-error）：日历窗口、筛选白名单、
+      # 小样本抑制与环比原始覆盖任一退化都必须让流水线变红。
       # 任一条命令失败（set -e）即该步骤失败，形成 CI 硬门禁
       - name: Validate pb fixtures
         run: |
@@ -66,7 +68,7 @@ jobs:
           # 只查 tests/ 会让这种错误静默上线。
           find pb_hooks pb_migrations -name '*.js' -print0 | xargs -0 -n1 node --check
           find tests -name '*.pb.js' -print0 | xargs -0 -n1 node --check
-          node --test tests/security-rate/hook_log_safety.test.js tests/mail-local/account_retention_integration_contract.js
+          node --test tests/security-rate/hook_log_safety.test.js tests/mail-local/account_retention_integration_contract.js tests/frontend-backend/analytics_contract_test.cjs
 
       # 前端代码规范检查（eslint，项目级扁平配置 astro/eslint.config.mjs）
       - name: Lint

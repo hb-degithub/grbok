@@ -32,7 +32,20 @@ var MAX_LIMIT = 100;
 var MAX_POST_ID = 64;
 var MAX_PATH = 200;
 var MAX_ORIGIN = 500;
-var MAX_REGION = 64;
+var MAX_REGION = 32;
+
+// postId 与 stats_lib 的 slug/记录 ID 口径一致（64 字符），复用常量而不是写死字面量。
+var POST_ID_PATTERN = new RegExp('^[A-Za-z0-9_-]{1,' + MAX_POST_ID + '}$');
+
+// 与 pb_hooks/lib/stats_lib.js 的 PATH_ALLOWED_PATTERN / PATH_BAD_ESCAPE_PATTERN 逐字
+// 一致：筛选口径必须等于 page_views.path 的写入口径，否则合法路径查不到行，非法
+// 路径却能进入查询绑定。stats_lib 依赖 PocketBase 全局，不能 require，只能同步常量；
+// tests/frontend-backend/analytics_contract_test.cjs 用同一组正反例锁定两者一致。
+var PATH_ALLOWED_PATTERN = /^[A-Za-z0-9\-._~!$&'()*+,;=:@\/%?#\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+$/;
+var PATH_BAD_ESCAPE_PATTERN = /%(?![0-9A-Fa-f]{2})/;
+
+// 与 stats_lib.safeReferrerOrigin 入库口径一致：只保留 scheme://host。
+var ORIGIN_PATTERN = /^(https?):\/\/([^\/?#\\\s]+)(?:[\/?#]|$)/i;
 
 function has(list, value) {
   return list.indexOf(value) !== -1;
@@ -68,57 +81,60 @@ function parseCompare(value) {
 }
 
 function isValidPath(value) {
+  if (typeof value !== 'string') return false;
   if (value.length === 0 || value.length > MAX_PATH) return false;
   if (value.charAt(0) !== '/' || value.indexOf('//') === 0) return false;
   if (value.indexOf('..') !== -1 || value.indexOf('\\') !== -1) return false;
-  for (var i = 0; i < value.length; i++) {
-    var code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return false;
-    var ch = value.charAt(i);
-    if (ch === ' ' || ch === '\t') return false;
-    if (ch === '<' || ch === '>' || ch === '"' || ch === '\''
-      || ch === '`' || ch === '{' || ch === '}' || ch === '|' || ch === '^') {
-      return false;
-    }
-  }
+  if (!PATH_ALLOWED_PATTERN.test(value)) return false;
+  if (PATH_BAD_ESCAPE_PATTERN.test(value)) return false;
   return true;
 }
 
-// 只接受 origin（无 path/query/fragment/userinfo），统一小写并去掉尾部 /。
+// 只接受 origin（丢弃 path/query/fragment），口径与 stats_lib.safeReferrerOrigin 的
+// 入库值一致：scheme 转小写，host 大小写原样保留；userinfo、反斜杠、空白、控制字符
+// 一律拒绝，不做「宽松归一」。
 function normalizeOrigin(value) {
   if (typeof value !== 'string') return null;
-  var text = value.trim();
-  if (!text || text.length > MAX_ORIGIN) return null;
-  if (/[\u0000-\u001f\u007f]/.test(text)) return null;
-  while (text.length > 1 && text.charAt(text.length - 1) === '/') text = text.slice(0, text.length - 1);
-  if (!/^https?:\/\/[^\/?#@\s]+$/i.test(text)) return null;
-  return text.toLowerCase();
+  var source = value.trim();
+  if (!source) return null;
+  if (/[\u0000-\u001f\u007f]/.test(source)) return null;
+  var match = ORIGIN_PATTERN.exec(source);
+  if (!match || !match[2] || match[2].indexOf('@') !== -1) return null;
+  var origin = match[1].toLowerCase() + '://' + match[2];
+  return origin.length <= MAX_ORIGIN ? origin : null;
 }
 
+// region 过滤只接受汇总键的 country|region_code 形式（如 CN|beijing）。
+// 裸 region 无法唯一定位国家，必须 INVALID_FILTER；region 段上限 32 字符。
 function normalizeRegion(value) {
   if (typeof value !== 'string') return null;
   var text = value.trim();
-  if (!text || text.length > MAX_REGION) return null;
+  if (!text) return null;
   var pipe = text.indexOf('|');
-  if (pipe !== -1) {
-    var country = text.slice(0, pipe);
-    var region = text.slice(pipe + 1);
-    if (!/^[A-Za-z]{2}$/.test(country)) return null;
-    if (!/^[A-Za-z0-9_.\-\u4e00-\u9fff]{1,64}$/.test(region)) return null;
-    return country.toUpperCase() + '|' + region;
-  }
-  if (!/^[A-Za-z0-9_.\-\u4e00-\u9fff]{1,64}$/.test(text)) return null;
-  return text;
+  if (pipe === -1) return null;
+  var country = text.slice(0, pipe);
+  var region = text.slice(pipe + 1);
+  if (!/^[A-Za-z]{2}$/.test(country)) return null;
+  if (region.length === 0 || region.length > MAX_REGION) return null;
+  if (!/^[A-Za-z0-9_.\-\u4e00-\u9fff]+$/.test(region)) return null;
+  return country.toUpperCase() + '|' + region;
 }
 
 // 读取筛选值：优先顶层键（URL 平铺写法），其次 filters 对象。
+// 空字符串（含纯空白）与 null/undefined 一律视为「未提供」：此时继续尝试 filters
+// 里的同名值，两侧都为空才真正忽略。
+function isEmptyFilterValue(value) {
+  if (value === undefined || value === null) return true;
+  return typeof value === 'string' && value.trim() === '';
+}
+
 function readFilterValue(source, name) {
-  if (source[name] !== undefined && source[name] !== null) return source[name];
-  if (isPlainObject(source.filters)) {
-    var nested = source.filters[name];
-    if (nested !== undefined && nested !== null) return nested;
+  var raw = source[name];
+  if (isEmptyFilterValue(raw)) {
+    raw = isPlainObject(source.filters) ? source.filters[name] : undefined;
   }
-  return undefined;
+  if (isEmptyFilterValue(raw)) return undefined;
+  return raw;
 }
 
 function normalizeFilters(source) {
@@ -129,7 +145,7 @@ function normalizeFilters(source) {
     if (typeof postId !== 'string') return invalid('INVALID_FILTER');
     var postIdText = postId.trim();
     if (postIdText) {
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(postIdText)) return invalid('INVALID_FILTER');
+      if (!POST_ID_PATTERN.test(postIdText)) return invalid('INVALID_FILTER');
       filters.postId = postIdText;
     }
   }
@@ -246,36 +262,43 @@ function activeFilterCount(filters) {
   return count;
 }
 
-// 上周期为紧邻当前窗口起点的等长完整自然日区间。
+// 上周期排除今天（今天的自然日尚未结束，不能参与环比）：只剩 count-1 个完整
+// 自然日，起点 = shiftDay(today, 2 - 2*count)。例如 7d 且 today=2026-11-26：
+// 当前窗口 11-20..11-26，上周期 11-14..11-19。
 // 只有该区间整体落在 raw 保留边界（rawFromDay，含）之后才允许用原始事件比较。
 // 90d / all 永久不可比（前者上周期必然已超出 90 天 raw 保留，后者无固定长度）。
+// 非法 today/rawFromDay 一律返回 false，绝不把异常抛给路由层。
 function canCompareRaw(query, today, rawFromDay) {
   if (!isPlainObject(query)) return false;
   var range = query.range;
   if (!has(RANGES, range)) return false;
   if (range === '90d' || range === 'all') return false;
 
-  var todayDay = String(today === undefined || today === null ? '' : today);
-  var rawStart = String(rawFromDay === undefined || rawFromDay === null ? '' : rawFromDay);
-  if (!time.isDayString(todayDay) || !time.isDayString(rawStart)) return false;
-
+  if (!time.isValidDay(today) || !time.isValidDay(rawFromDay)) return false;
   var count = time.rangeDayCount(range);
-  if (!(count >= 1)) return false;
-  var previousStart = time.shiftDay(todayDay, 1 - 2 * count);
-  return previousStart >= rawStart;
+  if (!(count >= 2)) return false;
+
+  var previousStart;
+  try {
+    previousStart = time.shiftDay(today, 2 - 2 * count);
+  } catch (_) {
+    // 格式合法但日历不存在（2026-02-31）：失败关闭，不抛错。
+    return false;
+  }
+  return previousStart >= rawFromDay;
 }
 
 // 公开国家 DTO：max(page_views, visitor_days) < 5 时完全不披露数字或热力值。
-// 只输出固定三字段，绝不透传 city 等内部列。
+// views/visitorDays 必须是真实 number（有限、非负）：Number(null)===0、
+// Number(true)===1 会把缺失值伪造为「0 浏览」，从而骗过小样本抑制，
+// 因此这里绝不做强转，非 number 一律不披露。只输出固定三字段，绝不透传 city。
 function publicCountry(row) {
   if (!isPlainObject(row)) return null;
   var key = typeof row.key === 'string' ? row.key.trim() : '';
   if (!key) return null;
-  var views = Number(row.views);
-  var visitorDays = Number(row.visitorDays);
-  if (!isUsableCount(views) || !isUsableCount(visitorDays)) return null;
-  var roundedViews = Math.floor(views);
-  var roundedVisitorDays = Math.floor(visitorDays);
+  if (!isUsableCount(row.views) || !isUsableCount(row.visitorDays)) return null;
+  var roundedViews = Math.floor(row.views);
+  var roundedVisitorDays = Math.floor(row.visitorDays);
   var largest = roundedViews > roundedVisitorDays ? roundedViews : roundedVisitorDays;
   if (largest < SMALL_COHORT_MIN) return null;
   return { key: key, views: roundedViews, visitorDays: roundedVisitorDays };
