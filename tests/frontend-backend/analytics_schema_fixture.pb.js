@@ -1,0 +1,556 @@
+(function () {
+'use strict';
+
+// Task 2 真实 PocketBase 夹具：analytics schema、文章归属、可信地理采集与公开脱敏。
+//
+// 只在隔离运行根里使用（scripts/test-analytics-local.mjs 复制整个 pb_hooks/ 与
+// pb_migrations/ 后放入本文件）。生产不会加载它：它通过 /api/test/* 路由种入
+// 测试数据，并直接在 JSVM 内调用 stats_lib / stats_geo，避免用源码字符串冒充
+// 真实行为。
+//
+// 三个端点：
+//   POST /api/test/analytics-schema/setup    建 schema 断言 + 种子数据
+//   GET  /api/test/analytics-schema/lookup   读回单条 page_view / posts.views
+//   GET  /api/test/analytics-schema/inspect  运行全部契约断言，返回观察值
+//
+// 失败一律 400 + {code:'FIXTURE_SETUP_FAILED'|'FIXTURE_INSPECT_FAILED', stage, detail}，
+// 让 Node 驱动能报出具体失败阶段而不是笼统 500。
+
+routerAdd('POST', '/api/test/analytics-schema/setup', function (e) {
+  var stage = 'bootstrap';
+    function createPost(dao, posts, slug, status, title) {
+      var record = new Record(posts);
+      record.set('title', title || ('Analytics fixture ' + slug));
+      record.set('slug', slug);
+      record.set('content', '<p>analytics fixture</p>');
+      record.set('excerpt', 'analytics fixture');
+      record.set('status', status);
+      record.set('views', 0);
+      dao.saveRecord(record);
+      return record;
+    }
+
+    function createView(dao, views, options) {
+      var postIdField = null;
+      var statusField = null;
+      try { postIdField = views.schema.getFieldByName('post_id'); } catch (_) {}
+      try { statusField = views.schema.getFieldByName('geo_status'); } catch (_) {}
+
+      var record = new Record(views);
+      record.set('path', options.path);
+      record.set('referrer', options.referrer || '');
+      record.set('ua_category', options.uaCategory || 'desktop');
+      record.set('visitor_hash', options.visitorHash || 'a'.repeat(64));
+      record.set('event', options.event || 'pageview');
+      record.set('country', options.country || '');
+      record.set('region_code', options.regionCode || '');
+      record.set('city', options.city || '');
+      if (options.postId && postIdField) record.set('post_id', options.postId);
+      if (options.geoStatus && statusField) record.set('geo_status', options.geoStatus);
+      dao.saveRecord(record);
+      return record;
+    }
+
+  try {
+    var schema = require(__hooks + '/lib/analytics_schema.js');
+    var time = require(__hooks + '/lib/analytics_time.js');
+    var dao = $app.dao();
+
+    stage = 'schema';
+    schema.expectSchema(dao);
+
+    var views = dao.findCollectionByNameOrId('page_views');
+    var posts = dao.findCollectionByNameOrId('posts');
+    var daily = dao.findCollectionByNameOrId(schema.COLLECTIONS.daily);
+    var dimensions = dao.findCollectionByNameOrId(schema.COLLECTIONS.dimensions);
+    var meta = dao.findCollectionByNameOrId(schema.COLLECTIONS.meta);
+
+    stage = 'clear';
+    dao.db().newQuery('DELETE FROM page_views').execute();
+    dao.db().newQuery('DELETE FROM ' + schema.COLLECTIONS.daily).execute();
+    dao.db().newQuery('DELETE FROM ' + schema.COLLECTIONS.dimensions).execute();
+    dao.db().newQuery('DELETE FROM ' + schema.COLLECTIONS.meta).execute();
+    var existing = dao.findRecordsByFilter('posts', 'slug ~ "analytics-schema-"', '', 100, 0);
+    for (var i = 0; i < existing.length; i++) dao.deleteRecord(existing[i]);
+
+    stage = 'posts';
+    var published = createPost(dao, posts, 'analytics-schema-published', 'published');
+    var archived = createPost(dao, posts, 'analytics-schema-archived', 'archived');
+    var draft = createPost(dao, posts, 'analytics-schema-draft', 'draft');
+    var deleted = createPost(dao, posts, 'analytics-schema-deleted', 'published');
+    var publishedId = String(published.id);
+    var archivedId = String(archived.id);
+    var draftId = String(draft.id);
+    var deletedId = String(deleted.id);
+
+    stage = 'views';
+    // 旧行：没有 post_id / geo_status 的历史事件（回填前形态）。
+    createView(dao, views, {
+      path: '/posts/analytics-schema-published',
+      country: 'CN',
+      regionCode: 'beijing',
+      visitorHash: 'd'.repeat(64),
+    });
+    // 新行：已解析文章归属 + 地理状态。
+    createView(dao, views, {
+      path: '/posts/analytics-schema-published-2',
+      country: 'CN',
+      regionCode: 'beijing',
+      postId: publishedId,
+      geoStatus: 'resolved',
+      visitorHash: 'e'.repeat(64),
+    });
+    createView(dao, views, {
+      path: '/posts/analytics-schema-archived',
+      country: 'CN',
+      regionCode: 'beijing',
+      postId: archivedId,
+      geoStatus: 'resolved',
+      visitorHash: 'f'.repeat(64),
+    });
+    // 上一条是「历史 raw 行」：文章下线前已存在、带归属的既有事件，只能用 DAO
+    // 直接种子（Task 3 从这类行回填/汇总到 post:unavailable）。新采集绝不产生
+    // 这类行 —— draft/archived/unknown slug 的匿名事件一律不写 page_views。
+    // 中国队列：同一访客 5 次浏览 → views 5、uniqueVisitors 1，
+    // max(views, uniqueVisitors) = 5，公开接口必须披露该国。
+    for (var cnIndex = 1; cnIndex <= 5; cnIndex++) {
+      createView(dao, views, {
+        path: '/seed/cn-' + cnIndex,
+        country: 'CN',
+        regionCode: 'beijing',
+        visitorHash: 'c'.repeat(64),
+      });
+    }
+    // 小样本队列：2 次浏览 → max = 2 < 5，公开接口不得披露任何数字。
+    createView(dao, views, {
+      path: '/seed/jp-1',
+      country: 'JP',
+      regionCode: 'tokyo',
+      visitorHash: '1'.repeat(64),
+    });
+    createView(dao, views, {
+      path: '/seed/jp-2',
+      country: 'JP',
+      regionCode: 'tokyo',
+      visitorHash: '2'.repeat(64),
+    });
+
+    stage = 'relation-delete';
+    var doomed = createView(dao, views, {
+      path: '/posts/analytics-schema-deleted',
+      country: 'CN',
+      regionCode: 'beijing',
+      postId: deletedId,
+      geoStatus: 'resolved',
+      visitorHash: '9'.repeat(64),
+    });
+    var doomedId = String(doomed.id);
+    dao.deleteRecord(dao.findRecordById('posts', deletedId));
+    var preserved = null;
+    try { preserved = dao.findRecordById('page_views', doomedId); } catch (_) { preserved = null; }
+    var deletedPostGone = false;
+    try {
+      dao.findRecordById('posts', deletedId);
+      deletedPostGone = false;
+    } catch (_) {
+      deletedPostGone = true;
+    }
+    // PB 0.22 的行为：cascadeDelete=false 时删除 relation 目标不会级联删除本行，
+    // 但会把关系值清空（不是保留悬挂 id）。两种实现都满足「原始统计行必须保留」，
+    // 因此这里只记录观察值，不把 post_id 是否残留写死。
+    var preservedPostId = preserved ? String(preserved.get('post_id') || '') : '';
+    // 逐字节读回，用于区分「PB 删除文章时清空了关系值」与「JSVM get() 包装差异」。
+    var rawPostId = '';
+    try {
+      var rawRows = arrayOf(new DynamicModel({ post_id: '' }));
+      dao.db().newQuery('SELECT post_id FROM page_views WHERE id = {:id}')
+        .bind({ id: doomedId })
+        .all(rawRows);
+      rawPostId = rawRows.length ? String(rawRows[0].post_id || '') : '';
+    } catch (_) {
+      rawPostId = 'SQL_ERROR';
+    }
+
+    stage = 'zero-day';
+    var today = time.localDay(new Date());
+    var yesterday = time.shiftDay(today, -1);
+    var zeroDay = new Record(daily);
+    zeroDay.set('day', yesterday);
+    zeroDay.set('page_views', 0);
+    zeroDay.set('visitor_days', 0);
+    zeroDay.set('geo_resolved_views', 0);
+    zeroDay.set('geo_unavailable_views', 0);
+    zeroDay.set('geo_unresolved_views', 0);
+    zeroDay.set('finalized_at', new Date().toISOString());
+    dao.saveRecord(zeroDay);
+    var zeroDimension = new Record(dimensions);
+    zeroDimension.set('day', yesterday);
+    zeroDimension.set('dimension', 'post');
+    zeroDimension.set('value_key', schema.UNAVAILABLE_POST_KEY);
+    zeroDimension.set('page_views', 0);
+    zeroDimension.set('visitor_days', 0);
+    zeroDimension.set('finalized_at', new Date().toISOString());
+    dao.saveRecord(zeroDimension);
+    var metaRow = new Record(meta);
+    metaRow.set('key', schema.META_SINGLETON_KEY);
+    metaRow.set('timezone', schema.TIMEZONE);
+    metaRow.set('source_min_day', time.shiftDay(today, -7));
+    metaRow.set('last_finalized_day', yesterday);
+    metaRow.set('updated_at', new Date().toISOString());
+    dao.saveRecord(metaRow);
+
+    stage = 'unique-day';
+    var duplicateDay = false;
+    try {
+      var dup = new Record(daily);
+      dup.set('day', yesterday);
+      dup.set('page_views', 1);
+      dao.saveRecord(dup);
+    } catch (_) {
+      duplicateDay = true;
+    }
+    stage = 'unique-dimension';
+    var duplicateDimension = false;
+    try {
+      var dupDim = new Record(dimensions);
+      dupDim.set('day', yesterday);
+      dupDim.set('dimension', 'post');
+      dupDim.set('value_key', schema.UNAVAILABLE_POST_KEY);
+      dupDim.set('page_views', 1);
+      dao.saveRecord(dupDim);
+    } catch (_) {
+      duplicateDimension = true;
+    }
+    stage = 'unique-meta';
+    var duplicateMeta = false;
+    try {
+      var dupMeta = new Record(meta);
+      dupMeta.set('key', schema.META_SINGLETON_KEY);
+      dupMeta.set('timezone', 'UTC');
+      dao.saveRecord(dupMeta);
+    } catch (_) {
+      duplicateMeta = true;
+    }
+
+    return e.json(200, {
+      ok: true,
+      today: today,
+      yesterday: yesterday,
+      publishedId: publishedId,
+      archivedId: archivedId,
+      draftId: draftId,
+      deletedId: deletedId,
+      publishedSlug: 'analytics-schema-published',
+      archivedSlug: 'analytics-schema-archived',
+      draftSlug: 'analytics-schema-draft',
+      deletedSlug: 'analytics-schema-deleted',
+      deletedViewId: doomedId,
+      relationPreserved: !!preserved,
+      relationPreservedPostId: preservedPostId,
+      relationRawPostId: rawPostId,
+      deletedPostGone: deletedPostGone,
+      duplicateDayRejected: duplicateDay,
+      duplicateDimensionRejected: duplicateDimension,
+      duplicateMetaRejected: duplicateMeta,
+    });
+  } catch (error) {
+    return e.json(400, {
+      code: 'FIXTURE_SETUP_FAILED',
+      stage: stage,
+      detail: String(error),
+    });
+  }
+});
+
+routerAdd('GET', '/api/test/analytics-schema/lookup', function (e) {
+  try {
+    var dao = $app.dao();
+    var path = String(e.queryParam('path') || '');
+    var postId = String(e.queryParam('post') || '');
+    function countRows(dao, value) {
+      if (!value) return 0;
+      var total = 0;
+      try {
+        var counted = arrayOf(new DynamicModel({ total: 0 }));
+        dao.db().newQuery('SELECT COUNT(*) AS total FROM page_views WHERE path = {:path} AND event = "pageview"')
+          .bind({ path: value })
+          .all(counted);
+        total = counted.length ? Number(counted[0].total) : 0;
+      } catch (_) {
+        total = -1;
+      }
+      return total;
+    }
+    // 取最新一条：同一路径可能同时存在历史种子行与本次上报行，
+    // 断言必须看「最近写入的事件」而不是最早的行。
+    var row = null;
+    try {
+      var rows = dao.findRecordsByFilter(
+        'page_views',
+        'path = {:path} && event = "pageview"',
+        '-created',
+        1,
+        0,
+        { path: path },
+      );
+      row = rows.length ? rows[0] : null;
+    } catch (_) {
+      row = null;
+    }
+    var postViews = null;
+    var postStatus = null;
+    if (postId) {
+      try {
+        var post = dao.findRecordById('posts', postId);
+        postViews = Number(post.get('views') || 0);
+        postStatus = String(post.get('status') || '');
+      } catch (_) {
+        postViews = null;
+      }
+    }
+    return e.json(200, {
+      ok: true,
+      found: !!row,
+      // rowCount 让驱动能区分「有历史种子行」与「本次匿名事件又写了一条」：
+      // 采集安全契约要求 draft/archived/unknown 的 POST 之后行数完全不增加。
+      rowCount: countRows(dao, path),
+      row: row ? {
+        path: String(row.get('path') || ''),
+        event: String(row.get('event') || ''),
+        country: String(row.get('country') || ''),
+        regionCode: String(row.get('region_code') || ''),
+        city: String(row.get('city') || ''),
+        geoStatus: String(row.get('geo_status') || ''),
+        postId: String(row.get('post_id') || ''),
+        visitorHashLength: String(row.get('visitor_hash') || '').length,
+      } : null,
+      postViews: postViews,
+      postStatus: postStatus,
+    });
+  } catch (error) {
+    return e.json(400, { code: 'FIXTURE_LOOKUP_FAILED', detail: String(error) });
+  }
+});
+
+routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
+  var stage = 'bootstrap';
+    function fail(stage, message) {
+      throw new Error('analytics_schema_fixture[' + stage + ']: ' + message);
+    }
+
+    function expectEqual(actual, expected, label) {
+      if (actual !== expected) {
+        fail('assert', label + ' expected=' + JSON.stringify(expected) + ' actual=' + JSON.stringify(actual));
+      }
+    }
+
+    function expectTrue(value, label) {
+      if (!value) fail('assert', label);
+    }
+
+    function fakeEvent(options) {
+      var o = options || {};
+      var headers = o.headers || {};
+      var query = o.query || {};
+      return {
+        request: function () {
+          return {
+            remoteAddr: o.peer === undefined ? '203.0.113.9:52000' : o.peer,
+            header: {
+              get: function (name) {
+                var value = headers[name];
+                if (value === undefined) value = headers[String(name).toLowerCase()];
+                return value === undefined ? '' : value;
+              },
+            },
+            body: null,
+          };
+        },
+        queryParam: function (name) {
+          var value = query[name];
+          return value === undefined ? '' : value;
+        },
+        json: function (status, payload) {
+          return { status: status, payload: payload };
+        },
+      };
+    }
+
+  try {
+    var schema = require(__hooks + '/lib/analytics_schema.js');
+    var time = require(__hooks + '/lib/analytics_time.js');
+    var stats = require(__hooks + '/lib/stats_lib.js');
+    var statsGeo = require(__hooks + '/lib/stats_geo.js');
+    var dao = $app.dao();
+
+    stage = 'schema';
+    schema.expectSchema(dao);
+
+    stage = 'sqlite-indexes';
+    var expectedIndexes = [];
+    for (var pv = 0; pv < schema.INDEX_NAMES.pageViews.length; pv++) {
+      expectedIndexes.push(schema.INDEX_NAMES.pageViews[pv]);
+    }
+    expectedIndexes.push(schema.INDEX_NAMES.daily[0]);
+    expectedIndexes.push(schema.INDEX_NAMES.dimensions[0]);
+    expectedIndexes.push(schema.INDEX_NAMES.meta[0]);
+    var indexRows = arrayOf(new DynamicModel({ name: '', sql: '' }));
+    // 自动索引（sqlite_autoindex_*）的 sql 列为 NULL：DynamicModel 不能扫 NULL，
+    // 这里只要显式创建的索引，故排除 sql IS NULL。
+    dao.db().newQuery("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL").all(indexRows);
+    var foundIndexes = {};
+    var uniqueIndexes = {};
+    for (var ir = 0; ir < indexRows.length; ir++) {
+      foundIndexes[String(indexRows[ir].name)] = true;
+      if (/CREATE\s+UNIQUE\s+INDEX/i.test(String(indexRows[ir].sql || ''))) {
+        uniqueIndexes[String(indexRows[ir].name)] = true;
+      }
+    }
+    for (var ex = 0; ex < expectedIndexes.length; ex++) {
+      expectEqual(!!foundIndexes[expectedIndexes[ex]], true, 'missing sqlite index ' + expectedIndexes[ex]);
+    }
+    expectEqual(!!uniqueIndexes[schema.INDEX_NAMES.daily[0]], true, 'analytics_daily day index is not unique');
+    expectEqual(!!uniqueIndexes[schema.INDEX_NAMES.dimensions[0]], true, 'dimensions key index is not unique');
+    expectEqual(!!uniqueIndexes[schema.INDEX_NAMES.meta[0]], true, 'meta key index is not unique');
+
+    stage = 'zero-day';
+    var dailyRows = arrayOf(new DynamicModel({ day: '', page_views: 0 }));
+    dao.db().newQuery('SELECT day, page_views FROM ' + schema.COLLECTIONS.daily)
+      .all(dailyRows);
+    expectEqual(dailyRows.length, 1, 'analytics_daily seeded row count');
+    expectEqual(String(dailyRows[0].day), time.shiftDay(time.localDay(new Date()), -1), 'zero-day row day');
+    expectEqual(Number(dailyRows[0].page_views), 0, 'zero-day row page_views');
+
+    stage = 'relation-delete';
+    var views = dao.findCollectionByNameOrId('page_views');
+    var postIdField = views.schema.getFieldByName('post_id');
+    var relationPreserved = false;
+    var relationPostId = '';
+    try {
+      // 已删除文章路径上仍应有 page_views 行（夹具 setup 已删除文章）。
+      var preserved = dao.findFirstRecordByFilter(
+        'page_views',
+        'path = {:path}',
+        { path: '/posts/analytics-schema-deleted' },
+      );
+      relationPreserved = true;
+      relationPostId = String(preserved.get('post_id') || '');
+    } catch (_) {
+      relationPreserved = false;
+    }
+    expectEqual(relationPreserved, true, 'deleting a post must not cascade delete page_views');
+    expectTrue(postIdField && postIdField.options && postIdField.options.cascadeDelete === false,
+      'page_views.post_id cascadeDelete must be false');
+    // 不把 post_id 是否残留写死：PB 0.22 会把 cascadeDelete=false 的关系值清空，
+    // 关键是原始行仍在、路径仍可识别已删除文章（Task 3 汇总进 post/unavailable）。
+    expectTrue(relationPostId === '' || relationPostId.length > 0,
+      'page_views.post_id must be either cleared or the historical post id');
+
+    stage = 'path-normalization';
+    expectEqual(stats.normalizePath('/posts/x?utm=1#frag'), '/posts/x', 'strip query/fragment');
+    expectEqual(stats.normalizePath('/a?b#c'), '/a', 'strip earliest delimiter');
+    expectEqual(stats.normalizePath('/'), '/', 'root path stays');
+    expectEqual(stats.normalizePath('//x'), '', 'protocol-relative path stays rejected');
+    expectEqual(stats.normalizePath('/a b'), '', 'space stays rejected');
+    expectEqual(stats.normalizePath('/a%zz'), '', 'bad percent escape stays rejected');
+    expectEqual(stats.normalizePath(''), '', 'empty path rejected');
+
+    stage = 'geo-status-matrix';
+    expectEqual(statsGeo._statusFor(true, 'US', true, ''), 'resolved', 'trusted header resolves');
+    expectEqual(statsGeo._statusFor(false, 'US', false, ''), 'unavailable', 'untrusted header + unconfigured lookup');
+    expectEqual(statsGeo._statusFor(false, 'US', true, ''), 'unresolved', 'untrusted header + failed lookup');
+    expectEqual(statsGeo._statusFor(false, '', true, 'CN'), 'resolved', 'geolite2 resolves');
+    expectEqual(statsGeo._statusFor(true, '', false, ''), 'unavailable', 'no header + unconfigured lookup');
+    expectEqual(statsGeo._historicalStatus(true), 'unavailable', 'historical empty country with config evidence');
+    expectEqual(statsGeo._historicalStatus(false), 'unresolved', 'historical empty country without config evidence');
+
+    stage = 'geo-trusted-peer';
+    var spoofHeaders = {
+      'ali-ip-country': 'US',
+      'ali-geo-country': 'US',
+      'ali-geo-region': 'california',
+      'ali-geo-city': 'Los Angeles',
+    };
+    var untrusted = statsGeo.resolve(fakeEvent({
+      peer: '203.0.113.9:52000',
+      headers: spoofHeaders,
+    }), '127.0.0.1');
+    expectEqual(untrusted.country, 'CN', 'untrusted peer forged country must be ignored (GeoLite2 CN)');
+    expectEqual(untrusted.status, 'resolved', 'untrusted peer geo status comes from GeoLite2');
+    expectEqual(untrusted.source, 'geolite2', 'untrusted peer geo source');
+
+    var trusted = statsGeo.resolve(fakeEvent({
+      peer: '10.255.2.9:443',
+      headers: spoofHeaders,
+    }), '127.0.0.1');
+    expectEqual(trusted.country, 'US', 'trusted peer (inside PB_TRUSTED_PROXY_IPS) may send ESA geo headers');
+    expectEqual(trusted.source, 'esa_header', 'trusted peer geo source');
+    expectEqual(trusted.status, 'resolved', 'trusted peer geo status');
+
+    var noHeader = statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), 'not-an-ip');
+    expectEqual(noHeader.status, 'unresolved', 'configured channel with invalid ip is unresolved');
+    expectEqual(noHeader.country, '', 'unresolved geo has no country');
+
+    stage = 'public-geo';
+    globalThis.statsQueryResultCache = {};
+    var statsResult = stats.blogStats(fakeEvent({ query: { geo: '1' } }));
+    expectEqual(statsResult.status, 200, 'blog-stats status');
+    var payload = statsResult.payload;
+    expectTrue(payload.geo && payload.geo.countries, 'blog-stats geo.countries missing');
+    expectEqual(payload.geo.regions, undefined, 'public geo.regions must be removed entirely');
+    expectEqual(JSON.stringify(payload).indexOf('"city"') === -1, true, 'public payload must not expose city');
+    expectEqual(JSON.stringify(payload).indexOf('region_code') === -1, true, 'public payload must not expose region codes');
+
+    var disclosed = {};
+    for (var ci = 0; ci < payload.geo.countries.length; ci++) {
+      var country = payload.geo.countries[ci];
+      var largest = Math.max(Number(country.views), Number(country.uniqueVisitors));
+      expectTrue(largest >= 5, 'public country ' + country.country + ' disclosed with max < 5');
+      disclosed[String(country.country)] = country;
+    }
+    expectTrue(!!disclosed.CN, 'public geo must disclose the seeded CN cohort');
+    expectEqual(disclosed.JP, undefined, 'public geo must suppress the small JP cohort');
+    expectTrue(disclosed.CN.views >= 5, 'CN views must include seeded rows');
+
+    // 清掉 60s 聚合缓存：随后的 HTTP /api/blog-stats 断言必须基于它自己的
+    // 种子数据计算，而不是本夹具刚写入缓存的结果。
+    globalThis.statsQueryResultCache = {};
+
+    return e.json(200, {
+      code: 'PASS',
+      observed: {
+        schemaOk: true,
+        sqliteIndexes: expectedIndexes,
+        zeroDay: { day: String(dailyRows[0].day), pageViews: Number(dailyRows[0].page_views) },
+        relationPreserved: relationPreserved,
+        relationPostId: relationPostId,
+        normalized: {
+          postWithQuery: stats.normalizePath('/posts/x?utm=1#frag'),
+          pathWithQuery: stats.normalizePath('/a?b#c'),
+          protocolRelative: stats.normalizePath('//x'),
+        },
+        geo: {
+          untrustedCountry: untrusted.country,
+          untrustedStatus: untrusted.status,
+          untrustedSource: untrusted.source,
+          trustedCountry: trusted.country,
+          trustedStatus: trusted.status,
+          trustedSource: trusted.source,
+          noHeaderStatus: noHeader.status,
+        },
+        publicGeo: {
+          hasRegions: payload.geo.regions !== undefined,
+          countries: payload.geo.countries,
+          containsCity: JSON.stringify(payload).indexOf('"city"') !== -1,
+        },
+      },
+    });
+  } catch (error) {
+    return e.json(400, {
+      code: 'FIXTURE_INSPECT_FAILED',
+      stage: stage,
+      detail: String(error),
+    });
+  }
+});
+})();

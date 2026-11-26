@@ -3,6 +3,17 @@
 // 访客地理解析：优先读 ESA 边缘注入的地理头（通道 A），
 // 缺失时把 ESA 提供的真实访客 IP 经内网签名请求发给 admin-auth 用 GeoLite2 解析（通道 B）。
 // 隐私：只返回行政区划代码，原始 IP 不出本函数、不落库。
+//
+// 2026-11-26 Task 2 加固（fail closed）：
+//   * 通道 A 只在 TCP peer 命中 PB_TRUSTED_PROXY_IPS 时采信；任何客户端自带
+//     ali-ip-country / ali-geo-* 在不可信 peer 上一律忽略，改用 GeoLite2；
+//   * resolve(e, ip) 额外返回 status：resolved / unavailable（GeoIP 未配置）/
+//     unresolved（已配置但解析失败或无匹配），供 page_views.geo_status 记录，
+//     让历史空地理可以区分「未配置」与「解析失败」；
+//   * Caddy 侧同时删除客户端传入的这四个地理头（见 Caddyfile），避免 Caddy 作为
+//     PB 唯一可信 peer 时把伪造值「洗白」。
+var analyticsSchema = require('./analytics_schema.js');
+var GEO_STATUS = analyticsSchema.GEO_STATUS;
 
 // ESA 回源规则里配置的地理头（用户在控制台开启后生效）
 // 根据 ESA 控制台配置：
@@ -157,28 +168,55 @@ function isValidIP(ip) {
   return false;
 }
 
+var GEO_LOOKUP_PATH = '/internal/mail/geo/lookup';
+
+// 可信 peer 判定：只有 TCP peer 命中 PB_TRUSTED_PROXY_IPS 时才采信 ESA 地理头。
+// client_ip 模块缺失/抛错一律按不可信处理（fail closed），绝不因解析失败而放宽。
+function trustedPeer(e) {
+  try {
+    return require('./client_ip.js').isTrustedPeer(e) === true;
+  } catch (_) {
+    return false;
+  }
+}
+
 // 通道 B：经内网签名通道发给 admin-auth 的 GeoLite2 解析
 // 复用 mail_gateway 的签名请求机制（同一 internalBaseUrl + HMAC 签名）。
-function fromIpLookup(ip) {
-  if (!ip || !isValidIP(ip)) return null;
-  var path = '/internal/mail/geo/lookup';
-  var body = JSON.stringify({ ip: ip });
-  var timestamp = String(Math.floor(Date.now() / 1000));
-  var nonce = $security.randomStringWithAlphabet(
-    32,
-    'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-',
-  );
-  var baseUrl;
-  var signature;
+// 返回 { configured, geo }：configured 表示「内网通道与签名 secret 都已配置」，
+// 用于区分 unavailable（未配置）与 unresolved（已配置但失败/无匹配），
+// 两者绝不能混为一谈。
+function lookupGeo(ip) {
+  var result = { configured: false, geo: null };
+
+  var baseUrl = null;
   try {
     baseUrl = require('./mail_gateway.js')._internalBaseUrl();
-    signature = require('./mail_crypto.js').sign('POST', path, body, timestamp, nonce);
   } catch (_) {
-    return null; // 内网通道未配置则优雅降级
+    return result; // 内网通道未配置 → GeoIP 未配置
   }
+  if (!baseUrl) return result;
+
+  var body = JSON.stringify({ ip: String(ip || '') });
+  var timestamp = String(Math.floor(Date.now() / 1000));
+  var nonce;
+  var signature;
+  try {
+    nonce = $security.randomStringWithAlphabet(
+      32,
+      'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-',
+    );
+    signature = require('./mail_crypto.js').sign('POST', GEO_LOOKUP_PATH, body, timestamp, nonce);
+  } catch (_) {
+    return result; // MAIL_INTERNAL_SECRET 未配置 → 仍是「未配置」
+  }
+  result.configured = true;
+
+  // 已配置但没有可解析的 IP：属于解析失败（unresolved），不是「未配置」。
+  if (!isValidIP(ip)) return result;
+
   try {
     var response = $http.send({
-      url: baseUrl + path,
+      url: baseUrl + GEO_LOOKUP_PATH,
       method: 'POST',
       body: body,
       headers: {
@@ -190,8 +228,8 @@ function fromIpLookup(ip) {
       timeout: 3,
     });
     var json = response && response.json;
-    if (json && json.ok && typeof json.country === 'string') {
-      return {
+    if (json && json.ok === true && typeof json.country === 'string') {
+      result.geo = {
         country: json.country || '',
         region_code: normalizeRegion(json.region_code, json.country),
         city: normalizeCity(json.city),
@@ -199,30 +237,77 @@ function fromIpLookup(ip) {
       };
     }
   } catch (_) {}
-  return null;
+  return result;
+}
+
+// 兼容旧导出：只返回解析结果，不暴露配置状态。
+function fromIpLookup(ip) {
+  return lookupGeo(ip).geo;
+}
+
+// 纯状态判定（不读环境变量，可在 JSVM/Node 直接断言）：
+//   * 可信 peer 的头部国家 → resolved（ESA 头部权威）
+//   * GeoLite2 返回国家 → resolved
+//   * GeoIP 未配置 → unavailable（不是解析失败）
+//   * 已配置但无结果 → unresolved
+function statusFor(headerAccepted, headerCountry, lookupConfigured, lookupCountry) {
+  if (headerAccepted && headerCountry) return GEO_STATUS.RESOLVED;
+  if (lookupCountry) return GEO_STATUS.RESOLVED;
+  if (!lookupConfigured) return GEO_STATUS.UNAVAILABLE;
+  return GEO_STATUS.UNRESOLVED;
+}
+
+// 历史空 country 的判定：只有存在「当时已配置 GeoIP」的配置证据时才标
+// unavailable，否则 unresolved；绝不把未配置伪装成解析失败。
+function historicalStatus(hasConfigEvidence) {
+  return hasConfigEvidence ? GEO_STATUS.UNAVAILABLE : GEO_STATUS.UNRESOLVED;
 }
 
 // 主入口：给 stats_lib.trackView 调用
-// e: 请求上下文（读头），ip: 已解析的真实访客 IP（来自 client_ip.js）
+// e: 请求上下文（读头与 TCP peer），ip: 已解析的真实访客 IP（来自 client_ip.js）
+// 返回 { country, region_code, city, source, status }，status 见 statusFor。
 function resolve(e, ip) {
-  var geo = fromHeaders(e);
-  // 如果 ESA 头返回了国家但省份为空，尝试 GeoLite2 补充省份信息
-  if (geo && geo.country && !geo.region_code) {
-    var ipGeo = fromIpLookup(ip);
-    if (ipGeo && ipGeo.region_code) {
-      geo.region_code = ipGeo.region_code;
-      if (!geo.city && ipGeo.city) geo.city = ipGeo.city;
-      geo.source = 'esa_header+geolite2';
+  var headerAccepted = trustedPeer(e);
+  var headerGeo = headerAccepted ? fromHeaders(e) : null;
+  var headerCountry = headerGeo && headerGeo.country ? headerGeo.country : '';
+
+  var lookup = lookupGeo(ip);
+  var lookupCountry = lookup.geo && lookup.geo.country ? lookup.geo.country : '';
+  var status = statusFor(headerAccepted, headerCountry, lookup.configured, lookupCountry);
+
+  if (headerCountry) {
+    // ESA 头返回了国家但省份/城市为空时，用 GeoLite2 补全（国家必须一致）。
+    var region = headerGeo.region_code || '';
+    var city = headerGeo.city || '';
+    var source = 'esa_header';
+    if ((!region || !city) && lookupCountry === headerCountry) {
+      if (!region && lookup.geo.region_code) region = lookup.geo.region_code;
+      if (!city && lookup.geo.city) city = lookup.geo.city;
+      source = 'esa_header+geolite2';
     }
-    return geo;
+    return { country: headerCountry, region_code: region, city: city, source: source, status: status };
   }
-  if (geo && geo.country) return geo;
-  return fromIpLookup(ip) || { country: '', region_code: '', city: '', source: 'none' };
+
+  if (lookup.geo) {
+    return {
+      country: lookup.geo.country || '',
+      region_code: lookup.geo.region_code || '',
+      city: lookup.geo.city || '',
+      source: 'geolite2',
+      status: status,
+    };
+  }
+
+  return { country: '', region_code: '', city: '', source: 'none', status: status };
 }
 
 module.exports = {
   resolve: resolve,
   _fromHeaders: fromHeaders,
   _fromIpLookup: fromIpLookup,
+  _lookupGeo: lookupGeo,
   _normalizeCountry: normalizeCountry,
+  _statusFor: statusFor,
+  _historicalStatus: historicalStatus,
+  _GEO_STATUS: GEO_STATUS,
 };
