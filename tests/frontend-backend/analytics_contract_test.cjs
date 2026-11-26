@@ -68,6 +68,18 @@ test('90d and 1y windows contain one entry per natural day', () => {
   assert.equal(time.windowForRange('1y', now).days.length, 365);
 });
 
+test('all-history has no fixed window and refuses to degrade to one day', () => {
+  // Task 4 的 all 必须从 analytics_meta.source_min_day 展开；静默返回 1 天会让
+  // 「全部时间」看起来像「今天」，比直接失败更危险。
+  assert.equal(time.rangeDayCount('7d'), 7);
+  assert.equal(time.rangeDayCount('all'), null);
+  const now = new Date('2026-11-26T03:00:00Z');
+  assert.throws(() => time.windowForRange('all', now), /ALL_REQUIRES_SOURCE_MIN_DAY/);
+  assert.throws(() => time.windowForRange('all', now), Error);
+  // 固定窗口不受 all 哨兵影响，仍是整段天数。
+  assert.equal(time.windowForRange('30d', now).days.length, 30);
+});
+
 test('calendar helpers ignore the host timezone', () => {
   const modulePath = require.resolve('../../pb_hooks/lib/analytics_time.js');
   const script = "const t = require(process.argv[1]);"
@@ -117,7 +129,7 @@ test('normalizeQuery applies defaults and normalizes whitelisted filters', () =>
   assert.equal(query.limit, 100, 'limit must be capped at 100');
   assert.deepEqual(query.filters, {
     postId: 'p1',
-    referrerOrigin: 'https://example.com',
+    referrerOrigin: 'https://Example.COM',
     country: 'CN',
     device: 'mobile',
   });
@@ -145,12 +157,97 @@ test('normalizeQuery fails closed on unsafe filter values', () => {
   assert.equal(contract.normalizeQuery({ postId: '' }).filters.postId, undefined);
   assert.equal(contract.normalizeQuery({ device: 'unknown' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ country: 'CHN' }).error, 'INVALID_FILTER');
-  assert.equal(contract.normalizeQuery({ referrerOrigin: 'https://a.example/path' }).error, 'INVALID_FILTER');
-  assert.equal(contract.normalizeQuery({ referrerOrigin: 'https://user:pass@a.example' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ page: '0' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ page: '10001' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ limit: '0' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ compare: 'previous' }).compare, true);
+});
+
+test('path filter reuses the stats_lib whitelist and percent-encoding rules', () => {
+  // 与 pb_hooks/lib/stats_lib.js 的 PATH_ALLOWED_PATTERN / PATH_BAD_ESCAPE_PATTERN
+  // 对齐：放行 RFC 3986 可打印子集、CJK 原字符与合法 %XX；拒绝空白/控制字符/HTML 元字符。
+  assert.equal(contract.normalizeQuery({ path: '/tags/中文' }).filters.path, '/tags/中文');
+  assert.equal(contract.normalizeQuery({ path: '/posts/a-b_c.d~e' }).filters.path, '/posts/a-b_c.d~e');
+  assert.equal(
+    contract.normalizeQuery({ path: '/search?q=1&x=%E4%B8%AD' }).filters.path,
+    '/search?q=1&x=%E4%B8%AD',
+  );
+  assert.equal(contract.normalizeQuery({ path: '/a#b' }).filters.path, '/a#b');
+  assert.equal(contract.normalizeQuery({ path: '/a%2' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ path: '/a%zz' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ path: '/a b' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ path: '/a\u3000b' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ path: '/a\nb' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ path: '/a\\b' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ path: '//evil.example' }).error, 'INVALID_FILTER');
+});
+
+test('postId stays inside the stats_lib post id bound', () => {
+  const max = 'a'.repeat(64);
+  assert.equal(contract.normalizeQuery({ postId: max }).filters.postId, max);
+  assert.equal(contract.normalizeQuery({ postId: 'a'.repeat(65) }).error, 'INVALID_FILTER');
+});
+
+test('region filter requires the stored country|region form', () => {
+  // 汇总键是 country|region_code；裸 region 无法唯一定位，必须失败关闭。
+  assert.deepEqual(contract.normalizeQuery({ region: 'CN|beijing' }).filters, { region: 'CN|beijing' });
+  assert.deepEqual(contract.normalizeQuery({ region: 'cn|beijing' }).filters, { region: 'CN|beijing' });
+  assert.equal(
+    contract.normalizeQuery({ region: 'CN|' + 'x'.repeat(32) }).filters.region,
+    'CN|' + 'x'.repeat(32),
+  );
+  assert.equal(contract.normalizeQuery({ region: 'CN|' + 'x'.repeat(33) }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ region: 'beijing' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ region: '|beijing' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ region: 'CHN|beijing' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ region: 'CN|bei|jing' }).error, 'INVALID_FILTER');
+});
+
+test('referrerOrigin mirrors stats_lib safeReferrerOrigin storage semantics', () => {
+  // 入库只保留 scheme://host，仅 scheme 转小写，host 大小写原样保留。
+  assert.deepEqual(
+    contract.normalizeQuery({ referrerOrigin: 'https://Example.COM/' }).filters,
+    { referrerOrigin: 'https://Example.COM' },
+  );
+  assert.deepEqual(
+    contract.normalizeQuery({ referrerOrigin: 'HTTPS://Example.COM/a?b=1#c' }).filters,
+    { referrerOrigin: 'https://Example.COM' },
+  );
+  assert.deepEqual(
+    contract.normalizeQuery({ referrerOrigin: 'http://Example.COM:8080' }).filters,
+    { referrerOrigin: 'http://Example.COM:8080' },
+  );
+  const unsafe = [
+    'https://a.example\\evil',
+    'https://user:pass@a.example',
+    'ftp://a.example',
+    'https://',
+    'https://a b.example',
+    'a.example',
+  ];
+  for (const bad of unsafe) {
+    assert.equal(contract.normalizeQuery({ referrerOrigin: bad }).error, 'INVALID_FILTER', bad);
+  }
+});
+
+test('empty-string filters are ignored as not provided', () => {
+  const query = contract.normalizeQuery({
+    range: '7d',
+    postId: '',
+    path: '',
+    referrerOrigin: '',
+    country: '',
+    region: '',
+    device: '',
+  });
+  assert.deepEqual(query.filters, {});
+  assert.equal(contract.normalizeQuery({ filters: { path: '   ', region: '' } }).filters.path, undefined);
+  // 顶层空串 = 未提供，应继续读 filters 里的值，而不是把嵌套值一起丢掉。
+  assert.equal(
+    contract.normalizeQuery({ path: '', filters: { path: '/about' } }).filters.path,
+    '/about',
+  );
+  assert.equal(contract.activeFilterCount({ path: '', region: '' }), 0);
 });
 
 test('activeFilterCount counts only populated filter keys', () => {
@@ -164,14 +261,25 @@ test('activeFilterCount counts only populated filter keys', () => {
 // 补充锁定：环比原始覆盖判定。
 // ---------------------------------------------------------------------------
 
-test('canCompareRaw requires the full previous interval inside raw retention', () => {
+test('canCompareRaw compares the previous complete day, never today', () => {
   const q7 = contract.normalizeQuery({ range: '7d', compare: '1' });
-  // 7d 当前窗口 11-20..11-26，上周期 11-13..11-19。
+  // 当前窗口 11-20..11-26（含今天的残日）；上周期必须排除今天，只剩 6 个完整
+  // 自然日 11-14..11-19，紧邻当前窗口起点 11-20。
+  assert.equal(contract.canCompareRaw(q7, '2026-11-26', '2026-11-14'), true);
   assert.equal(contract.canCompareRaw(q7, '2026-11-26', '2026-11-01'), true);
   assert.equal(contract.canCompareRaw(q7, '2026-11-26', '2026-11-13'), true);
-  assert.equal(contract.canCompareRaw(q7, '2026-11-26', '2026-11-14'), false);
+  assert.equal(contract.canCompareRaw(q7, '2026-11-26', '2026-11-15'), false);
+  assert.equal(contract.canCompareRaw(q7, '2026-11-26', '2026-11-19'), false);
   assert.equal(contract.canCompareRaw(q7, '2026-11-26', ''), false);
-  assert.equal(contract.canCompareRaw(q7, 'bad-day', '2026-11-01'), false);
+});
+
+test('canCompareRaw fails closed on malformed days without throwing', () => {
+  const q7 = contract.normalizeQuery({ range: '7d', compare: '1' });
+  const badDays = ['bad-day', '2026-13-01', '2026-02-31', '', ' 2026-11-26', 20261126, null, undefined, {}];
+  for (const bad of badDays) {
+    assert.equal(contract.canCompareRaw(q7, bad, '2026-11-01'), false, 'today=' + String(bad));
+    assert.equal(contract.canCompareRaw(q7, '2026-11-26', bad), false, 'rawFromDay=' + String(bad));
+  }
   assert.equal(contract.canCompareRaw(null, '2026-11-26', '2026-11-01'), false);
 });
 
@@ -201,6 +309,28 @@ test('publicCountry suppresses on the larger of views and visitorDays', () => {
   assert.equal(contract.publicCountry({ key: 'CN', views: 'x', visitorDays: 5 }), null);
   assert.equal(contract.publicCountry(null), null);
   assert.equal(contract.publicCountry({ key: 'CN', views: 5, visitorDays: 5, city: 'X' }).city, undefined);
+});
+
+test('publicCountry refuses coerced counts instead of inventing zeros', () => {
+  // null / '' / true / 字符串 / 负数 / NaN / Infinity 都不能被 Number(...) 强转后通过。
+  const badCounts = [null, '', true, false, '5', -1, NaN, Infinity, undefined];
+  for (const bad of badCounts) {
+    assert.equal(
+      contract.publicCountry({ key: 'CN', views: bad, visitorDays: 5 }),
+      null,
+      'views=' + String(bad),
+    );
+    assert.equal(
+      contract.publicCountry({ key: 'CN', views: 5, visitorDays: bad }),
+      null,
+      'visitorDays=' + String(bad),
+    );
+  }
+  // 真实 number 仍按整数截断后披露。
+  assert.deepEqual(
+    contract.publicCountry({ key: 'CN', views: 5.9, visitorDays: 5.9 }),
+    { key: 'CN', views: 5, visitorDays: 5 },
+  );
 });
 
 test('averageDaily divides by the requested window size, including zero days', () => {
