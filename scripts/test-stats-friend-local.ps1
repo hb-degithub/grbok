@@ -156,10 +156,14 @@ function Assert-StaticContracts {
     $hookPath = Join-Path $hooksSource 'stats_track.pb.js'
     $libPath = Join-Path $hooksSource 'lib\stats_lib.js'
     $migrationPath = Join-Path $migrationsSource '20260718100000_extend_page_views_friend_target.pb.js'
+    $geoMigrationPath = Join-Path $migrationsSource '20260726130000_add_page_views_geo.pb.js'
     $dashboardPath = Join-Path $repoRoot 'astro\src\components\stats\StatsDashboard.tsx'
     $statsServicePath = Join-Path $repoRoot 'astro\src\lib\services\statsService.ts'
     $baseServicePath = Join-Path $repoRoot 'astro\src\lib\services\baseService.ts'
-    foreach ($path in @($hookPath, $libPath, $migrationPath, $dashboardPath, $statsServicePath, $baseServicePath)) {
+    $analyticsTimePath = Join-Path $hooksSource 'lib\analytics_time.js'
+    $analyticsContractPath = Join-Path $hooksSource 'lib\analytics_contract.js'
+    $analyticsTestPath = Join-Path $repoRoot 'tests\frontend-backend\analytics_contract_test.cjs'
+    foreach ($path in @($hookPath, $libPath, $migrationPath, $geoMigrationPath, $dashboardPath, $statsServicePath, $baseServicePath, $analyticsTimePath, $analyticsContractPath, $analyticsTestPath)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing stats/friend contract file: $path" }
     }
 
@@ -216,6 +220,66 @@ function Assert-StaticContracts {
     foreach ($marker in @('getPocketBase', 'pb.send<R>(path, options)')) {
         if ($baseService -notmatch [regex]::Escape($marker)) { throw "Missing authenticated stats frontend marker: $marker" }
     }
+
+    # Task 1 纯契约模块：必须存在、保持纯函数（无 PocketBase 全局、无进程时区、
+    # 无 setDate 跨 DST、无原生数组方法），并暴露后续统计/图表共用的固定接口。
+    $analyticsTime = Get-Content -Raw -Encoding UTF8 -LiteralPath $analyticsTimePath
+    foreach ($marker in @(
+        'function localDay',
+        'function shiftDay',
+        'function utcBoundary',
+        'function rangeDayCount',
+        'function windowForRange',
+        'OFFSET_MINUTES = 8 * 60'
+    )) {
+        if ($analyticsTime -notmatch [regex]::Escape($marker)) { throw "Missing analytics time marker: $marker" }
+    }
+    if ($analyticsTime -match '\$app|\$security|\$http|__hooks|require\(') {
+        throw 'analytics_time.js must stay pure (no PocketBase globals or imports)'
+    }
+    if ($analyticsTime -match '\bsetDate\s*\(') {
+        throw 'analytics_time.js must not shift days with setDate across local DST'
+    }
+    if ($analyticsTime -match '\.(?:map|filter|forEach|reduce|some|every)\s*\(') {
+        throw 'analytics_time.js must avoid native array methods for the PB JSVM'
+    }
+
+    $analyticsContract = Get-Content -Raw -Encoding UTF8 -LiteralPath $analyticsContractPath
+    foreach ($marker in @(
+        'function normalizeQuery',
+        'function activeFilterCount',
+        'function canCompareRaw',
+        'function publicCountry',
+        'function averageDaily',
+        "'INVALID_RANGE'",
+        "'INVALID_FILTER'",
+        "'7d'",
+        "'30d'",
+        "'90d'",
+        "'1y'",
+        "'all'",
+        "'post'",
+        "'path'",
+        "'referrer'",
+        "'country'",
+        "'region'",
+        "'device'",
+        "'desktop'",
+        "'mobile'",
+        "'tablet'",
+        "'bot'"
+    )) {
+        if ($analyticsContract -notmatch [regex]::Escape($marker)) { throw "Missing analytics contract marker: $marker" }
+    }
+    if ($analyticsContract -notmatch [regex]::Escape("require('./analytics_time.js')")) {
+        throw 'analytics_contract.js must reuse analytics_time.js instead of duplicating calendar math'
+    }
+    if ($analyticsContract -match '\$app|\$security|\$http|__hooks') {
+        throw 'analytics_contract.js must stay pure (no PocketBase globals)'
+    }
+    if ($analyticsContract -match '\.(?:map|filter|forEach|reduce|some|every)\s*\(') {
+        throw 'analytics_contract.js must avoid native array methods for the PB JSVM'
+    }
 }
 
 $resolvedRunRoot = Assert-SafeRunRoot
@@ -232,7 +296,8 @@ New-Item -ItemType Directory -Force -Path $dataPath,$hooksPath,$libPath,$migrati
 foreach ($name in @(
     '20260629003000_create_friend_links.pb.js',
     '20260717120000_create_page_views.pb.js',
-    '20260718100000_extend_page_views_friend_target.pb.js'
+    '20260718100000_extend_page_views_friend_target.pb.js',
+    '20260726130000_add_page_views_geo.pb.js'
 )) {
     $source = Join-Path $migrationsSource $name
     if (Test-Path -LiteralPath $source -PathType Leaf) {
@@ -243,6 +308,8 @@ Copy-Item -LiteralPath (Join-Path $hooksSource 'stats_track.pb.js') -Destination
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\stats_lib.js') -Destination $libPath -Force
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\mail_crypto.js') -Destination $libPath -Force
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\client_ip.js') -Destination $libPath -Force
+Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_time.js') -Destination $libPath -Force
+Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_contract.js') -Destination $libPath -Force
 Copy-Item -LiteralPath $fixtureSource -Destination (Join-Path $hooksPath 'stats_friend_fixture.pb.js') -Force
 
 [Environment]::SetEnvironmentVariable('MAIL_HASH_SECRET', (New-RandomSecret), 'Process')
@@ -324,9 +391,54 @@ try {
         }
         if ($aggregate.Raw -match 'visitor_hash') { throw 'friend aggregate leaked visitor_hash' }
 
+        # 旧 /api/blog-stats 真实路由契约：Task 1 只锁定现有行为，不改变取数口径。
+        $legacyStats = Invoke-JsonRequest -Client $client -Method GET -Url "$baseUrl/api/blog-stats?geo=1"
+        Assert-Status $legacyStats 200 'legacy blog-stats'
+        if ([string]$legacyStats.Json.range -cne '30d') { throw "Unexpected legacy blog-stats range: $($legacyStats.Raw)" }
+        if ($legacyStats.Raw -match 'visitor_hash') { throw 'legacy blog-stats leaked visitor_hash' }
+        if ($null -ne $legacyStats.Json.detail) { throw "anonymous legacy blog-stats must not expose detail: $($legacyStats.Raw)" }
+        foreach ($field in @('daily', 'topPages', 'topReferrers')) {
+            if ($null -eq $legacyStats.Json.$field) { throw "legacy blog-stats is missing $($field): $($legacyStats.Raw)" }
+        }
+        $legacyDailyTotal = 0
+        foreach ($entry in @($legacyStats.Json.daily)) { $legacyDailyTotal += [int]$entry.views }
+        if ($legacyDailyTotal -ne [int]$legacyStats.Json.totalViews) {
+            throw "legacy daily series must sum to totalViews: $($legacyStats.Raw)"
+        }
+        if ([int]$legacyStats.Json.totalViews -lt 6) {
+            throw "legacy totalViews must include the posted pageviews: $($legacyStats.Raw)"
+        }
+
+        $legacy7d = Invoke-JsonRequest -Client $client -Method GET -Url "$baseUrl/api/blog-stats?range=7d"
+        Assert-Status $legacy7d 200 'legacy blog-stats 7d'
+        if ([string]$legacy7d.Json.range -cne '7d') { throw "Unexpected legacy 7d range: $($legacy7d.Raw)" }
+
+        # 公开 geo.regions：Task 1 锁定含 city；Task 2（新增 analytics 迁移）落地后必须无 city。
+        $geoCountries = @($legacyStats.Json.geo.countries)
+        if ($geoCountries.Count -lt 1) { throw "legacy geo.countries must include seeded rows: $($legacyStats.Raw)" }
+        if ([string]$geoCountries[0].country -cne 'CN') { throw "Unexpected legacy geo country: $($legacyStats.Raw)" }
+        if ([int]$geoCountries[0].views -lt 5) { throw "legacy geo views must include seeded rows: $($legacyStats.Raw)" }
+        $geoRegions = @($legacyStats.Json.geo.regions)
+        if ($geoRegions.Count -lt 1) { throw "legacy geo.regions must include seeded rows: $($legacyStats.Raw)" }
+        if ([string]$geoRegions[0].region -cne 'beijing') { throw "Unexpected legacy geo region: $($legacyStats.Raw)" }
+        $analyticsMigration = Join-Path $migrationsSource '20261126183000_create_analytics_rollups.pb.js'
+        $geoHardeningLanded = Test-Path -LiteralPath $analyticsMigration
+        foreach ($region in $geoRegions) {
+            $regionHasCity = $null -ne $region.PSObject.Properties['city']
+            if ($geoHardeningLanded -and $regionHasCity) {
+                throw 'public legacy geo.regions must not expose city after Task 2'
+            }
+            if (-not $geoHardeningLanded -and -not $regionHasCity) {
+                throw 'Task 1 lock: legacy public geo.regions is expected to still carry city before Task 2'
+            }
+        }
+
         $inspect = Invoke-JsonRequest -Client $client -Method GET -Url "$baseUrl/api/test/stats-friend/inspect"
         Assert-Status $inspect 200 'fixture inspect'
         if ([string]$inspect.Json.code -cne 'PASS') { throw "Unexpected fixture result: $($inspect.Raw)" }
+        if ([int]$inspect.Json.observed.geoSeedRows -ne 5) {
+            throw "geo seed rows missing, public geo contract would be vacuous: $($inspect.Raw)"
+        }
 
         Assert-StaticContracts
         Write-Host 'PASS stats/friend fixture: keyed identity, trusted IP, safe referrer, validated targets and 30-day Top 10' -ForegroundColor Green

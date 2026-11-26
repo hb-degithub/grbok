@@ -37,6 +37,24 @@ routerAdd('POST', '/api/test/stats-friend/setup', function (e) {
     return record;
   }
 
+  // 地理种子行：仅在地理迁移已复制进运行根（page_views.country 存在）时写入。
+  // 公开 /api/blog-stats?geo=1 的旧契约（含 city）与 Task 2 之后的“无 city”
+  // 都由这些行驱动，避免用空数组做无效断言。
+  function createGeoView(dao, collection, path, country, region, city, hasStatus) {
+    var record = new Record(collection);
+    record.set('path', path);
+    record.set('referrer', '');
+    record.set('ua_category', 'desktop');
+    record.set('visitor_hash', 'b'.repeat(64));
+    record.set('event', 'pageview');
+    record.set('country', country);
+    record.set('region_code', region);
+    record.set('city', city);
+    if (hasStatus) record.set('geo_status', 'resolved');
+    dao.saveRecord(record);
+    return record;
+  }
+
   try {
     var dao = $app.dao();
     var views = dao.findCollectionByNameOrId('page_views');
@@ -71,6 +89,28 @@ routerAdd('POST', '/api/test/stats-friend/setup', function (e) {
       showUrl,
       new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19),
     );
+
+    stage = 'geo';
+    var geoField = null;
+    try { geoField = views.schema.getFieldByName('country'); } catch (_) {}
+    var geoStatusField = null;
+    try { geoStatusField = views.schema.getFieldByName('geo_status'); } catch (_) {}
+    if (geoField) {
+      // 同一 visitor 五行：公开 country 聚合得到 CN / 5 次浏览 / 1 访客·日。
+      // 5 行同时满足 max(views, visitor_days) >= 5 的公开披露门槛，
+      // 即使后续把 publicCountry 抑制应用到旧路由也不会让断言变成空数组。
+      for (var geoIndex = 1; geoIndex <= 5; geoIndex++) {
+        createGeoView(
+          dao,
+          views,
+          '/seed/geo-' + geoIndex,
+          'CN',
+          'beijing',
+          '北京',
+          !!geoStatusField,
+        );
+      }
+    }
 
     return e.json(200, {
       showUrl: showUrl,
@@ -187,6 +227,50 @@ routerAdd('GET', '/api/test/stats-friend/inspect', function (e) {
   expectEqual(statsResult.payload.top[0].clicks, 3, 'top visible friend clicks');
   expectEqual(JSON.stringify(statsResult.payload).indexOf('visitor_hash') !== -1, false, 'aggregate privacy');
 
+  // Task 1：纯契约模块必须能在 PB JSVM 中加载（Node 测试覆盖不到 goja 兼容性），
+  // 且关键行为与 Node 侧保持一致。
+  var analyticsTime = require(__hooks + '/lib/analytics_time.js');
+  var analyticsContract = require(__hooks + '/lib/analytics_contract.js');
+  var analyticsWindow = analyticsTime.windowForRange('7d', new Date('2026-11-26T03:00:00Z'));
+  expectEqual(analyticsWindow.from, '2026-11-19 16:00:00', 'analytics window from');
+  expectEqual(analyticsWindow.toExclusive, '2026-11-26 16:00:00', 'analytics window toExclusive');
+  expectEqual(analyticsWindow.days.length, 7, 'analytics window days');
+  expectEqual(analyticsContract.normalizeQuery({ range: '999d' }).error, 'INVALID_RANGE',
+    'analytics invalid range');
+  expectEqual(analyticsContract.normalizeQuery({ dimension: 'visitor_hash' }).error, 'INVALID_FILTER',
+    'analytics dangerous dimension');
+  expectEqual(analyticsContract.normalizeQuery({ postId: 'p1', path: '/about' }).error, 'INVALID_FILTER',
+    'analytics post/path conflict');
+  expectEqual(
+    analyticsContract.normalizeQuery({ range: '90d', postId: 'p1', country: 'CN', compare: '1' }).compare,
+    true,
+    'analytics compare flag',
+  );
+  expectEqual(analyticsContract.canCompareRaw(
+    analyticsContract.normalizeQuery({ range: '90d', compare: '1' }),
+    '2026-11-26',
+    '2026-08-29',
+  ), false, 'analytics 90d compare unavailable');
+  expectEqual(analyticsContract.publicCountry({ key: 'CN', views: 4, visitorDays: 4 }), null,
+    'analytics small country suppressed');
+  expectEqual(
+    JSON.stringify(analyticsContract.publicCountry({ key: 'CN', views: 5, visitorDays: 1 })),
+    JSON.stringify({ key: 'CN', views: 5, visitorDays: 1 }),
+    'analytics country DTO',
+  );
+  expectEqual(analyticsContract.averageDaily(14, ['2026-11-20', '2026-11-21']), 7,
+    'analytics averageDaily');
+
+  // 运行根是否已复制地理迁移，供 ps1 判断公开 geo.regions 契约是否被真实驱动。
+  var geoRows = 0;
+  try {
+    var geoCountModel = arrayOf(new DynamicModel({ c: 0 }));
+    dao.db().newQuery("SELECT COUNT(*) AS c FROM page_views WHERE country = 'CN'").all(geoCountModel);
+    geoRows = Number((geoCountModel[0] && geoCountModel[0].c) || 0);
+  } catch (_) {
+    geoRows = 0;
+  }
+
   return e.json(200, {
     code: 'PASS',
     observed: {
@@ -201,6 +285,8 @@ routerAdd('GET', '/api/test/stats-friend/inspect', function (e) {
       storedReferrerForControlChars: storedReferrerForControlChars,
       range: statsResult.payload.range,
       top: statsResult.payload.top,
+      analyticsContractChecks: 'PASS',
+      geoSeedRows: geoRows,
     },
   });
 });
