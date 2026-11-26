@@ -782,6 +782,65 @@ async function rollupRetention(pb, nowMs) {
   return (res.body && res.body.result) || {};
 }
 
+// Task 3 调度契约（源码层）：PB 0.22 的 cron 回调按源码字符串重新 eval，不能被
+// 测试直接调用，所以这里静态锁定「只有一个 cron、旧无守卫清理已删除、回调自包含、
+// pipeline 顺序/锁/finally/日志安全」这些不能被行为测试完全覆盖的约束。
+async function runSchedulerContract() {
+  const hookSource = await readFile(path.join(REPO, 'pb_hooks', 'stats_track.pb.js'), 'utf8');
+  const libSource = await readFile(path.join(REPO, 'pb_hooks', 'lib', 'stats_lib.js'), 'utf8');
+
+  const cronAdds = hookSource.match(/cronAdd\(/g) || [];
+  assert(cronAdds.length === 1, `stats_track must register exactly one cron, found ${cronAdds.length}`);
+  assert(hookSource.indexOf("cronAdd('analytics-daily-finalize'") !== -1, 'analytics-daily-finalize cron is missing');
+  assert(
+    hookSource.indexOf("cronAdd('page-views-retention-cleanup'") === -1,
+    'the legacy unguarded page-views-retention-cleanup cron must be removed (single cleanup entry only)',
+  );
+  assert(
+    hookSource.indexOf("require(__hooks + '/lib/stats_lib.js').runAnalyticsDailyFinalize") !== -1,
+    'the cron callback must be self-contained (require stats_lib inside the callback, no IIFE closure)',
+  );
+
+  const pipelineStart = libSource.indexOf('function runAnalyticsDailyFinalize');
+  const legacyStart = libSource.indexOf('function retentionCleanup(');
+  assert(pipelineStart !== -1 && legacyStart > pipelineStart, 'stats_lib is missing the guarded daily pipeline');
+  const pipeline = libSource.slice(pipelineStart, legacyStart);
+  const backfillAt = pipeline.indexOf('.backfill(');
+  const retentionAt = pipeline.indexOf('.retentionCleanup(');
+  assert(backfillAt !== -1 && retentionAt > backfillAt, 'the daily pipeline must backfill before retention cleanup');
+  assert(
+    pipeline.indexOf('globalThis[ANALYTICS_DAILY_LOCK_KEY] === true') !== -1,
+    'the daily pipeline must skip while the in-process lock is held',
+  );
+  assert(
+    pipeline.indexOf('globalThis[ANALYTICS_DAILY_LOCK_KEY] = true') !== -1,
+    'the daily pipeline must acquire the in-process lock',
+  );
+  const finallyAt = pipeline.indexOf('finally');
+  assert(
+    finallyAt !== -1 && pipeline.indexOf('globalThis[ANALYTICS_DAILY_LOCK_KEY] = false', finallyAt) > finallyAt,
+    'the in-process lock must be released in finally (not a persistent lock)',
+  );
+  assert(pipeline.indexOf('.message') === -1, 'the daily pipeline must not log or surface internal error messages');
+  assert(pipeline.indexOf('visitor_hash') === -1, 'the daily pipeline must not log or touch visitor_hash');
+
+  const legacy = libSource.slice(legacyStart, libSource.indexOf('module.exports', legacyStart));
+  assert(
+    legacy.indexOf("require('./analytics_rollup.js').retentionCleanup") !== -1,
+    'stats_lib.retentionCleanup must delegate to the guarded rollup cleanup',
+  );
+  assert(
+    legacy.indexOf('DELETE FROM page_views') === -1,
+    'stats_lib.retentionCleanup must never DELETE raw rows without a finalized watermark',
+  );
+  assert(
+    legacy.indexOf('[stats][STATS_RETENTION_FAILED]') !== -1,
+    'stats_lib.retentionCleanup must keep the legacy failure log marker',
+  );
+
+  log('[scheduler] source contract: one analytics-daily-finalize cron -> guarded backfill+cleanup pipeline');
+}
+
 // Task 3 真实 PB 套件：日结（幂等替换）、零浏览日、连续水位、失败保留、回填、
 // 固定 +08:00 日界、101 条 path 的 top100+other、以及 raw / rollup 对账。
 // 夹具已自行把 page_views / analytics 集合清零，不影响前面跑完的 schema/legacy 套件。
@@ -1194,6 +1253,150 @@ async function runRollupFlow(pb) {
     `watermark jumped across a gap to ${JSON.stringify(gapMeta.meta.last_finalized_day)}`,
   );
 
+  // 9. Task 3 调度契约（真实 PB，行为层）：旧 stats_lib 清理入口必须有水位保护；
+  //    新 pipeline 先回填再清理、重入 skip、失败释放锁（全局 finally）。
+  log('[rollup] legacy stats_lib cleanup refuses to delete raw rows without a finalized watermark');
+  const reseed = await request(pb, 'POST', '/api/test/analytics-rollup/reseed-oldest');
+  assert(reseed.status === 200, `reseed-oldest returned ${brief(reseed)}`);
+  assert((await rollupRaw(pb, 'h91')) === 2, 'reseed-oldest did not create two old raw rows');
+  const clearWatermark = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/meta?last=&source=${encodeURIComponent(seed.d91)}`,
+  );
+  assert(clearWatermark.status === 200, `meta clear returned ${brief(clearWatermark)}`);
+  const legacyNoWatermark = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/legacy-retention?nowMs=${encodeURIComponent(nowMs)}`,
+  );
+  assert(legacyNoWatermark.status === 200, `legacy retention returned ${brief(legacyNoWatermark)}`);
+  const legacyNoWatermarkResult = (legacyNoWatermark.body || {}).result || {};
+  assert(
+    legacyNoWatermarkResult.deleted === 0,
+    `legacy retention deleted ${legacyNoWatermarkResult.deleted} row(s) without a watermark`,
+  );
+  assert(
+    legacyNoWatermarkResult.skipped === 'NO_WATERMARK',
+    `legacy retention skip=${JSON.stringify(legacyNoWatermarkResult.skipped)}`,
+  );
+  assert((await rollupRaw(pb, 'h91')) === 2, 'legacy retention deleted raw rows without a finalized watermark');
+
+  log('[rollup] legacy stats_lib cleanup refuses when the watermark is below source_min_day');
+  const badWatermark = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/meta?last=${encodeURIComponent(seed.d91)}&source=${encodeURIComponent(seed.yesterday)}`,
+  );
+  assert(badWatermark.status === 200, `meta bad watermark returned ${brief(badWatermark)}`);
+  const legacyBlocked = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/legacy-retention?nowMs=${encodeURIComponent(nowMs)}`,
+  );
+  assert(legacyBlocked.status === 200, `blocked legacy retention returned ${brief(legacyBlocked)}`);
+  const legacyBlockedResult = (legacyBlocked.body || {}).result || {};
+  assert(legacyBlockedResult.deleted === 0, `blocked legacy retention deleted ${legacyBlockedResult.deleted} row(s)`);
+  assert(
+    legacyBlockedResult.skipped === 'GUARD_BLOCKED',
+    `blocked legacy retention skip=${JSON.stringify(legacyBlockedResult.skipped)}`,
+  );
+  assert((await rollupRaw(pb, 'h91')) === 2, 'blocked legacy retention deleted raw rows');
+
+  // 回到干净水位：pipeline 必须从空水位回填 D-91..D-1，再删掉已日结的 D-91。
+  const resetWatermark = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/meta?last=&source=${encodeURIComponent(seed.d91)}`,
+  );
+  assert(resetWatermark.status === 200, `meta reset returned ${brief(resetWatermark)}`);
+
+  log('[rollup] cron pipeline releases the lock after a failed backfill and runs no cleanup');
+  const failPipeline = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/fail?day=${encodeURIComponent(seed.d91)}&enabled=1`,
+  );
+  assert(failPipeline.status === 200, `fail toggle returned ${brief(failPipeline)}`);
+  const failedRun = await request(pb, 'POST', `/api/test/analytics-rollup/cron?nowMs=${encodeURIComponent(nowMs)}`);
+  assert(failedRun.status === 200, `cron run (forced failure) returned ${brief(failedRun)}`);
+  const failedRunBody = failedRun.body || {};
+  assert(
+    failedRunBody.result && failedRunBody.result.ok === false,
+    'a failed backfill must be reported as ok=false',
+  );
+  assert(
+    failedRunBody.result.code === 'ROLLUP_TX_FAILED',
+    `failed pipeline code=${JSON.stringify(failedRunBody.result.code)}`,
+  );
+  assert(failedRunBody.lockedAfter === false, 'the in-process lock was not released after a failed run');
+  assert((await rollupRaw(pb, 'h91')) === 2, 'a run whose backfill failed still cleaned raw rows');
+  const metaAfterFailure = await rollupSnapshot(pb, seed.yesterday);
+  assert(
+    metaAfterFailure.meta.last_finalized_day === '',
+    `failed run advanced the watermark to ${JSON.stringify(metaAfterFailure.meta.last_finalized_day)}`,
+  );
+  const clearForcedFailure = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/fail?day=${encodeURIComponent(seed.d91)}&enabled=0`,
+  );
+  assert(clearForcedFailure.status === 200, `fail disable returned ${brief(clearForcedFailure)}`);
+
+  log('[rollup] cron pipeline skips instead of running concurrently when the in-process lock is held');
+  const overlapRun = await request(
+    pb,
+    'POST',
+    `/api/test/analytics-rollup/cron?forceLocked=1&nowMs=${encodeURIComponent(nowMs)}`,
+  );
+  assert(overlapRun.status === 200, `cron run (overlap) returned ${brief(overlapRun)}`);
+  const overlapBody = overlapRun.body || {};
+  assert(
+    overlapBody.result && overlapBody.result.skipped === 'OVERLAP',
+    `overlap run skipped=${JSON.stringify(overlapBody.result && overlapBody.result.skipped)}`,
+  );
+  assert(
+    overlapBody.result.backfill === null && overlapBody.result.retention === null,
+    'overlap run still executed backfill/cleanup',
+  );
+  assert(overlapBody.lockedAfter === true, 'a skipped run must not release the lock it did not own');
+  assert((await rollupRaw(pb, 'h91')) === 2, 'overlap run touched raw rows');
+
+  log('[rollup] cron pipeline backfills first, then deletes only finalized raw rows');
+  const cronRun = await request(pb, 'POST', `/api/test/analytics-rollup/cron?nowMs=${encodeURIComponent(nowMs)}`);
+  assert(cronRun.status === 200, `cron run returned ${brief(cronRun)}`);
+  const cronBody = cronRun.body || {};
+  const cronResult = cronBody.result || {};
+  assert(cronResult.ok === true, `cron pipeline failed: ${JSON.stringify(cronResult.code || cronResult)}`);
+  assert(
+    cronResult.backfill && cronResult.backfill.finalized === 91,
+    `cron backfilled ${JSON.stringify(cronResult.backfill && cronResult.backfill.finalized)} day(s), expected 91`,
+  );
+  assert(
+    cronResult.backfill.last_finalized_day === seed.yesterday,
+    `cron watermark=${JSON.stringify(cronResult.backfill.last_finalized_day)}`,
+  );
+  assert(
+    cronResult.retention && cronResult.retention.deleted === 2,
+    `cron retention deleted ${JSON.stringify(cronResult.retention && cronResult.retention.deleted)} row(s), expected 2`,
+  );
+  assert(cronBody.lockedAfter === false, 'the in-process lock was not released after a successful run');
+  assert((await rollupRaw(pb, 'h91')) === 0, 'finalized old raw rows were not cleaned after the backfill');
+  assert((await rollupRaw(pb, 'hd1')) === rawD1, 'cron retention deleted raw rows inside the 89-day window');
+
+  const cronRunAgain = await request(pb, 'POST', `/api/test/analytics-rollup/cron?nowMs=${encodeURIComponent(nowMs)}`);
+  assert(cronRunAgain.status === 200, `second cron run returned ${brief(cronRunAgain)}`);
+  const secondResult = (cronRunAgain.body || {}).result || {};
+  assert(secondResult.ok === true, 'the second cron run failed');
+  assert(
+    secondResult.backfill && secondResult.backfill.finalized === 0,
+    'the second cron run re-finalized already finalized days',
+  );
+  assert(
+    secondResult.retention && secondResult.retention.deleted === 0,
+    'the second cron run deleted more rows',
+  );
+
   log('[rollup] PASS');
 }
 
@@ -1201,6 +1404,8 @@ async function runRollupFlow(pb) {
 
 async function main() {
   assert(PB_OVERRIDE === null || typeof PB_OVERRIDE === 'string', '--pb requires an explicit binary path');
+
+  await runSchedulerContract();
 
   log(`repo: ${REPO}`);
   const bin = await ensurePocketBase();

@@ -7,7 +7,6 @@ const analyticsSchema = require('./analytics_schema.js');
 const RATE_LIMIT_PER_MIN = 60;
 const STATS_RATE_LIMIT_PER_MIN = 30; // blogStats 查询接口限制更严格
 const WINDOW_MS = 60 * 1000;
-const RETENTION_DAYS = 90;
 
 const rateBuckets = globalThis.statsRateBuckets || (globalThis.statsRateBuckets = {});
 const lastCleanupRef = globalThis.statsLastCleanup || (globalThis.statsLastCleanup = { t: Date.now() });
@@ -606,14 +605,73 @@ function friendLinkStats(e) {
   }
 }
 
-function retentionCleanup() {
-  const cutoff = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000)
-    .toISOString().replace('T', ' ').slice(0, 19);
+// ---------------------------------------------------------------- 调度与保留
+
+// Task 3：唯一的分析调度入口（stats_track.pb.js 的 analytics-daily-finalize 只调它）。
+//
+// 顺序固定且不可交换：先 backfill 把连续水位日结到昨天，再受保护地清理
+// today-89 之前的原始事件。清理必须先看到「已日结」的水位证明，否则宁可一行
+// 都不删；顺序反了就等于把「清理未汇总原始数据」重新打开。
+//
+// 进程内布尔锁只防同一进程的 cron 重入（上一轮尚未结束又被触发）：
+//   * 放在 globalThis，不落库、不持久化，进程重启自动消失；
+//   * finally 无条件释放：任何一天回填失败都不会让下一轮调度永久停摆；
+//   * 重入直接 skip，不并发执行，也不排队堆积出第二份负载。
+// 日志只写固定 stage / 结果 / 安全 code：rollup 模块已把内部异常折成固定 code，
+// 这里也绝不拼接 error.message（可能带 SQL 片段、约束名或行内容）、raw IP、
+// visitor_hash 或原始行。
+const ANALYTICS_DAILY_LOCK_KEY = '__analyticsDailyFinalizeRunning';
+const ANALYTICS_DAILY_LOG_TAG = '[analytics-rollup]';
+
+function safeRollupCode(error) {
+  if (error && typeof error.code === 'string' && error.code) return error.code;
+  return 'ROLLUP_FAILED';
+}
+
+function runAnalyticsDailyFinalize(nowMs) {
+  const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+  if (globalThis[ANALYTICS_DAILY_LOCK_KEY] === true) {
+    console.log(ANALYTICS_DAILY_LOG_TAG + ' operation=daily-finalize result=SKIPPED_OVERLAP');
+    return { ok: true, skipped: 'OVERLAP', backfill: null, retention: null };
+  }
+
+  globalThis[ANALYTICS_DAILY_LOCK_KEY] = true;
   try {
-    $app.dao().db().newQuery('DELETE FROM page_views WHERE created < {:cutoff}')
-      .bind({ cutoff: cutoff }).execute();
+    const rollup = require('./analytics_rollup.js');
+    const backfillResult = rollup.backfill(now);
+    const retentionResult = rollup.retentionCleanup(now);
+    console.log(
+      ANALYTICS_DAILY_LOG_TAG
+        + ' operation=daily-finalize result=OK'
+        + ' finalized=' + Number((backfillResult && backfillResult.finalized) || 0)
+        + ' deleted=' + Number((retentionResult && retentionResult.deleted) || 0),
+    );
+    return { ok: true, skipped: '', backfill: backfillResult, retention: retentionResult };
+  } catch (error) {
+    const code = safeRollupCode(error);
+    console.error(ANALYTICS_DAILY_LOG_TAG + ' operation=daily-finalize result=FAILED code=' + code);
+    return { ok: false, skipped: '', code: code, backfill: null, retention: null };
+  } finally {
+    globalThis[ANALYTICS_DAILY_LOCK_KEY] = false;
+  }
+}
+
+// 旧入口：保留函数名与 [stats][STATS_RETENTION_FAILED] 日志 marker（历史测试与
+// 静态契约依赖），但不再自己 DELETE —— 一律委托 analytics_rollup.retentionCleanup()
+// 的「水位 + 已日结证明」守卫。水位缺失时删 0 行；守卫拒绝时按旧语义记一条固定
+// marker 并返回安全结果，绝不静默删数据。
+function retentionCleanup(nowMs) {
+  try {
+    return require('./analytics_rollup.js').retentionCleanup(nowMs);
   } catch (_) {
     console.error('[stats][STATS_RETENTION_FAILED]');
+    return {
+      deleted: 0,
+      cutoff: '',
+      raw_from_day: '',
+      last_finalized_day: '',
+      skipped: 'GUARD_BLOCKED',
+    };
   }
 }
 
@@ -622,6 +680,8 @@ module.exports = {
   blogStats: blogStats,
   friendLinkStats: friendLinkStats,
   retentionCleanup: retentionCleanup,
+  // Task 3：cron 与真实夹具共用的「先回填、再受保护清理」单一 pipeline。
+  runAnalyticsDailyFinalize: runAnalyticsDailyFinalize,
   // 供测试夹具直接穷举字符集白名单（tests/security-rate/login_otp_rate_fixture.pb.js）
   isValidPath: isValidPath,
   // Task 2：完整路径校验后的规范化（去 query/fragment），真实夹具直接断言。

@@ -20,6 +20,9 @@
 //   POST /api/test/analytics-rollup/meta?last=...&source=...  直接改水位（跨水位场景）
 //   POST /api/test/analytics-rollup/delete-daily?day=...     删掉某日的每日/维度行（保护守卫场景）
 //   POST /api/test/analytics-rollup/fail?day=...&enabled=1    临时触发器模拟日结失败
+//   POST /api/test/analytics-rollup/cron?nowMs=&forceLocked=1 stats_lib.runAnalyticsDailyFinalize（生产 cron 同一导出）
+//   POST /api/test/analytics-rollup/legacy-retention?nowMs=   旧 stats_lib.retentionCleanup 入口（委托守卫）
+//   POST /api/test/analytics-rollup/reseed-oldest             补两行最老自然日的原始事件
 //
 // 失败一律 400 + {code, stage, detail, rollupCode}，让 Node 驱动既能报出具体阶段，
 // 又能只凭 rollup 模块自己抛出的安全错误码（rollupCode）做断言。
@@ -674,6 +677,80 @@ routerAdd('POST', '/api/test/analytics-rollup/fail', function (e) {
     return e.json(200, { ok: true, day: day, enabled: enabled });
   } catch (error) {
     return e.json(400, { code: 'FIXTURE_FAIL_TOGGLE_FAILED', detail: String(error) });
+  }
+});
+
+// ---------------------------------------------------------------- Task 3 调度契约
+//
+// cron 回调本身在 stats_track.pb.js（PB 0.22 按源码字符串重新 eval，不能直接调用），
+// 但它只有一行：require stats_lib 的 runAnalyticsDailyFinalize。下面这些端点调用
+// 的正是同一个导出函数，因此这里断言的就是生产 cron 的真实行为：
+//   POST /api/test/analytics-rollup/cron?nowMs=&forceLocked=1  pipeline（顺序/锁/失败安全）
+//   POST /api/test/analytics-rollup/legacy-retention?nowMs=     旧 stats_lib 清理入口
+//   POST /api/test/analytics-rollup/reseed-oldest               补两行 D-91 原始事件
+routerAdd('POST', '/api/test/analytics-rollup/cron', function (e) {
+  try {
+    var lib = require(__hooks + '/lib/stats_lib.js');
+    var nowParam = String(e.queryParam('nowMs') || '');
+    var nowMs = nowParam ? Number(nowParam) : Date.now();
+    if (!isFinite(nowMs)) throw new Error('cron nowMs must be a finite timestamp');
+    // forceLocked 在同一请求 runtime 内预置锁，用来确定性地验证「重入直接 skip」，
+    // 不依赖两次 HTTP 请求是否命中同一个 goja runtime。
+    var forceLocked = String(e.queryParam('forceLocked') || '') === '1';
+    if (forceLocked) globalThis.__analyticsDailyFinalizeRunning = true;
+    var result = lib.runAnalyticsDailyFinalize(nowMs);
+    var lockedAfter = globalThis.__analyticsDailyFinalizeRunning === true;
+    if (forceLocked) globalThis.__analyticsDailyFinalizeRunning = false;
+    return e.json(200, { ok: true, forced: forceLocked, result: result, lockedAfter: lockedAfter });
+  } catch (error) {
+    return e.json(400, { code: 'FIXTURE_CRON_FAILED', detail: String(error) });
+  }
+});
+
+routerAdd('POST', '/api/test/analytics-rollup/legacy-retention', function (e) {
+  try {
+    var lib = require(__hooks + '/lib/stats_lib.js');
+    var nowParam = String(e.queryParam('nowMs') || '');
+    var nowMs = nowParam ? Number(nowParam) : Date.now();
+    if (!isFinite(nowMs)) throw new Error('legacy-retention nowMs must be a finite timestamp');
+    return e.json(200, { ok: true, result: lib.retentionCleanup(nowMs) });
+  } catch (error) {
+    return e.json(400, { code: 'FIXTURE_LEGACY_RETENTION_FAILED', detail: String(error) });
+  }
+});
+
+routerAdd('POST', '/api/test/analytics-rollup/reseed-oldest', function (e) {
+  try {
+    var time = require(__hooks + '/lib/analytics_time.js');
+    var dao = $app.dao();
+    var views = dao.findCollectionByNameOrId('page_views');
+    var today = time.localDay(new Date(Date.now()));
+    var oldest = time.shiftDay(today, -91);
+    dao.db().newQuery("DELETE FROM page_views WHERE visitor_hash LIKE 'h91%'").execute();
+    var parts = oldest.split('-');
+    var startMs = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) - 8 * 3600000;
+    for (var i = 0; i < 2; i++) {
+      var record = new Record(views);
+      record.set('path', '/probe/oldest-reseed-' + i);
+      record.set('referrer', '');
+      record.set('ua_category', 'desktop');
+      record.set('visitor_hash', 'h91reseed' + i);
+      record.set('event', 'pageview');
+      record.set('country', 'CN');
+      record.set('region_code', 'beijing');
+      record.set('city', '');
+      record.set('geo_status', 'resolved');
+      dao.saveRecord(record);
+      dao.db().newQuery('UPDATE page_views SET created = {:created} WHERE id = {:id}')
+        .bind({
+          created: new Date(startMs + i * 1000).toISOString().replace('T', ' ').slice(0, 19) + '.000Z',
+          id: record.id,
+        })
+        .execute();
+    }
+    return e.json(200, { ok: true, day: oldest, inserted: 2 });
+  } catch (error) {
+    return e.json(400, { code: 'FIXTURE_RESEED_FAILED', detail: String(error) });
   }
 });
 })();
