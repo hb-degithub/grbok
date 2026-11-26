@@ -174,10 +174,10 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
           const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c: string) =>
             ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c);
           const level = itemData?.level;
-          // 公开等级：只给档位文案，绝不显示浏览量或独立访客。
+          // 只有等级：只给档位文案，绝不显示浏览量或独立访客。
           if (!isGeoLevel(level)) return `<b>${esc(name)}</b><br/>暂无数据`;
           return `<b>${esc(name)}</b><br/>热度：${GEO_LEVEL_LABELS[level]}`
-            + '<br/><span style="opacity:.65">公开热度等级，不含精确访问量</span>';
+            + '<br/><span style="opacity:.65">热度等级，不含精确访问量</span>';
         },
       },
       // 固定三档：权重 1/2/3 与「低/中/高」一一对应，不随数据连续伸缩。

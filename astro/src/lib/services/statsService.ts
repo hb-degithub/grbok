@@ -52,22 +52,28 @@ export function geoLevelLabel(level: unknown): string {
  *
  * 旧负载里的 views / uniqueVisitors / regions / city 一律丢弃：
  * 即使后端回滚到旧格式，前端也不会再渲染精确数字或城市。
+ *
+ * 同一国家重复出现时取**最高**等级：灰度期或分片聚合可能产生重复条目，
+ * 取首条会把高热度国家降档，且结果依赖服务端返回顺序。
  */
 export function normalizeGeoCountries(raw: unknown): PublicGeoCountry[] {
   const countries = (raw as { countries?: unknown } | null | undefined)?.countries;
   if (!Array.isArray(countries)) return [];
 
-  const seen = new Set<string>();
-  const normalized: PublicGeoCountry[] = [];
+  const order: string[] = [];
+  const levels = new Map<string, GeoLevel>();
   for (const item of countries) {
     const record = (item ?? {}) as { country?: unknown; level?: unknown };
     const country = typeof record.country === 'string' ? record.country.trim().toUpperCase() : '';
     // 只接受 ISO alpha-2 国家代码；未识别等级直接丢弃，不补默认档位。
-    if (!/^[A-Z]{2}$/.test(country) || seen.has(country) || !isGeoLevel(record.level)) continue;
-    seen.add(country);
-    normalized.push({ country, level: record.level });
+    if (!/^[A-Z]{2}$/.test(country) || !isGeoLevel(record.level)) continue;
+    const previous = levels.get(country);
+    if (previous === undefined) order.push(country);
+    if (previous === undefined || GEO_LEVEL_WEIGHTS[record.level] > GEO_LEVEL_WEIGHTS[previous]) {
+      levels.set(country, record.level);
+    }
   }
-  return normalized;
+  return order.map((country) => ({ country, level: levels.get(country)! }));
 }
 
 /**

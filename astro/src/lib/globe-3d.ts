@@ -19,6 +19,16 @@ export interface GlobeHoverData {
 /** 等级权重上限（对应 GEO_LEVEL_WEIGHTS.high），用于归一化视觉强度。 */
 const MAX_LEVEL_WEIGHT = 3;
 
+/**
+ * 等级权重兜底：NaN / Infinity / 缺失 / 负数一律按 0，超出上限按上限收敛。
+ * 公开 DTO 的 weight 只应是 1/2/3，但引擎不能把非有限数带进几何计算
+ * （NaN 会污染点云尺寸与标记位置）。
+ */
+export function normalizeHeatWeight(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_LEVEL_WEIGHT, value);
+}
+
 export interface Globe3DOptions {
   container: HTMLElement;
   worldData: Record<string, GlobeGeoData>;
@@ -181,8 +191,9 @@ export class Globe3DEngine {
     const color = new THREE.Color();
     for (const region of this.world) {
       const value = data[region.id];
-      // 公开等级权重（不是浏览量）：0 表示该区域无公开热度数据。
-      const strength = value?.weight ? Math.min(1, Math.max(0, value.weight / MAX_LEVEL_WEIGHT)) : 0;
+      // 公开等级权重（不是浏览量）：0 表示该区域无公开热度数据；
+      // 非有限数按 0 处理，避免 NaN 进入点云尺寸 / 标记位置。
+      const strength = normalizeHeatWeight(value?.weight) / MAX_LEVEL_WEIGHT;
       color.set(palette.land);
       if (strength) color.set(palette.low).lerp(new THREE.Color(palette.high), strength);
       for (const [lng, lat] of region.points) {
@@ -340,7 +351,7 @@ export class Globe3DEngine {
     this.options.onHover?.({
       name: region.feature.properties?.name || '',
       level: data?.level ?? null,
-      weight: data?.weight ?? 0,
+      weight: normalizeHeatWeight(data?.weight),
     }, ...this.pointer);
   }
   private handleResize = (): void => {

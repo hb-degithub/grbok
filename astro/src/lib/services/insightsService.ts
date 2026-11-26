@@ -1,5 +1,4 @@
 import { getPocketBase } from '../pocketbase';
-import { normalizeGeoCountries, type PublicGeoCountry } from './statsService';
 
 /**
  * 数据洞察服务
@@ -36,13 +35,6 @@ export interface BlogStatsResponse {
   topReferrers: { referrer: string; views: number }[];
   detail?: {
     uaCategories: { category: string; views: number }[];
-  };
-  /**
-   * 公开地理：仅国家级热度等级（low / medium / high）。
-   * 不存在 views / uniqueVisitors / regions / city（设计 §8）。
-   */
-  geo?: {
-    countries: PublicGeoCountry[];
   };
 }
 
@@ -157,19 +149,19 @@ export function mapPostEngagementFeed(raw: unknown): PostEngagement[] {
 }
 
 class InsightsService {
+  /**
+   * 看板总览：不请求 geo（该接口在 insights 场景只取总量 / 趋势 / 热门页面）。
+   * 公开地理等级由 statsService 负责，这里不做任何 geo 归一化。
+   */
   async getBlogStats(range: string = '7d'): Promise<BlogStatsResponse> {
     const pb = getPocketBase();
 
     // 验证 range 参数，防止注入
     const safeRange = ALLOWED_RANGES.includes(range) ? range : '7d';
 
-    const data = await pb.send<BlogStatsResponse>(`/api/blog-stats?range=${safeRange}`, {
+    return pb.send<BlogStatsResponse>(`/api/blog-stats?range=${safeRange}`, {
       method: 'GET',
     });
-
-    if (!data || typeof data !== 'object') return data;
-    // 旧格式（带 views / regions / city）也只保留国家等级，避免后台看板渲染精确地区数字。
-    return data.geo ? { ...data, geo: { countries: normalizeGeoCountries(data.geo) } } : data;
   }
 
   /**

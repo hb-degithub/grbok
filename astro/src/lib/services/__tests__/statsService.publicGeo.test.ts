@@ -127,7 +127,7 @@ describe('statsService · 公开地理只有等级', () => {
 });
 
 describe('normalizeGeoCountries · 脏数据收敛', () => {
-  it('丢弃未识别等级 / 非法国家代码 / 重复国家，不产生 NaN 或 undefined', () => {
+  it('丢弃未识别等级 / 非法国家代码，重复国家取最高等级', () => {
     const normalized = normalizeGeoCountries({
       countries: [
         { country: 'cn', level: 'low' },
@@ -142,11 +142,28 @@ describe('normalizeGeoCountries · 脏数据收敛', () => {
     });
 
     expect(normalized).toEqual([
-      { country: 'CN', level: 'low' },
+      { country: 'CN', level: 'high' },
       { country: 'JP', level: 'low' },
     ]);
     expect(normalized.every((item) => typeof item.level === 'string')).toBe(true);
     expect(normalized.every((item) => Number.isFinite(geoLevelWeight(item.level)))).toBe(true);
+  });
+
+  it('重复国家无论出现顺序都取最高等级，且只保留一条', () => {
+    expect(normalizeGeoCountries({
+      countries: [
+        { country: 'CN', level: 'high' },
+        { country: 'CN', level: 'low' },
+      ],
+    })).toEqual([{ country: 'CN', level: 'high' }]);
+
+    expect(normalizeGeoCountries({
+      countries: [
+        { country: 'CN', level: 'low' },
+        { country: 'CN', level: 'medium' },
+        { country: 'CN', level: 'high' },
+      ],
+    })).toEqual([{ country: 'CN', level: 'high' }]);
   });
 
   it('非对象 / 非数组输入返回空数组', () => {

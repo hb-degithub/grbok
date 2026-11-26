@@ -54,10 +54,23 @@ const PUBLIC_DTO = {
       { country: 'US', level: 'medium' },
       { country: 'HK', level: 'high' }, // 合并进 CN，不单独计数
       { country: 'JP', level: 'low' },
-      { country: 'ZZ', level: 'low' }, // 世界地图无对应区域，不编造
+      { country: 'IR', level: 'medium' }, // 有中文名、无 numeric：仍进排行与计数
+      { country: 'CW', level: 'low' }, // 无中文名：用国家代码展示
     ],
   },
 };
+
+/** 按后端返回顺序断言排行榜里的国家先后。 */
+function rankingText(): string {
+  return screen.getByTestId('geo-ranking').textContent ?? '';
+}
+
+function expectRankingOrder(names: string[]) {
+  const text = rankingText();
+  const positions = names.map((name) => text.indexOf(name));
+  expect(positions.every((position) => position >= 0)).toBe(true);
+  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+}
 
 /** 国家计数写在同一行内（<b>3</b> 个国家 / 地区），按整行文本匹配。 */
 function countMatcher(count: string) {
@@ -82,12 +95,12 @@ describe('StatsDashboard · 公开地理等级', () => {
 
     const map = await screen.findByTestId('geo-map');
     expect(map).toBeTruthy();
-    // CN / US / JP（HK 并入 CN，ZZ 无地图区域）
-    expect(screen.getByText(countMatcher('3'))).toBeTruthy();
+    // CN / US / JP / IR / CW（HK 并入 CN；IR、CW 无地图区域但仍计数）
+    expect(screen.getByText(countMatcher('5'))).toBeTruthy();
 
     expect(document.body.textContent).not.toMatch(/NaN|undefined/);
 
-    // 地图数据只含视觉等级，不含任何精确数字字段。
+    // 地图只含能映射 numeric 的国家，且只有视觉等级，不含任何精确数字字段。
     const worldData = mapProps.latest.worldData as Record<string, any>;
     expect(Object.keys(worldData).sort()).toEqual(['156', '392', '840']);
     for (const datum of Object.values(worldData)) {
@@ -99,6 +112,81 @@ describe('StatsDashboard · 公开地理等级', () => {
     expect(worldData['156']).toEqual({ level: 'high', weight: 3, name: '中国' });
     expect(worldData['840']).toEqual({ level: 'medium', weight: 2, name: '美国' });
     expect(worldData['392']).toEqual({ level: 'low', weight: 1, name: '日本' });
+    expect(worldData['364']).toBeUndefined(); // 伊朗无 numeric，不虚构地图区域
+
+    // 无中文名的国家代码仍可展示；有中文名的无 numeric 国家进入排行。
+    expect(rankingText()).toContain('伊朗');
+    expect(rankingText()).toContain('CW');
+    expect(screen.getByText(/地图仅展示可识别区域/)).toBeTruthy();
+    expectRankingOrder(['中国', '伊朗', '美国', 'CW', '日本']);
+  });
+
+  it('CN low + HK high 合并为中国并取最高档', async () => {
+    statsState.data = {
+      ...PUBLIC_DTO,
+      geo: {
+        countries: [
+          { country: 'HK', level: 'high' },
+          { country: 'CN', level: 'low' },
+        ],
+      },
+    };
+
+    render(<StatsDashboard variant="public" />);
+
+    await screen.findByTestId('geo-map');
+    expect(screen.getByText(countMatcher('1'))).toBeTruthy();
+    // 只保留一个中国条目，且档位取 HK 的 high。
+    expect(screen.getAllByText('中国')).toHaveLength(1);
+    expect(rankingText()).toContain('热度：高');
+    expect(rankingText()).not.toContain('热度：低');
+    expect(mapProps.latest.worldData['156']).toEqual({ level: 'high', weight: 3, name: '中国' });
+  });
+
+  it('无 numeric 但有中文名的国家进入排行与计数，地图只画可识别区域', async () => {
+    statsState.data = {
+      ...PUBLIC_DTO,
+      geo: {
+        countries: [
+          { country: 'IR', level: 'high' },
+          { country: 'CN', level: 'low' },
+        ],
+      },
+    };
+
+    render(<StatsDashboard variant="public" />);
+
+    await screen.findByTestId('geo-map');
+    expect(screen.getByText(countMatcher('2'))).toBeTruthy();
+    // 地图只绘制 CN，伊朗仅在排行中出现。
+    const worldData = mapProps.latest.worldData as Record<string, any>;
+    expect(Object.keys(worldData)).toEqual(['156']);
+    expect(JSON.stringify(worldData)).not.toContain('伊朗');
+    expect(rankingText()).toContain('伊朗');
+    expect(rankingText()).toContain('热度：高');
+    expect(screen.getByText(/地图仅展示可识别区域/)).toBeTruthy();
+  });
+
+  it('同一档位按国家代码升序，不依赖后端返回顺序也不泄露数量', async () => {
+    statsState.data = {
+      ...PUBLIC_DTO,
+      geo: {
+        countries: [
+          { country: 'US', level: 'medium' },
+          { country: 'JP', level: 'medium' },
+          { country: 'IR', level: 'medium' },
+        ],
+      },
+    };
+
+    render(<StatsDashboard variant="public" />);
+
+    await screen.findByTestId('geo-map');
+    // IR < JP < US（按国家代码升序），与后端数组顺序无关。
+    expectRankingOrder(['伊朗', '日本', '美国']);
+    expect(rankingText()).not.toContain('次浏览');
+    expect(rankingText()).not.toContain('位独立访客');
+    expect(rankingText()).not.toContain('浏览量');
   });
 
   it('排行榜只显示「热度：低/中/高」，不显示浏览量或独立访客', async () => {
@@ -106,7 +194,8 @@ describe('StatsDashboard · 公开地理等级', () => {
 
     await screen.findByTestId('geo-map');
     expect(screen.getAllByText(/^热度：(低|中|高)$/).length).toBeGreaterThanOrEqual(3);
-    expect(screen.getByText(/仅展示公开热度等级/)).toBeTruthy();
+    expect(screen.getByText(/仅展示热度等级/)).toBeTruthy();
+    expect(screen.queryByText(/仅展示公开热度等级/)).toBeNull();
     expect(screen.queryByText(/位独立访客/)).toBeNull();
     expect(screen.queryByText(/次浏览/)).toBeNull();
   });
