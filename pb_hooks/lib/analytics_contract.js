@@ -71,13 +71,19 @@ function parseIntStrict(value, fallback) {
   return Number(value);
 }
 
+// compare 是可选开关：缺省/空值一律 false（不做环比），已知形式按语义映射；
+// 其余显式提供的值（'yes'、2、[] 等）返回 null，由 normalizeQuery 判为
+// INVALID_FILTER——静默降级成 false 会让客户端以为「环比已关闭」而不是参数写错。
 function parseCompare(value) {
-  if (value === undefined || value === null || value === '' || value === false || value === 0) {
-    return false;
-  }
+  if (value === undefined || value === null || value === '') return false;
   if (value === true || value === 1) return true;
-  var text = String(value).toLowerCase();
-  return text === '1' || text === 'true' || text === 'previous';
+  if (value === false || value === 0) return false;
+  if (typeof value !== 'string') return null;
+  var text = value.trim().toLowerCase();
+  if (!text) return false;
+  if (text === '1' || text === 'true' || text === 'previous' || text === 'on') return true;
+  if (text === '0' || text === 'false' || text === 'off') return false;
+  return null;
 }
 
 function isValidPath(value) {
@@ -186,6 +192,12 @@ function normalizeFilters(source) {
     if (regionText) filters.region = regionText;
   }
 
+  // country 与 region 同时显式提供时必须一致：region 汇总键是 country|region_code，
+  // 前缀冲突的行永远查不到，属于客户端参数错误，失败关闭而不是静默取其一。
+  if (filters.country !== undefined && filters.region !== undefined) {
+    if (filters.region.indexOf(filters.country + '|') !== 0) return invalid('INVALID_FILTER');
+  }
+
   var device = readFilterValue(source, 'device');
   if (device !== undefined) {
     if (typeof device !== 'string') return invalid('INVALID_FILTER');
@@ -241,10 +253,13 @@ function normalizeQuery(input) {
   var normalizedFilters = normalizeFilters(source);
   if (normalizedFilters.error) return normalizedFilters;
 
+  var compare = parseCompare(source.compare);
+  if (compare === null) return invalid('INVALID_FILTER');
+
   var query = {
     range: range,
     filters: normalizedFilters.filters,
-    compare: parseCompare(source.compare),
+    compare: compare,
     page: page,
     limit: limit,
   };
@@ -305,14 +320,16 @@ function publicCountry(row) {
 }
 
 // 日均：分母是请求窗口的自然日数（含零浏览日与今天残日），不是「有访问的天数」。
+// total 必须是真实 number（有限、非负）：Number(null)/Number('')/Number(true) 会把
+// 「指标不可用」伪造成「0 浏览」，所以非 number 一律返回 null。真实 0 仍返回 0，
+// 让「确实没人看」和「查不到/未汇总」在 DTO 里保持可区分。
 function averageDaily(total, days) {
   var denominator = 0;
   if (typeof days === 'number') denominator = days;
   else if (Array.isArray(days)) denominator = days.length;
-  if (!(denominator > 0)) return 0;
-  var value = Number(total);
-  if (!isFinite(value) || value < 0) return 0;
-  return value / denominator;
+  if (!isUsableCount(denominator) || denominator === 0) return 0;
+  if (!isUsableCount(total)) return null;
+  return total / denominator;
 }
 
 module.exports = {

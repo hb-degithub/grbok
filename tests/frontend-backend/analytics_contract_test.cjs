@@ -163,6 +163,40 @@ test('normalizeQuery fails closed on unsafe filter values', () => {
   assert.equal(contract.normalizeQuery({ compare: 'previous' }).compare, true);
 });
 
+test('normalizeQuery only accepts known compare booleans and defaults to false', () => {
+  // 缺省（未提供）必须保持 false，供路由层决定「不做环比」。
+  assert.equal(contract.normalizeQuery({}).compare, false);
+  assert.equal(contract.normalizeQuery({ compare: undefined }).compare, false);
+  assert.equal(contract.normalizeQuery({ compare: null }).compare, false);
+  assert.equal(contract.normalizeQuery({ compare: '' }).compare, false);
+
+  const truthy = [1, true, '1', 'true', 'previous', 'on', ' TRUE ', 'Previous'];
+  for (const value of truthy) {
+    assert.equal(
+      contract.normalizeQuery({ compare: value }).compare,
+      true,
+      'compare=' + JSON.stringify(value),
+    );
+  }
+  const falsy = [0, false, '0', 'false', 'off', ' OFF '];
+  for (const value of falsy) {
+    assert.equal(
+      contract.normalizeQuery({ compare: value }).compare,
+      false,
+      'compare=' + JSON.stringify(value),
+    );
+  }
+  // 显式提供但不是已知布尔形式：不得静默降级为 false，必须 INVALID_FILTER。
+  const unknown = ['yes', 'no', '2', '-1', 'maybe', 'compare', 2, -1, 0.5, [], {}, 'truee'];
+  for (const value of unknown) {
+    assert.equal(
+      contract.normalizeQuery({ compare: value }).error,
+      'INVALID_FILTER',
+      'compare=' + JSON.stringify(value),
+    );
+  }
+});
+
 test('path filter reuses the stats_lib whitelist and percent-encoding rules', () => {
   // 与 pb_hooks/lib/stats_lib.js 的 PATH_ALLOWED_PATTERN / PATH_BAD_ESCAPE_PATTERN
   // 对齐：放行 RFC 3986 可打印子集、CJK 原字符与合法 %XX；拒绝空白/控制字符/HTML 元字符。
@@ -180,6 +214,56 @@ test('path filter reuses the stats_lib whitelist and percent-encoding rules', ()
   assert.equal(contract.normalizeQuery({ path: '/a\nb' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ path: '/a\\b' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ path: '//evil.example' }).error, 'INVALID_FILTER');
+});
+
+// 从源码里取出「名字 = /正则/标志」的常量字面量；PB 全局不可用，但源码是
+// 单一事实来源：stats_lib.js 里改了口径，本文件必须同步，否则测试失败。
+function extractRegexLiteral(source, name) {
+  const declaration = new RegExp(
+    '\\b(?:const|var|let)\\s+' + name + '\\s*=\\s*(\\/.*\\/[a-z]*)\\s*;',
+  );
+  const match = declaration.exec(source);
+  return match ? match[1] : null;
+}
+
+test('path and origin patterns match the stats_lib source verbatim', () => {
+  // 不启动 PocketBase：直接 fs 读两个文件，比较常量源码，避免「测试通过但线上
+  // 写入口径已漂移」的假绿。
+  const root = path.resolve(__dirname, '../..');
+  const libSource = fs.readFileSync(path.join(root, 'pb_hooks/lib/stats_lib.js'), 'utf8');
+  const contractSource = fs.readFileSync(
+    path.join(root, 'pb_hooks/lib/analytics_contract.js'),
+    'utf8',
+  );
+
+  for (const name of ['PATH_ALLOWED_PATTERN', 'PATH_BAD_ESCAPE_PATTERN']) {
+    const libLiteral = extractRegexLiteral(libSource, name);
+    const contractLiteral = extractRegexLiteral(contractSource, name);
+    assert.ok(libLiteral, 'stats_lib must declare ' + name);
+    assert.ok(contractLiteral, 'analytics_contract must declare ' + name);
+    assert.equal(
+      contractLiteral,
+      libLiteral,
+      name + ' must be copied verbatim from stats_lib (sync the constant when it changes)',
+    );
+  }
+
+  // safeReferrerOrigin 在 stats_lib 里是内联字面量，没有导出常量：要求同一字面量
+  // 逐字出现在 stats_lib 源码中。
+  const originLiteral = extractRegexLiteral(contractSource, 'ORIGIN_PATTERN');
+  assert.ok(originLiteral, 'analytics_contract must declare ORIGIN_PATTERN');
+  assert.ok(
+    libSource.indexOf(originLiteral) !== -1,
+    'ORIGIN_PATTERN must appear verbatim in stats_lib.safeReferrerOrigin',
+  );
+
+  // 取出的字面量必须能真正构造正则，避免正则提取器把注释/残缺文本当成常量。
+  for (const literal of [originLiteral, extractRegexLiteral(libSource, 'PATH_ALLOWED_PATTERN')]) {
+    const lastSlash = literal.lastIndexOf('/');
+    const body = literal.slice(1, lastSlash);
+    const flags = literal.slice(lastSlash + 1);
+    assert.doesNotThrow(() => new RegExp(body, flags), 'literal must compile: ' + literal);
+  }
 });
 
 test('postId stays inside the stats_lib post id bound', () => {
@@ -201,6 +285,28 @@ test('region filter requires the stored country|region form', () => {
   assert.equal(contract.normalizeQuery({ region: '|beijing' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ region: 'CHN|beijing' }).error, 'INVALID_FILTER');
   assert.equal(contract.normalizeQuery({ region: 'CN|bei|jing' }).error, 'INVALID_FILTER');
+});
+
+test('region filter must agree with an explicitly provided country filter', () => {
+  // country=US + region=CN|beijing 的组合永远查不到行，且会让汇总键与筛选条件
+  // 互相矛盾：失败关闭，不做「以 region 为准」的静默修正。
+  assert.deepEqual(
+    contract.normalizeQuery({ country: 'cn', region: 'CN|beijing' }).filters,
+    { country: 'CN', region: 'CN|beijing' },
+  );
+  assert.deepEqual(
+    contract.normalizeQuery({ country: 'cn', region: 'cn|beijing' }).filters,
+    { country: 'CN', region: 'CN|beijing' },
+  );
+  assert.equal(contract.normalizeQuery({ country: 'US', region: 'CN|beijing' }).error, 'INVALID_FILTER');
+  assert.equal(contract.normalizeQuery({ country: 'CN', region: 'US|beijing' }).error, 'INVALID_FILTER');
+  assert.equal(
+    contract.normalizeQuery({ filters: { country: 'US', region: 'CN|beijing' } }).error,
+    'INVALID_FILTER',
+  );
+  // 只提供一边时不做前缀推导，也不报错。
+  assert.deepEqual(contract.normalizeQuery({ region: 'CN|beijing' }).filters, { region: 'CN|beijing' });
+  assert.deepEqual(contract.normalizeQuery({ country: 'us' }).filters, { country: 'US' });
 });
 
 test('referrerOrigin mirrors stats_lib safeReferrerOrigin storage semantics', () => {
@@ -338,7 +444,26 @@ test('averageDaily divides by the requested window size, including zero days', (
   assert.equal(contract.averageDaily(0, 30), 0);
   assert.equal(contract.averageDaily(10, 0), 0);
   assert.equal(contract.averageDaily(10, []), 0);
-  assert.equal(contract.averageDaily('bad', ['a', 'b']), 0);
+  assert.equal(contract.averageDaily('bad', ['a', 'b']), null);
+});
+
+test('averageDaily keeps unavailable totals null instead of inventing zero', () => {
+  // 0 与「不可用」是两种语义：真实 0 浏览的日均是 0，缺失/不可用必须是 null，
+  // 否则前端会把「查询失败/尚未汇总」画成一条贴地的 0 线。
+  const days = ['2026-11-20', '2026-11-21'];
+  const unavailable = [null, undefined, '', '5', true, false, NaN, Infinity, -1, -0.5, [], {}, 'bad'];
+  for (const total of unavailable) {
+    assert.equal(
+      contract.averageDaily(total, days),
+      null,
+      'total=' + String(total) + ' must not be coerced into 0',
+    );
+    assert.equal(contract.averageDaily(total, 7), null, 'total=' + String(total) + ' (numeric days)');
+  }
+  assert.equal(contract.averageDaily(0, days), 0);
+  assert.equal(contract.averageDaily(0, 0), 0, 'unusable denominator keeps the documented 0');
+  assert.equal(contract.averageDaily(14, days), 7);
+  assert.equal(contract.averageDaily(7.5, ['a']), 7.5);
 });
 
 // ---------------------------------------------------------------------------

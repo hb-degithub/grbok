@@ -414,24 +414,50 @@ try {
         Assert-Status $legacy7d 200 'legacy blog-stats 7d'
         if ([string]$legacy7d.Json.range -cne '7d') { throw "Unexpected legacy 7d range: $($legacy7d.Raw)" }
 
-        # 公开 geo.regions：Task 1 只锁定「迁移前不强制含 city、迁移后禁止 city」，
-        # 不再要求必须存在 city（Task 2 计划移除该字段，旧强制会让 Task 2 无关失败）。
-        # 迁移信号 = Task 2 的 analytics 汇总迁移落地；在此之前 city 出现与否都允许。
-        $geoCountries = @($legacyStats.Json.geo.countries)
-        if ($geoCountries.Count -lt 1) { throw "legacy geo.countries must include seeded rows: $($legacyStats.Raw)" }
-        if ([string]$geoCountries[0].country -cne 'CN') { throw "Unexpected legacy geo country: $($legacyStats.Raw)" }
-        if ([int]$geoCountries[0].views -lt 5) { throw "legacy geo views must include seeded rows: $($legacyStats.Raw)" }
-        $geoRegions = @($legacyStats.Json.geo.regions)
-        if ($geoRegions.Count -lt 1) { throw "legacy geo.regions must include seeded rows: $($legacyStats.Raw)" }
-        if ([string]$geoRegions[0].region -cne 'beijing') { throw "Unexpected legacy geo region: $($legacyStats.Raw)" }
+        # 公开 geo 契约：Task 2 的 analytics 汇总迁移（20261126183000）是行为切换信号。
+        #   * 迁移前：锁定现有 /api/blog-stats 行为（countries 首位 CN 且 views>=5、
+        #     regions 首位 beijing）。
+        #   * 迁移后：直接断言最终行为（plan Task 2 Step 6）——countries 只保留
+        #     max(views,uniqueVisitors) >= 5 的队列，regions 整体移除（属性缺失、
+        #     空数组或无数值均可），不得再返回地区计数或 city。
+        # 不再无条件要求 geo.regions 非空，否则 Task 2 落地后会与最终行为直接矛盾。
         $analyticsMigration = Join-Path $migrationsSource '20261126183000_create_analytics_rollups.pb.js'
         $geoHardeningLanded = Test-Path -LiteralPath $analyticsMigration
+        $geoCountries = @($legacyStats.Json.geo.countries)
         if ($geoHardeningLanded) {
-            foreach ($region in $geoRegions) {
-                if ($null -ne $region.PSObject.Properties['city']) {
-                    throw 'public legacy geo.regions must not expose city after Task 2'
+            foreach ($country in $geoCountries) {
+                $largest = [Math]::Max([int]$country.views, [int]$country.uniqueVisitors)
+                if ($largest -lt 5) {
+                    throw "public geo.countries must suppress max(views,uniqueVisitors)<5: $($legacyStats.Raw)"
                 }
             }
+            if (@($geoCountries | Where-Object { [string]$_.country -ceq 'CN' }).Count -lt 1) {
+                throw "public geo.countries must still disclose the seeded CN cohort: $($legacyStats.Raw)"
+            }
+            $regionsProperty = $legacyStats.Json.geo.PSObject.Properties['regions']
+            if ($null -ne $regionsProperty -and $null -ne $regionsProperty.Value) {
+                foreach ($entry in @($regionsProperty.Value)) {
+                    if ($null -eq $entry) { continue }
+                    if ($entry -is [int] -or $entry -is [long] -or $entry -is [double] -or $entry -is [decimal]) {
+                        throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
+                    }
+                    if ($entry -is [System.Management.Automation.PSCustomObject]) {
+                        foreach ($property in $entry.PSObject.Properties) {
+                            $value = $property.Value
+                            if ($value -is [int] -or $value -is [long] -or $value -is [double] -or $value -is [decimal]) {
+                                throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if ($geoCountries.Count -lt 1) { throw "legacy geo.countries must include seeded rows: $($legacyStats.Raw)" }
+            if ([string]$geoCountries[0].country -cne 'CN') { throw "Unexpected legacy geo country: $($legacyStats.Raw)" }
+            if ([int]$geoCountries[0].views -lt 5) { throw "legacy geo views must include seeded rows: $($legacyStats.Raw)" }
+            $geoRegions = @($legacyStats.Json.geo.regions)
+            if ($geoRegions.Count -lt 1) { throw "legacy geo.regions must include seeded rows: $($legacyStats.Raw)" }
+            if ([string]$geoRegions[0].region -cne 'beijing') { throw "Unexpected legacy geo region: $($legacyStats.Raw)" }
         }
 
         $inspect = Invoke-JsonRequest -Client $client -Method GET -Url "$baseUrl/api/test/stats-friend/inspect"
