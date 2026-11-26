@@ -12,6 +12,28 @@ const RETENTION_DAYS = 90;
 const rateBuckets = globalThis.statsRateBuckets || (globalThis.statsRateBuckets = {});
 const lastCleanupRef = globalThis.statsLastCleanup || (globalThis.statsLastCleanup = { t: Date.now() });
 
+// 2026-11-26 Task 2 复审（设计 §8）：公开国家热度只给离散等级，不给任何国家级
+// 精确计数。阈值固定、不随当前最大值动态计算：
+//   * max(views, visitorDays) < 5 → 不披露（由 analytics_contract.publicCountry 抑制）；
+//   * 5..49 → low，50..499 → medium，>=500 → high。
+// 用 max 而不是单看 views：抑制门槛本来就取两者较大者，用同一口径避免出现
+// 「views=2 / visitorDays=5 被披露却落在 low 以下」的空档，也保证等级单调。
+const COUNTRY_LEVEL_LOW_MIN = 5;
+const COUNTRY_LEVEL_MEDIUM_MIN = 50;
+const COUNTRY_LEVEL_HIGH_MIN = 500;
+
+function publicCountryLevel(views, visitorDays) {
+  const v = typeof views === 'number' && isFinite(views) && views > 0 ? Math.floor(views) : 0;
+  const u = typeof visitorDays === 'number' && isFinite(visitorDays) && visitorDays > 0
+    ? Math.floor(visitorDays)
+    : 0;
+  const largest = v > u ? v : u;
+  if (largest >= COUNTRY_LEVEL_HIGH_MIN) return 'high';
+  if (largest >= COUNTRY_LEVEL_MEDIUM_MIN) return 'medium';
+  if (largest >= COUNTRY_LEVEL_LOW_MIN) return 'low';
+  return '';
+}
+
 function maybeCleanupBuckets() {
   const now = Date.now();
   if (now - lastCleanupRef.t < 5 * 60 * 1000) return;
@@ -364,11 +386,13 @@ function trackView(e) {
 
   // 访客地理（仅 pageview 解析，link_click 复用意义不大且省一次内网调用）。
   // 在事务外解析，避免内网调用占用写事务。status 由 stats_geo 显式给出：
-  // resolved / unavailable（GeoIP 未配置）/ unresolved（已配置但失败）。
+  // resolved / unavailable（GeoIP 未配置或 MMDB degraded）/ unresolved（已配置但失败）。
+  // cacheKey 传当日轮换的 visitor hash：GeoLite2 结果按它做进程内短 TTL 缓存，
+  // 既不缓存原始 IP，也不把缓存写进数据库。
   let geo = null;
   if (event === 'pageview') {
     try {
-      geo = require('./stats_geo.js').resolve(e, ip);
+      geo = require('./stats_geo.js').resolve(e, ip, visitorHashValue);
     } catch (_) {
       geo = null;
     }
@@ -509,12 +533,14 @@ function blogStats(e) {
     // 访客地理聚合（geo=1 时对所有用户开放；只返回国家级聚合，绝不返回
     // visitor_hash、单条记录、地区计数或城市字段）。
     //
-    // 2026-11-26 Task 2（公开脱敏，见设计 §8）：
+    // 2026-11-26 Task 2 复审（设计 §8，公开国家等级）：
     //   * geo.regions 整体移除：匿名请求无法再拿到省份计数与城市名，
     //     地区下钻属于后续 step-up 管理员接口；
-    //   * geo.countries 逐国抑制 max(views, uniqueVisitors) < 5 的队列，
-    //     不设可差分的「其他国家」数值桶；阈值判定复用 Task 1 已测的
-    //     analytics_contract.publicCountry，避免两套实现漂移。
+    //   * geo.countries 逐国抑制 max(views, visitorDays) < 5 的队列（复用 Task 1
+    //     已测的 analytics_contract.publicCountry，避免两套实现漂移）；
+    //   * 达到门槛的国家也只返回 { country, level }，不返回 views / uniqueVisitors，
+    //     不设可差分的「其他国家」数值桶 —— 精确国家聚合仅限 step-up 管理员接口。
+    //   * 全站 totalViews 等既有公开总量口径保持不变。
     if (wantGeo) {
       const countryRaw = queryRows(
         "SELECT country, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country ORDER BY c DESC",
@@ -527,13 +553,10 @@ function blogStats(e) {
           views: Number(row.c),
           visitorDays: Number(row.uv),
         });
-        if (disclosed) {
-          countries.push({
-            country: disclosed.key,
-            views: disclosed.views,
-            uniqueVisitors: disclosed.visitorDays,
-          });
-        }
+        if (!disclosed) continue;
+        const level = publicCountryLevel(disclosed.views, disclosed.visitorDays);
+        if (!level) continue;
+        countries.push({ country: disclosed.key, level: level });
       }
       response.geo = { countries: countries };
     }
@@ -595,5 +618,7 @@ module.exports = {
   isValidPath: isValidPath,
   // Task 2：完整路径校验后的规范化（去 query/fragment），真实夹具直接断言。
   normalizePath: normalizePath,
+  // Task 2 复审：公开国家等级（纯函数，真实夹具逐档断言，不做数值披露）。
+  publicCountryLevel: publicCountryLevel,
   MAX_PATH_LENGTH: MAX_PATH_LENGTH,
 };

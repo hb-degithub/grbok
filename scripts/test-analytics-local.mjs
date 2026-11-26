@@ -286,6 +286,11 @@ class PocketBase {
       `--hooksDir=${this.hooksDir()}`,
       `--migrationsDir=${this.migrationsDir()}`,
       `--http=127.0.0.1:${this.port}`,
+      // 隔离运行根关闭 PB 0.22 的 automigrate：夹具会临时把某个集合的 createRule
+      // 改成 '' 并随即恢复，automigrate 会为同一秒内的两次 saveCollection 生成
+      // 同名迁移文件，触发 `UNIQUE constraint failed: _migrations.file`。
+      // 这只是测试驱动的启动参数，不改变生产行为（生产只通过 pb_migrations 建表）。
+      '--automigrate=false',
     ], {
       cwd: this.root,
       env: {
@@ -370,34 +375,74 @@ class PocketBase {
   }
 }
 
-// admin-auth 的 GeoLite2 桩：只实现 /internal/mail/geo/lookup，固定返回 CN。
+// admin-auth 的 GeoLite2 桩：实现 /internal/mail/geo/lookup（默认固定返回 CN），
+// 并可用 POST /__mode {"degraded":true} 切换成 MMDB 缺失时的 degraded 响应，
+// GET /__state 返回 { degraded, lookups } 供驱动断言降级与缓存命中次数。
 // PB 侧会带签名头，本桩不校验签名——被测的是 PB 侧的可信 peer 判定与降级路径。
 async function startGeoLiteStub(port) {
+  const state = { degraded: false, lookups: 0 };
+  const sendJson = (res, status, payload) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(payload));
+  };
   const server = createServer((req, res) => {
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
-      if (req.method !== 'POST' || !String(req.url || '').startsWith('/internal/mail/geo/lookup')) {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: false }));
+      const url = String(req.url || '');
+      if (req.method === 'GET' && url.startsWith('/__state')) {
+        sendJson(res, 200, { ok: true, degraded: state.degraded, lookups: state.lookups });
+        return;
+      }
+      if (req.method === 'POST' && url.startsWith('/__mode')) {
+        let body = {};
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { body = {}; }
+        state.degraded = body.degraded === true;
+        sendJson(res, 200, { ok: true, degraded: state.degraded, lookups: state.lookups });
+        return;
+      }
+      if (req.method !== 'POST' || !url.startsWith('/internal/mail/geo/lookup')) {
+        sendJson(res, 404, { ok: false });
+        return;
+      }
+      state.lookups += 1;
+      if (state.degraded) {
+        // 模拟 admin-auth geo.mjs 在 MMDB 缺失/不可读时的真实响应。
+        sendJson(res, 200, { ok: true, country: '', region_code: '', city: '', degraded: true });
         return;
       }
       let ip = '';
       try { ip = String(JSON.parse(Buffer.concat(chunks).toString('utf8')).ip || ''); } catch { ip = ''; }
       if (!ip) {
-        res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, code: 'INVALID_IP' }));
+        sendJson(res, 400, { ok: false, code: 'INVALID_IP' });
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, country: 'CN', region_code: 'beijing', city: '北京' }));
+      sendJson(res, 200, { ok: true, country: 'CN', region_code: 'beijing', city: '北京' });
     });
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
-  return server;
+  return { server, state };
+}
+
+async function geoStubJson(port, pathname, options) {
+  const response = await fetch(`http://127.0.0.1:${port}${pathname}`, options);
+  const body = await response.json().catch(() => null);
+  return { status: response.status, body };
+}
+
+async function setGeoStubDegraded(port, degraded) {
+  return geoStubJson(port, '/__mode', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ degraded: degraded === true }),
+  });
+}
+
+async function geoStubState(port) {
+  return geoStubJson(port, '/__state');
 }
 
 // ---------------------------------------------------------------- 套件
@@ -476,20 +521,30 @@ async function runLegacyStatsFlow(pb) {
   assert(!/"city"/.test(raw), 'legacy blog-stats leaked city');
   assert(!/"regions"/.test(raw), 'legacy blog-stats still exposes geo.regions');
   const countries = (legacyStats.body && legacyStats.body.geo && legacyStats.body.geo.countries) || [];
+  // 2026-11-26 复审：旧 /api/blog-stats 也遵守同一公开口径 —— 只有离散等级，
+  // 没有国家级精确计数，避免与新接口口径漂移后又被旧路由拿来差分。
   for (const country of countries) {
-    const largest = Math.max(Number(country.views), Number(country.uniqueVisitors));
-    assert(largest >= 5, `legacy blog-stats disclosed ${country.country} with max(views,uv)=${largest} < 5`);
+    assert(typeof country.views === 'undefined', `legacy blog-stats leaked country views for ${country.country}`);
+    assert(typeof country.uniqueVisitors === 'undefined', `legacy blog-stats leaked country uniqueVisitors for ${country.country}`);
+    assert(
+      country.level === 'low' || country.level === 'medium' || country.level === 'high',
+      `legacy blog-stats country ${country.country} level=${JSON.stringify(country.level)}`,
+    );
   }
+  assert(
+    /[0-9]/.test(JSON.stringify(countries)) === false,
+    `legacy blog-stats countries must not contain numeric values: ${JSON.stringify(countries)}`,
+  );
   assert(countries.some((c) => c.country === 'CN'), 'legacy blog-stats did not disclose the seeded CN cohort');
   log(`  countries=${JSON.stringify(countries)}`);
 }
 
-async function runAnalyticsFlow(pb) {
+async function runAnalyticsFlow(pb, geoPort) {
   log('\n[analytics] fixture setup (schema + seeds)');
   const setup = await request(pb, 'POST', '/api/test/analytics-schema/setup');
   assert(setup.status === 200, `analytics fixture setup returned ${brief(setup)}`);
   const seeds = setup.body || {};
-  for (const flag of ['relationPreserved', 'deletedPostGone', 'duplicateDayRejected', 'duplicateDimensionRejected', 'duplicateMetaRejected']) {
+  for (const flag of ['relationPreserved', 'deletedPostGone', 'duplicateDayRejected', 'duplicateDimensionRejected', 'duplicateMetaRejected', 'emptyRuleRejected']) {
     assert(seeds[flag] === true, `fixture setup flag ${flag} is ${JSON.stringify(seeds[flag])}`);
   }
   assert(
@@ -497,6 +552,7 @@ async function runAnalyticsFlow(pb) {
     `preserved page view kept an unexpected post id (get=${JSON.stringify(seeds.relationPreservedPostId)} raw=${JSON.stringify(seeds.relationRawPostId)} expected='' or ${seeds.deletedId})`,
   );
   log(`  relation preserved after post delete: row kept, post_id=${JSON.stringify(seeds.relationPreservedPostId)} (PB 0.22 unsets non-cascade relation values)`);
+  log(`  schema guard rejects createRule='' (empty string = public): ${seeds.emptyRuleRejected}`);
   log(`  published=${seeds.publishedSlug} archived=${seeds.archivedSlug} zeroDay=${seeds.yesterday}`);
 
   log('[analytics] full path normalization + post attribution (forged header from untrusted peer)');
@@ -567,6 +623,56 @@ async function runAnalyticsFlow(pb) {
   assert(plainRow.body.row.path === '/probe/plain', `non-post stored path is ${JSON.stringify(plainRow.body.row.path)}`);
   assert(plainRow.body.row.postId === '', 'non-post pageview must not carry a post id');
 
+  // 2026-11-26 复审：admin-auth 在 MMDB 缺失/不可读时返回 degraded:true。
+  // PB 必须把它记成 unavailable（未部署），绝不能记成 unresolved（配置了却解析失败）。
+  log('[analytics] degraded GeoLite2 stub maps to unavailable (not unresolved)');
+  const degradedStamp = String(Date.now()).slice(-6);
+  const degradedPath = '/probe/degraded-' + degradedStamp;
+  const degradedMode = await setGeoStubDegraded(geoPort, true);
+  assert(
+    degradedMode.status === 200 && degradedMode.body && degradedMode.body.degraded === true,
+    `GeoLite2 stub did not enter degraded mode: ${JSON.stringify(degradedMode)}`,
+  );
+  const degradedProbe = await trackView(
+    pb,
+    { path: degradedPath, event: 'pageview' },
+    { ua: 'AnalyticsDegradedUA/' + degradedStamp },
+  );
+  assert(degradedProbe.status === 202, `degraded track-view returned ${brief(degradedProbe)}`);
+  const degradedRow = await lookup(pb, degradedPath);
+  assert(degradedRow.body.found === true, 'degraded-mode pageview was not recorded');
+  assert(
+    degradedRow.body.row.geoStatus === 'unavailable',
+    `degraded MMDB stored geo_status=${JSON.stringify(degradedRow.body.row.geoStatus)}, expected unavailable`,
+  );
+  assert(
+    degradedRow.body.row.country === '',
+    `degraded MMDB must not store a country (${JSON.stringify(degradedRow.body.row.country)})`,
+  );
+  const degradedReset = await setGeoStubDegraded(geoPort, false);
+  assert(degradedReset.body && degradedReset.body.degraded === false, 'GeoLite2 stub did not leave degraded mode');
+
+  // 进程内缓存：同一当日 visitor hash 的两次 pageview 只允许一次内网 GeoLite2 查询。
+  log('[analytics] one GeoLite2 lookup per visitor-day (in-process short TTL cache)');
+  const cacheStamp = String(Date.now()).slice(-6);
+  const cacheUa = 'AnalyticsCacheUA/' + cacheStamp;
+  const lookupBefore = await geoStubState(geoPort);
+  const cacheProbeA = await trackView(pb, { path: '/probe/cache-a-' + cacheStamp, event: 'pageview' }, { ua: cacheUa });
+  assert(cacheProbeA.status === 202, `cache probe A returned ${brief(cacheProbeA)}`);
+  const cacheProbeB = await trackView(pb, { path: '/probe/cache-b-' + cacheStamp, event: 'pageview' }, { ua: cacheUa });
+  assert(cacheProbeB.status === 202, `cache probe B returned ${brief(cacheProbeB)}`);
+  const lookupAfter = await geoStubState(geoPort);
+  const lookups = Number(lookupAfter.body && lookupAfter.body.lookups || 0)
+    - Number(lookupBefore.body && lookupBefore.body.lookups || 0);
+  assert(
+    lookups === 1,
+    `same visitor-day made ${lookups} GeoLite2 lookup(s), expected exactly 1 (second request must hit the cache)`,
+  );
+  const cachedA = await lookup(pb, '/probe/cache-a-' + cacheStamp);
+  const cachedB = await lookup(pb, '/probe/cache-b-' + cacheStamp);
+  assert(cachedA.body.row.geoStatus === 'resolved' && cachedB.body.row.geoStatus === 'resolved',
+    `cached and fresh pageviews must both be resolved (${JSON.stringify([cachedA.body.row.geoStatus, cachedB.body.row.geoStatus])})`);
+
   log('\n[analytics] fixture inspect (schema/rules/indexes/geo/public DTO)');
   const inspect = await request(pb, 'GET', '/api/test/analytics-schema/inspect');
   assert(inspect.status === 200, `analytics fixture inspect returned ${brief(inspect)}`);
@@ -578,9 +684,23 @@ async function runAnalyticsFlow(pb) {
   assert(observed.geo.noHeaderStatus === 'unresolved', `configured-but-failed lookup status is ${observed.geo.noHeaderStatus}`);
   assert(observed.publicGeo.hasRegions === false, 'public geo still exposes regions');
   assert(observed.publicGeo.containsCity === false, 'public geo still exposes city');
-  const disclosedJp = (observed.publicGeo.countries || []).some((c) => c.country === 'JP');
+  const disclosedCountries = observed.publicGeo.countries || [];
+  for (const country of disclosedCountries) {
+    assert(typeof country.views === 'undefined', `public geo leaked views for ${country.country}`);
+    assert(typeof country.uniqueVisitors === 'undefined', `public geo leaked uniqueVisitors for ${country.country}`);
+    assert(
+      country.level === 'low' || country.level === 'medium' || country.level === 'high',
+      `public geo country ${country.country} has level=${JSON.stringify(country.level)}`,
+    );
+  }
+  // 设计 §8：公开国家等级不可与总量差分反推出小样本精确值。
+  assert(
+    /[0-9]/.test(JSON.stringify(disclosedCountries)) === false,
+    `public geo.countries must not contain any numeric value: ${JSON.stringify(disclosedCountries)}`,
+  );
+  const disclosedJp = disclosedCountries.some((c) => c.country === 'JP');
   assert(disclosedJp === false, 'public geo disclosed the JP small cohort');
-  const disclosedCn = (observed.publicGeo.countries || []).some((c) => c.country === 'CN');
+  const disclosedCn = disclosedCountries.some((c) => c.country === 'CN');
   assert(disclosedCn === true, 'public geo did not disclose the CN cohort');
   log(`  relationPreserved=${observed.relationPreserved} zeroDay=${JSON.stringify(observed.zeroDay)}`);
   log(`  geo=${JSON.stringify(observed.geo)}`);
@@ -651,7 +771,7 @@ async function main() {
 
     // 先跑 Task 2 夹具：RED 阶段必须是「analytics schema missing」，
     // 而不是被旧统计口径的其它问题挡住。
-    await runAnalyticsFlow(pb);
+    await runAnalyticsFlow(pb, geoPort);
     await runLegacyStatsFlow(pb);
 
     const fatal = await pb.fatalExcerpt();
@@ -672,7 +792,7 @@ async function main() {
     console.error(`\n---- pocketbase child exitCode=${exitCode} ----`);
   } finally {
     await pb.stop();
-    await new Promise((resolve) => geoStub.close(resolve));
+    await new Promise((resolve) => geoStub.server.close(resolve));
     if (KEEP) {
       log(`kept temp dir: ${root}`);
     } else {

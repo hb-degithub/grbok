@@ -162,17 +162,65 @@ function ruleText(value) {
   return String(value);
 }
 
-// 「关闭」= null/undefined 或空串（PocketBase 里空串表示公开，绝不能出现）。
+// 「关闭」只认 SQL NULL / Go nil。2026-11-26 复审：PocketBase 里空字符串表示
+// 「公开可访问」，绝不能把 '' 当成关闭。旧实现把 '' 视为关闭会 fail-open：
+// 任何把 createRule 误设为 '' 的回归都能通过 schema guard。
 function isClosedRule(value) {
-  if (value === null || value === undefined) return true;
-  return String(value) === '';
+  return value === null || value === undefined;
 }
 
+// Go 层规则检查：只用于快速定位，不替代下面的 SQL NULL 检查。
 function requireLockedRules(collection, label) {
   for (var i = 0; i < RULES.length; i++) {
     var rule = RULES[i];
     if (!isClosedRule(collection[rule])) {
       throw new Error('analytics collection ' + label + ' exposes ' + rule + ' to the API');
+    }
+  }
+}
+
+// 2026-11-26 复审：Go 包装值在 JSVM 里的 null 判定并不可靠（可能是 typed nil），
+// 因此 expectSchema 还要直接查 SQLite 的 _collections，确认五个规则列真的是 SQL NULL，
+// 而不是 ''（公开）或其它非空串。查询失败一律 fail-closed（抛错），不静默通过。
+function requireSqlNullRules(dao, names) {
+  var rows = arrayOf(new DynamicModel({
+    name: '',
+    listRuleNull: 0,
+    viewRuleNull: 0,
+    createRuleNull: 0,
+    updateRuleNull: 0,
+    deleteRuleNull: 0,
+  }));
+  try {
+    dao.db().newQuery(
+      'SELECT name,'
+      + ' (listRule IS NULL) AS listRuleNull,'
+      + ' (viewRule IS NULL) AS viewRuleNull,'
+      + ' (createRule IS NULL) AS createRuleNull,'
+      + ' (updateRule IS NULL) AS updateRuleNull,'
+      + ' (deleteRule IS NULL) AS deleteRuleNull'
+      + ' FROM _collections',
+    ).all(rows);
+  } catch (error) {
+    throw new Error('analytics schema guard could not read _collections rules: ' + error);
+  }
+  var columns = ['listRuleNull', 'viewRuleNull', 'createRuleNull', 'updateRuleNull', 'deleteRuleNull'];
+  for (var n = 0; n < names.length; n++) {
+    var target = names[n];
+    var found = null;
+    for (var r = 0; r < rows.length; r++) {
+      if (String(rows[r].name) === target) { found = rows[r]; break; }
+    }
+    if (!found) {
+      throw new Error('analytics schema missing collection in _collections: ' + target);
+    }
+    for (var c = 0; c < columns.length; c++) {
+      if (Number(found[columns[c]]) !== 1) {
+        throw new Error(
+          'analytics collection ' + target + ' rule ' + columns[c].replace(/Null$/, '')
+          + ' is not SQL NULL (empty string means public)',
+        );
+      }
     }
   }
 }
@@ -239,6 +287,9 @@ function expectSchema(dao) {
   requireLockedRules(daily, COLLECTIONS.daily);
   requireLockedRules(dimensions, COLLECTIONS.dimensions);
   requireLockedRules(meta, COLLECTIONS.meta);
+  // 2026-11-26 复审：Go 包装值的 null 判定不可靠，必须再查 SQLite 真实 NULL。
+  // 空字符串在 PocketBase 里代表公开访问，不能当成"已关闭"。
+  requireSqlNullRules(dao, [COLLECTIONS.daily, COLLECTIONS.dimensions, COLLECTIONS.meta]);
 
   requireNames(daily, DAILY_FIELDS, COLLECTIONS.daily);
   requireNames(dimensions, DIMENSION_FIELDS, COLLECTIONS.dimensions);
@@ -248,10 +299,22 @@ function expectSchema(dao) {
   requireUniqueIndex(dimensions, INDEX_NAMES.dimensions[0]);
   requireUniqueIndex(meta, INDEX_NAMES.meta[0]);
 
+  // 维度成员逐一验证：数量相等还不够，必须每个白名单维度都在且不允许额外值，
+  // 防止「用 post 替换 device」这类同长度回归。
   var dimensionField = getField(dimensions, 'dimension');
   var dimensionValues = (dimensionField.options && dimensionField.options.values) || [];
   if (dimensionValues.length !== DIMENSION_VALUES.length) {
     throw new Error('analytics_daily_dimensions.dimension must allow exactly the six dimensions');
+  }
+  for (var d = 0; d < DIMENSION_VALUES.length; d++) {
+    var wanted = DIMENSION_VALUES[d];
+    var present = false;
+    for (var dv = 0; dv < dimensionValues.length; dv++) {
+      if (String(dimensionValues[dv]) === wanted) { present = true; break; }
+    }
+    if (!present) {
+      throw new Error('analytics_daily_dimensions.dimension does not allow "' + wanted + '"');
+    }
   }
 
   requirePageViewRelation(views);
