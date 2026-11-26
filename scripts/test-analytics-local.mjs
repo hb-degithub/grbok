@@ -536,6 +536,11 @@ async function runLegacyStatsFlow(pb) {
     `legacy blog-stats countries must not contain numeric values: ${JSON.stringify(countries)}`,
   );
   assert(countries.some((c) => c.country === 'CN'), 'legacy blog-stats did not disclose the seeded CN cohort');
+  const legacyCodes = countries.map((c) => String(c.country));
+  assert(
+    legacyCodes.join(',') === legacyCodes.slice().sort().join(','),
+    `legacy blog-stats countries must be sorted by country code ascending, got ${JSON.stringify(legacyCodes)}`,
+  );
   log(`  countries=${JSON.stringify(countries)}`);
 }
 
@@ -702,6 +707,18 @@ async function runAnalyticsFlow(pb, geoPort) {
   assert(disclosedJp === false, 'public geo disclosed the JP small cohort');
   const disclosedCn = disclosedCountries.some((c) => c.country === 'CN');
   assert(disclosedCn === true, 'public geo did not disclose the CN cohort');
+  // 设计 §8：公开顺序固定按 country code 升序，不沿用精确 COUNT 顺序。
+  // 夹具里 US 的精确浏览数（40）大于 CN，同属 low 档；按数量排序会得到 US,CN。
+  const disclosedCodes = disclosedCountries.map((c) => String(c.country));
+  assert(
+    disclosedCodes.length >= 2
+      && disclosedCodes.join(',') === disclosedCodes.slice().sort().join(','),
+    `public geo.countries must be sorted by country code ascending (not exact count), got ${JSON.stringify(disclosedCodes)}`,
+  );
+  assert(
+    disclosedCodes[0] === 'CN' && disclosedCodes.indexOf('US') !== -1,
+    `public geo must keep CN before US although US has more exact rows, got ${JSON.stringify(disclosedCodes)}`,
+  );
   log(`  relationPreserved=${observed.relationPreserved} zeroDay=${JSON.stringify(observed.zeroDay)}`);
   log(`  geo=${JSON.stringify(observed.geo)}`);
   log(`  publicGeo.countries=${JSON.stringify(observed.publicGeo.countries)}`);

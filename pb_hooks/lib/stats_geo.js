@@ -185,7 +185,8 @@ var GEO_LOOKUP_PATH = '/internal/mail/geo/lookup';
 //   * 缓存键是调用方传入的当日 HMAC visitor hash（同日同 visitor 稳定、跨日自动换键），
 //     缓存值只有 country/region_code/city/source 这些派生字符串，绝无 IP；
 //   * 缓存只存在于 JSVM 进程内存（globalThis），不写数据库、不进汇总表；
-//   * 2 参 resolve(e, ip) 不读写缓存；缓存条目数超过上限时整体清空（隐私优先）。
+//   * 2 参 resolve(e, ip) 不读写缓存；条目按 TTL 过期，超过上限时先清理过期
+//     条目、仍满才整体清空（隐私优先）。
 var GEO_CACHE_TTL_SUCCESS_MS = 60 * 1000;
 var GEO_CACHE_TTL_FAILURE_MS = 15 * 1000;
 var GEO_CACHE_MAX_ENTRIES = 4096;
@@ -200,6 +201,12 @@ function geoCacheSize() {
   return isFinite(size) && size > 0 ? size : 0;
 }
 
+function setGeoCacheSize(size) {
+  var value = Math.floor(Number(size));
+  if (!isFinite(value) || value < 0) value = 0;
+  globalThis.statsGeoCacheSize = value;
+}
+
 function geoCacheKey(cacheKey) {
   return GEO_CACHE_PREFIX + String(cacheKey);
 }
@@ -212,9 +219,26 @@ function readGeoCache(cacheKey) {
   if (!entry) return null;
   if (!(entry.expiry > Date.now())) {
     delete store[key];
+    // 计数只反映存活条目：过期读取与主动清理都要扣减，避免把历史写入次数当成
+    // 当前容量，提前触发整体清空。
+    setGeoCacheSize(geoCacheSize() - 1);
     return null;
   }
   return entry;
+}
+
+// 只删除已过期条目，返回删除数量；调用方据此把计数校正为 live entry。
+function sweepGeoCache() {
+  var store = geoCacheStore();
+  var now = Date.now();
+  var expired = [];
+  for (var key in store) {
+    if (!Object.prototype.hasOwnProperty.call(store, key)) continue;
+    var entry = store[key];
+    if (!entry || !(entry.expiry > now)) expired.push(key);
+  }
+  for (var i = 0; i < expired.length; i++) delete store[expired[i]];
+  return expired.length;
 }
 
 function clearGeoCache() {
@@ -227,10 +251,11 @@ function writeGeoCache(cacheKey, lookup) {
   var key = geoCacheKey(cacheKey);
   var store = geoCacheStore();
   var isNew = !store[key];
-  // 超过上限时整体清空（隐私优先，也避免为淘汰维护 LRU）；清空后重新取 store，
-  // 否则会把新条目写进已被丢弃的旧对象。
+  // 到达上限时先按 TTL 清理过期条目；只有清理后仍满才整体清空（隐私优先，
+  // 也避免为淘汰维护 LRU）。清空后重新取 store，否则会把新条目写进已被丢弃的旧对象。
   if (isNew && geoCacheSize() >= GEO_CACHE_MAX_ENTRIES) {
-    clearGeoCache();
+    setGeoCacheSize(geoCacheSize() - sweepGeoCache());
+    if (geoCacheSize() >= GEO_CACHE_MAX_ENTRIES) clearGeoCache();
     store = geoCacheStore();
   }
   var country = lookup.geo && lookup.geo.country ? String(lookup.geo.country) : '';

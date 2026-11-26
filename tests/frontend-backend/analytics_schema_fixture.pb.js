@@ -68,22 +68,45 @@ routerAdd('POST', '/api/test/analytics-schema/setup', function (e) {
     // 2026-11-26 复审：schema guard 必须区分 SQL NULL 与空字符串。PocketBase 里
     // createRule = '' 表示「公开可创建」，旧 guard 却把它当成已关闭（fail-open）。
     // 这里把 meta.createRule 临时设为 ''，guard 必须拒绝；随即恢复 NULL 并再次通过。
+    //
+    // 只接受「这条公开规则被 guard 拒绝」的具体错误：任意异常（SQL 查询失败、
+    // 集合/字段缺失）都不能让负向断言假通过。同时直接查 _collections，证明确实
+    // 落库成非 NULL 的公开规则，排除「根本没写进去」造成的假阳性。
     stage = 'schema-empty-rule-rejected';
     var emptyRuleRejected = false;
+    var emptyRuleDetail = '';
     try {
       meta.createRule = '';
       dao.saveCollection(meta);
+      var ruleRows = arrayOf(new DynamicModel({ createRuleNull: 0 }));
+      dao.db().newQuery("SELECT (createRule IS NULL) AS createRuleNull FROM _collections WHERE name = 'analytics_meta'")
+        .all(ruleRows);
+      if (!ruleRows.length || Number(ruleRows[0].createRuleNull) !== 0) {
+        throw new Error('empty-rule fixture could not persist a public createRule (expected SQL non-NULL)');
+      }
       try {
         schema.expectSchema(dao);
-      } catch (_) {
-        emptyRuleRejected = true;
+        emptyRuleDetail = 'GUARD_ACCEPTED_PUBLIC_RULE';
+      } catch (guardError) {
+        emptyRuleDetail = String(guardError && guardError.message ? guardError.message : guardError);
+        emptyRuleRejected = emptyRuleDetail.indexOf('analytics_meta') !== -1
+          && emptyRuleDetail.indexOf('createRule') !== -1
+          && emptyRuleDetail.indexOf('exposes') !== -1;
       }
     } finally {
       meta.createRule = null;
       dao.saveCollection(meta);
     }
+    if (!emptyRuleRejected) {
+      throw new Error('schema guard must reject a public createRule with the specific rule error, got: ' + emptyRuleDetail);
+    }
     // 恢复后 guard 必须重新通过（证明负向测试没有污染运行根）。
     schema.expectSchema(dao);
+    // 说明：PB 0.22 的 DAO 会从 _collections 重新读取规则，"内存 NULL / DB ''" 的
+    // 半同步状态无法构造，因此 SQL NULL 检查只能以「真实公开规则失败」的方式覆盖：
+    // 上面已证明落库是 SQL 非 NULL 且 guard 以具体错误拒绝；正常路径下
+    // requireSqlNullRules 也在每次 expectSchema 中被执行（DB NULL 时必须通过）。
+    // 不为此放宽 schema，也不导出内部函数。
 
     stage = 'clear';
     dao.db().newQuery('DELETE FROM page_views').execute();
@@ -154,6 +177,17 @@ routerAdd('POST', '/api/test/analytics-schema/setup', function (e) {
       regionCode: 'tokyo',
       visitorHash: '2'.repeat(64),
     });
+    // 同档对照队列（设计 §8：公开列表顺序只由固定 country code 决定）：
+    // US 精确浏览 40 次 > CN 的精确浏览数，但两者都 < 50，同属 low 档。
+    // 若实现退化为 COUNT DESC，公开顺序会变成 US,CN；夹具断言 CN,US 即可捕获。
+    for (var usIndex = 1; usIndex <= 40; usIndex++) {
+      createView(dao, views, {
+        path: '/seed/us-' + usIndex,
+        country: 'US',
+        regionCode: 'california',
+        visitorHash: ('0'.repeat(64) + usIndex).slice(-64),
+      });
+    }
 
     stage = 'relation-delete';
     var doomed = createView(dao, views, {
@@ -462,10 +496,32 @@ routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
     expectEqual(relationPreserved, true, 'deleting a post must not cascade delete page_views');
     expectTrue(postIdField && postIdField.options && postIdField.options.cascadeDelete === false,
       'page_views.post_id cascadeDelete must be false');
-    // 不把 post_id 是否残留写死：PB 0.22 会把 cascadeDelete=false 的关系值清空，
-    // 关键是原始行仍在、路径仍可识别已删除文章（Task 3 汇总进 post/unavailable）。
-    expectTrue(relationPostId === '' || relationPostId.length > 0,
-      'page_views.post_id must be either cleared or the historical post id');
+    // 不把 post_id 是否残留写死（PB 0.22 会清空 cascadeDelete=false 的关系值），
+    // 但必须证明「保留的行没有指向任何现存文章」：否则下游汇总会把已删除文章的
+    // 访问算到别的文章头上。恒真表达式不能替代这条断言。
+    var rawPostId = '';
+    try {
+      var rawRows = arrayOf(new DynamicModel({ post_id: '' }));
+      dao.db().newQuery('SELECT post_id FROM page_views WHERE path = {:path}')
+        .bind({ path: '/posts/analytics-schema-deleted' })
+        .all(rawRows);
+      rawPostId = rawRows.length ? String(rawRows[0].post_id || '') : '';
+    } catch (_) {
+      rawPostId = 'SQL_ERROR';
+    }
+    expectTrue(rawPostId !== 'SQL_ERROR', 'preserved page view must be readable via raw SQL');
+    expectEqual(rawPostId, relationPostId, 'raw SQL and DAO must report the same preserved post_id');
+    var preservedTargetExists = false;
+    if (relationPostId !== '') {
+      try {
+        dao.findRecordById('posts', relationPostId);
+        preservedTargetExists = true;
+      } catch (_) {
+        preservedTargetExists = false;
+      }
+    }
+    expectEqual(preservedTargetExists, false,
+      'preserved page view post_id must be cleared or point at the deleted post, never an existing post');
 
     stage = 'path-normalization';
     expectEqual(stats.normalizePath('/posts/x?utm=1#frag'), '/posts/x', 'strip query/fragment');
@@ -557,6 +613,19 @@ routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
     statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), '198.51.100.7');
     expectEqual(statsGeo._lookupCalls(), callsBeforeTwoArg + 1, 'two-arg resolve must not use the cache');
 
+    // 缓存计数必须是「存活条目」：过期条目被读取后要扣减，否则计数只增不减，
+    // 会提前触发整体清空。手动放一个已过期条目，resolve 覆盖它之后计数必须
+    // 仍是 1（读过期 -1、写新 +1）；旧实现不扣减会得到 2。
+    globalThis.statsGeoCache['stats-geo:' + cacheFixtureKey] = {
+      configured: true,
+      degraded: false,
+      geo: null,
+      expiry: Date.now() - 1,
+    };
+    var cachedAfterExpiry = statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), '198.51.100.7', cacheFixtureKey);
+    expectEqual(Number(globalThis.statsGeoCacheSize), 1, 'expired cache read must decrement the live-entry count');
+    expectEqual(cachedAfterExpiry.cached, false, 'expired cache entry must not be reused');
+
     stage = 'geo-unresolved';
     var noHeader = statsGeo.resolve(fakeEvent({ peer: '203.0.113.9:52000' }), 'not-an-ip');
     expectEqual(noHeader.status, 'unresolved', 'configured channel with invalid ip is unresolved');
@@ -595,6 +664,20 @@ routerAdd('GET', '/api/test/analytics-schema/inspect', function (e) {
     expectEqual(disclosed.JP, undefined, 'public geo must suppress the small JP cohort');
     // 夹具 + HTTP 流程后的 CN 队列远低于 50 次浏览：等级必须是固定阈值下的 low。
     expectEqual(disclosed.CN.level, 'low', 'CN cohort below 50 must be level low');
+    // 排序隐私（设计 §8）：公开列表必须按固定 country code 升序，不能沿用
+    // 精确 COUNT 顺序。夹具里 US 的精确浏览数（40）严格大于 CN，但两者同属
+    // low 档；如果实现按数量排序会得到 US,CN，这里断言 CN,US 即可捕获回归。
+    expectEqual(payload.geo.countries.length, 2, 'public geo must disclose exactly the CN and US cohorts');
+    expectEqual(payload.geo.countries[0].country, 'CN', 'public geo must sort by country code ascending, not by exact count');
+    expectEqual(payload.geo.countries[1].country, 'US', 'public geo must sort by country code ascending, not by exact count');
+    expectEqual(disclosed.US.level, 'low', 'US cohort below 50 must be level low');
+    var exactUs = arrayOf(new DynamicModel({ c: 0 }));
+    dao.db().newQuery("SELECT COUNT(*) AS c FROM page_views WHERE country = 'US'").all(exactUs);
+    var exactCn = arrayOf(new DynamicModel({ c: 0 }));
+    dao.db().newQuery("SELECT COUNT(*) AS c FROM page_views WHERE country = 'CN'").all(exactCn);
+    expectTrue(exactUs.length > 0 && exactCn.length > 0, 'geo cohort counts must be readable');
+    expectTrue(Number(exactUs[0].c) > Number(exactCn[0].c),
+      'fixture must keep US exact rows > CN so count-ordering would visibly differ');
 
     // 等级边界是固定阈值，不随当前最大值动态计算；逐档断言。
     expectEqual(stats.publicCountryLevel(4, 1), '', 'below the 5-sample floor has no level');

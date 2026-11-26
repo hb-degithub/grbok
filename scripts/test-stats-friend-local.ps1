@@ -495,38 +495,52 @@ try {
         if ([string]$legacy7d.Json.range -cne '7d') { throw "Unexpected legacy 7d range: $($legacy7d.Raw)" }
 
         # 公开 geo 契约（Task 2 最终行为，直接断言，不再按迁移文件名分支）：
-        #   * countries 只披露 max(views, uniqueVisitors) >= 5 的队列，且必须包含
-        #     夹具种入的 CN 队列；
-        #   * regions 整体移除：属性缺失、null 或不含数字都算通过，但不得再出现
-        #     地区计数与 city；
-        #   * 公开响应里不得出现 city 字段。
+        #   * countries 只返回 { country, level }，level 仅 low/medium/high；
+        #     不再读取任何 views / uniqueVisitors 等已删除的精确数字字段；
+        #   * 整个列表不含任何数字，杜绝「总量 - 其他」差分；
+        #   * 夹具种入的 CN 队列必须存在，且 5 次浏览按固定阈值属于 low；
+        #   * 顺序固定按 country code 升序（不暴露同档国家的精确相对数量）；
+        #   * regions 整体移除，公开响应不得出现 city。
         $geoCountries = @($legacyStats.Json.geo.countries)
         if ($geoCountries.Count -lt 1) { throw "public geo.countries must include seeded rows: $($legacyStats.Raw)" }
+        $seenCodes = @()
         foreach ($country in $geoCountries) {
-            $largest = [Math]::Max([int]$country.views, [int]$country.uniqueVisitors)
-            if ($largest -lt 5) {
-                throw "public geo.countries must suppress max(views,uniqueVisitors)<5: $($legacyStats.Raw)"
+            $code = [string]$country.country
+            if ($code -notmatch '^[A-Z]{2}$') {
+                throw "public geo.country must be a 2-letter code, got '$code': $($legacyStats.Raw)"
+            }
+            if ($seenCodes -contains $code) { throw "public geo.countries must not repeat $code: $($legacyStats.Raw)" }
+            $seenCodes += $code
+            $level = [string]$country.level
+            if (@('low', 'medium', 'high') -notcontains $level) {
+                throw "public geo.level must be low/medium/high, got '$level': $($legacyStats.Raw)"
+            }
+            # DTO 恰好两个字段：出现 views / uniqueVisitors / city 都说明退回了精确值泄露。
+            $unexpected = @($country.PSObject.Properties.Name | Where-Object { $_ -ne 'country' -and $_ -ne 'level' })
+            if ($unexpected.Count -gt 0) {
+                throw "public geo country must expose only country/level, got $($unexpected -join ','): $($legacyStats.Raw)"
             }
         }
-        if (@($geoCountries | Where-Object { [string]$_.country -ceq 'CN' }).Count -lt 1) {
+        $geoBlob = ConvertTo-Json -InputObject $geoCountries -Compress -Depth 5
+        if ($geoBlob -match '[0-9]') {
+            throw "public geo.countries must not contain any numeric value: $geoBlob"
+        }
+        $cnCountries = @($geoCountries | Where-Object { [string]$_.country -ceq 'CN' })
+        if ($cnCountries.Count -lt 1) {
             throw "public geo.countries must disclose the seeded CN cohort: $($legacyStats.Raw)"
         }
-        $regionsProperty = $legacyStats.Json.geo.PSObject.Properties['regions']
-        if ($null -ne $regionsProperty -and $null -ne $regionsProperty.Value) {
-            foreach ($entry in @($regionsProperty.Value)) {
-                if ($null -eq $entry) { continue }
-                if ($entry -is [int] -or $entry -is [long] -or $entry -is [double] -or $entry -is [decimal]) {
-                    throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
-                }
-                if ($entry -is [System.Management.Automation.PSCustomObject]) {
-                    foreach ($property in $entry.PSObject.Properties) {
-                        $value = $property.Value
-                        if ($value -is [int] -or $value -is [long] -or $value -is [double] -or $value -is [decimal]) {
-                            throw "public geo.regions must not expose region counts after Task 2: $($legacyStats.Raw)"
-                        }
-                    }
-                }
+        if ([string]$cnCountries[0].level -cne 'low') {
+            throw "seeded CN cohort (5 views) must be level low: $($legacyStats.Raw)"
+        }
+        $ordinal = [System.StringComparer]::Ordinal
+        for ($index = 1; $index -lt $geoCountries.Count; $index++) {
+            if ($ordinal.Compare([string]$geoCountries[$index - 1].country, [string]$geoCountries[$index].country) -gt 0) {
+                throw "public geo.countries must be sorted by country code ascending (not by count): $($legacyStats.Raw)"
             }
+        }
+        $regionsProperty = $legacyStats.Json.geo.PSObject.Properties['regions']
+        if ($null -ne $regionsProperty -and $null -ne $regionsProperty.Value -and @($regionsProperty.Value).Count -gt 0) {
+            throw "public geo.regions must be removed after Task 2: $($legacyStats.Raw)"
         }
         if ($legacyStats.Raw -match '"city"') {
             throw "public geo must not expose city after Task 2: $($legacyStats.Raw)"
