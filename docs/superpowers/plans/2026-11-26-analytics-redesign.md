@@ -237,7 +237,7 @@ function expectSchema(dao) {
 }
 ```
 
-- [ ] **Step 2: Run fixture through pinned PB 0.22.21.** Use the existing PowerShell harness pattern, but copy all dependent post/geo migrations and libs. Set `TZ=Asia/Shanghai` and a test `MAIL_HASH_SECRET`. Expect FAIL missing collection.
+- [ ] **Step 2: Run fixture through a real isolated PB 0.22.48 using the new Linux Node harness.** Reuse `scripts/test-pentest-remediation-local.mjs` bootstrap/lifecycle patterns, copying all production hooks and migrations plus the schema fixture. Set `TZ=Asia/Shanghai` and a test `MAIL_HASH_SECRET`. Expect FAIL missing collection. Then run `bash scripts/verify-pocketbase-migrations-linux.sh` against the pinned 0.22.21 production image. PowerShell scripts remain supplemental Windows checks, not evidence of local execution.
 
 - [ ] **Step 3: Implement additive migration using repository `Dao`, `Collection`, `SchemaField` patterns.** All analytics list/view/create/update/delete rules are null. `analytics_daily` fields: unique `day`, integer counts, `finalized_at`; dimensions unique logical `(day,dimension,value_key)` enforced by a SQLite unique index; meta has fixed singleton `key='analytics'`, timezone, source/watermark dates. Down removes only new collections and fields/indexes, never old rows.
 
@@ -245,7 +245,7 @@ function expectSchema(dao) {
 
 - [ ] **Step 5: Fail closed for spoofed geo headers.** Only accept `ali-*` headers if `client_ip.js` trusted-proxy matching accepts the TCP peer. Caddy overwrites/removes incoming `Ali-Ip-Country`, `Ali-Geo-Country`, `Ali-Geo-Region`, `Ali-Geo-City`. Keep GeoLite2 fallback and set `resolved/unavailable/unresolved` explicitly. Historical empty country becomes unavailable only if configuration evidence exists; otherwise unresolved.
 
-- [ ] **Step 6: Remove legacy public city output without removing the server-side field.** `geo.regions` returns `{country,region,views,uniqueVisitors}` only. Anonymous cannot request admin region drilldown.
+- [ ] **Step 6: Remove legacy public city output without removing the server-side field.** Public `geo.regions` is removed entirely; anonymous clients cannot obtain region counts or city fields. Public `geo.countries` must suppress every country whose `max(views,uniqueVisitors)<5`, without a numeric other bucket. Admin region drilldown is deferred to the new step-up API. Update the PowerShell fixture assertion to assert this behavior directly rather than keying it off a migration filename.
 
 - [ ] **Step 7: Test spoofing and deletion.** Forge `ali-ip-country: US` from untrusted peer while GeoLite2 returns CN; stored country must not be US. Delete a post after view insert; page view remains. Run schema fixture and old stats fixture → PASS.
 
