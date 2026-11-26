@@ -16,7 +16,7 @@
 - Raw `page_views` remains HMAC-per-day, at most 90 natural days, Asia/Shanghai. No cross-day identifier, IP, city, UA, raw referrer, session or UTM is added.
 - `analytics_daily_dimensions` is not a cube. A request with two or more active dimensions (including object drilldown) uses raw exclusively; never add raw and rollup counts.
 - 90-day cross-filter comparison is unavailable. Do not extend raw retention to manufacture it.
-- Public small countries with `max(page_views, visitor_days) < 5` return no value and no map heat. Never expose a countable "other countries" bucket that permits subtraction.
+- Public country data is categorical only. Small countries with `max(page_views, visitor_days) < 5` return no value and no map heat. Other public countries expose only fixed levels (5–49 low, 50–499 medium, 500+ high), never exact views/visitorDays or a countable other bucket. Admin drilldown may expose exact aggregates after step-up.
 - Admin drilldown and export require `requireAdminStepUp({requireVerifiedEmail:true})` and reject role `author`. Do not reuse `stats_lib.isAdminRequest` as authorization.
 - No new chart or OLAP dependency. Default 2D; lazy 3D; preserve reduced motion, touch/keyboard alternatives and table equivalents.
 - Frontend and admin hard gates: `cd astro && npm run build`, `cd astro && npx vitest run`, `cd astro && npm run test:admin-auth`. PB changes also require the real PB fixture, migration apply, login and comment checks.
@@ -101,7 +101,7 @@ export interface AnalyticsOverview {
   };
   compare: { available: boolean; baseline: number | null; delta: number | null; reason?: string };
   series: { bucket: string; pageViews: number; visitorDays: number; complete: boolean }[];
-  countries: { key: string; views: number; visitorDays: number }[];
+  countries: { key: string; level: 'low' | 'medium' | 'high' }[];
   smallCountryCount: number;
   geo: { status: 'ready' | 'empty' | 'unavailable' };
   availability: { views: boolean; interactions: boolean; geo: boolean };
