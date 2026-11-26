@@ -5,10 +5,21 @@ import { fadeUp, staggerContainer } from '../../lib/motion';
 import { useStats } from '../../hooks/domains/useStats';
 import DualModeGeoMap from './DualModeGeoMap';
 import { ALPHA2_TO_NUMERIC, ALPHA2_TO_ZH_NAME } from '../../lib/geoConstants';
-import type { StatsData } from '../../lib/services/statsService';
+import {
+  GEO_LEVEL_WEIGHTS,
+  geoLevelLabel,
+  geoLevelWeight,
+  type GeoMapDatum,
+} from '../../lib/services/statsService';
 
 interface StatsDashboardProps {
   variant?: 'public' | 'admin';
+}
+
+/** 合并 / 归一后的国家条目：numeric 用于世界地图定位，weight 仅表示热度档位。 */
+interface GeoEntry extends GeoMapDatum {
+  country: string;
+  numeric: string;
 }
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -29,35 +40,47 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
 
-  // 地理数据处理 - 使用可选链避免空值错误
-  const geoCountries = data?.geo?.countries || [];
+  // 公开地理数据：国家 + 热度等级（无 views / uniqueVisitors / regions）
+  const geoCountries = data?.geo?.countries;
 
   // 以下计算在 data 存在时才会执行，使用 useMemo 缓存结果
   // 注意：useMemo 必须在所有条件 return 之前调用，违反 Hooks 规则会导致崩溃
-  const { worldMapData, maxGeoViews } = useMemo(() => {
-    const maxViews = Math.max(...geoCountries.map((c) => c.views), 1);
-
-    // 国际地图数据
-    // HK/TW/MO 已合并到中国（world-zh.json 中无独立条目），将数据归入 CN
+  const geoEntries = useMemo<GeoEntry[]>(() => {
+    // HK/TW/MO 已合并到中国（world-zh.json 中无独立条目），合并后取最高档位；
+    // 地图色阶、国家计数与排行榜共用这一套规则。
     const MERGE_TO_CN = new Set(['HK', 'TW', 'MO']);
-    const worldData: Record<string, { views: number; uv: number; name: string }> = {};
-    for (const c of geoCountries) {
+    const merged = new Map<string, GeoEntry>();
+    for (const c of geoCountries ?? []) {
       const country = MERGE_TO_CN.has(c.country) ? 'CN' : c.country;
       const numeric = ALPHA2_TO_NUMERIC[country];
-      // 使用中文国名匹配 world-zh.json 中的 properties.name
-      const zhName = ALPHA2_TO_ZH_NAME[country] || country;
-      if (!numeric) continue;
-      if (worldData[numeric]) {
-        // 合并数据（如 HK+TW+MO → CN）
-        worldData[numeric].views += c.views;
-        worldData[numeric].uv += c.uniqueVisitors;
-      } else {
-        worldData[numeric] = { views: c.views, uv: c.uniqueVisitors, name: zhName };
+      const weight = geoLevelWeight(c.level);
+      // 世界地图上没有对应区域、或等级无法识别时不编造，直接跳过。
+      if (!numeric || !weight) continue;
+      const previous = merged.get(country);
+      if (!previous) {
+        merged.set(country, {
+          country,
+          numeric,
+          level: c.level,
+          weight,
+          name: ALPHA2_TO_ZH_NAME[country] || country,
+        });
+      } else if (weight > previous.weight) {
+        previous.level = c.level;
+        previous.weight = weight;
       }
     }
-
-    return { worldMapData: worldData, maxGeoViews: maxViews };
+    // 后端已按热度排序；稳定排序只把同一档位聚在一起，不改变同级顺序。
+    return [...merged.values()].sort((a, b) => b.weight - a.weight);
   }, [geoCountries]);
+
+  const worldMapData = useMemo<Record<string, GeoMapDatum>>(() => {
+    const result: Record<string, GeoMapDatum> = {};
+    for (const entry of geoEntries) {
+      result[entry.numeric] = { level: entry.level, weight: entry.weight, name: entry.name };
+    }
+    return result;
+  }, [geoEntries]);
 
   if (error) {
     return (
@@ -206,15 +229,15 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
         </motion.div>
       </div>
 
-      {/* 访客地理分布 - 所有变体都显示 */}
-      {geoCountries.length > 0 && (
+      {/* 访客地理分布 - 所有变体都显示；公开数据只有国家级热度等级 */}
+      {geoEntries.length > 0 && (
         <motion.div variants={fadeUp} className="overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 sm:p-6">
           <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold tracking-tight text-[var(--sf-ink)]">访客地理分布</h3>
               <p className="mt-1.5 text-xs text-[var(--sf-ink-2)]">每一次到访，都在这里留下足迹。</p>
             </div>
-            <span className="text-xs text-[var(--sf-ink-3)]"><b className="mr-1 font-mono text-base font-medium text-[var(--sf-accent)] tabular-nums">{Object.keys(worldMapData).length}</b> 个国家 / 地区</span>
+            <span className="text-xs text-[var(--sf-ink-3)]"><b className="mr-1 font-mono text-base font-medium text-[var(--sf-accent)] tabular-nums">{geoEntries.length}</b> 个国家 / 地区</span>
           </div>
           <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_220px]">
             {/* 地图 */}
@@ -223,29 +246,27 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
             />
             {/* 排名 */}
             <div className="min-w-0 border-t border-[var(--sf-line-soft)] pt-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-2">
-              <div className="mb-5 flex items-baseline justify-between gap-2">
-                <h4 className="text-xs font-semibold text-[var(--sf-ink-2)]">到访最多的地方</h4>
+              <div className="mb-2 flex items-baseline justify-between gap-2">
+                <h4 className="text-xs font-semibold text-[var(--sf-ink-2)]">热度排行</h4>
                 <span className="font-mono text-[9px] tracking-wider text-[var(--sf-ink-3)]">TOP 10</span>
               </div>
+              <p className="mb-5 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">仅展示公开热度等级，不含精确访问量。</p>
               <div className="space-y-5">
-                {geoCountries.slice(0, 10).map((c, i) => (
-                  <div key={`${c.country}-${i}`} className="flex items-center gap-3">
+                {geoEntries.slice(0, 10).map((c, i) => (
+                  <div key={c.country} className="flex items-center gap-3">
                     <span className="w-5 shrink-0 text-right font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between">
-                        <span className="truncate text-sm font-medium text-[var(--sf-ink)]">{ALPHA2_TO_ZH_NAME[c.country] || c.country}</span>
-                        <span className="ml-2 shrink-0 font-mono text-[11px] text-[var(--sf-ink-2)] tabular-nums">
-                          {c.views.toLocaleString()} <span className="font-sans text-[10px] text-[var(--sf-ink-3)]">次</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-sm font-medium text-[var(--sf-ink)]">{c.name}</span>
+                        <span className="shrink-0 rounded-[2px] border border-[var(--sf-line-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--sf-ink-2)]">
+                          热度：{geoLevelLabel(c.level)}
                         </span>
                       </div>
                       <div className="mt-2 h-1 overflow-hidden bg-[var(--sf-line-soft)]">
                         <div
                           className="h-full bg-[var(--sf-accent)]"
-                          style={{ width: `${(c.views / maxGeoViews) * 100}%` }}
+                          style={{ width: `${(c.weight / GEO_LEVEL_WEIGHTS.high) * 100}%` }}
                         />
-                      </div>
-                      <div className="mt-1.5 text-[10px] text-[var(--sf-ink-3)]">
-                        <span className="font-mono tabular-nums">{c.uniqueVisitors.toLocaleString()}</span> 位独立访客
                       </div>
                     </div>
                   </div>

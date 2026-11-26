@@ -24,4 +24,18 @@ describe('Globe3DEngine lifecycle', () => {
     expect(onRotationChange).not.toHaveBeenCalled();
     expect(() => engine.destroy()).not.toThrow();
   });
+
+  it('updateData 接受公开热度等级权重（不是浏览量），初始化前/销毁后都不抛错', () => {
+    const container = document.createElement('div');
+    const engine = new Globe3DEngine({ container, worldData: {} });
+
+    // 公开地理只有 level + 由等级映射的 weight：引擎不能要求 views / uv 字段。
+    expect(() => engine.updateData({
+      '156': { level: 'high', weight: 3, name: '中国' },
+      '840': { level: 'medium', weight: 2, name: '美国' },
+    })).not.toThrow();
+
+    engine.destroy();
+    expect(() => engine.updateData({ '392': { level: 'low', weight: 1, name: '日本' } })).not.toThrow();
+  });
 });

@@ -1,4 +1,5 @@
 import { getPocketBase } from '../pocketbase';
+import { normalizeGeoCountries, type PublicGeoCountry } from './statsService';
 
 /**
  * 数据洞察服务
@@ -36,9 +37,12 @@ export interface BlogStatsResponse {
   detail?: {
     uaCategories: { category: string; views: number }[];
   };
+  /**
+   * 公开地理：仅国家级热度等级（low / medium / high）。
+   * 不存在 views / uniqueVisitors / regions / city（设计 §8）。
+   */
   geo?: {
-    countries: { country: string; views: number; uniqueVisitors: number }[];
-    regions: { country: string; region: string; city: string; views: number; uniqueVisitors: number }[];
+    countries: PublicGeoCountry[];
   };
 }
 
@@ -159,9 +163,13 @@ class InsightsService {
     // 验证 range 参数，防止注入
     const safeRange = ALLOWED_RANGES.includes(range) ? range : '7d';
 
-    return pb.send<BlogStatsResponse>(`/api/blog-stats?range=${safeRange}`, {
+    const data = await pb.send<BlogStatsResponse>(`/api/blog-stats?range=${safeRange}`, {
       method: 'GET',
     });
+
+    if (!data || typeof data !== 'object') return data;
+    // 旧格式（带 views / regions / city）也只保留国家等级，避免后台看板渲染精确地区数字。
+    return data.geo ? { ...data, geo: { countries: normalizeGeoCountries(data.geo) } } : data;
   }
 
   /**
