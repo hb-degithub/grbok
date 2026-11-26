@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, memo, lazy, Suspense }
 import { echarts, registerWorldMap, type EChartsInstance } from '../../lib/echarts-map';
 import { playMapTransition } from '../../lib/map-particles';
 import type { EChartsOption } from 'echarts';
-import { viewMaximum } from '../../lib/globe-geo';
+import { GEO_LEVEL_LABELS, isGeoLevel, type GeoMapDatum } from '../../lib/services/statsService';
 
 // 懒加载 3D 地球组件（Three.js ~600KB，避免阻塞首屏）
 const Globe3D = lazy(() => import('./Globe3D'));
@@ -16,18 +16,15 @@ const Globe3D = lazy(() => import('./Globe3D'));
  *
  * 配色：ECharts 画布无法直接解析 CSS 变量，因此在构建 option 时从
  * document.documentElement 读取 --sf-* 令牌，得到与深浅主题一致的颜色；
- * 读取不到时退回令牌同值的字面量。数据结构、tooltip 字段与坐标轴含义不变。
+ * 读取不到时退回令牌同值的字面量。
+ *
+ * 2026-11 公开地理改为「低 / 中 / 高」三档热度：色阶用等级映射的固定权重
+ * 1 / 2 / 3（不是浏览量），tooltip 只显示「热度：低 / 中 / 高」，不出现精确数字。
  */
 
-interface GeoData {
-  views: number;
-  uv: number;
-  name: string;
-}
-
 interface DualModeGeoMapProps {
-  /** 国际数据：ISO numeric code → GeoData */
-  worldData: Record<string, GeoData>;
+  /** 国际数据：ISO numeric code → 公开热度等级（weight 仅用于色阶） */
+  worldData: Record<string, GeoMapDatum>;
 }
 
 type RenderMode = '2d' | '3d';
@@ -143,10 +140,11 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
 
   // 构建 ECharts 配置
   const buildOption = useCallback((): EChartsOption => {
+    // value 使用固定等级权重（1/2/3），仅供 visualMap 取色，不代表浏览量。
     const seriesData = Object.entries(worldData).map(([id, data]) => ({
       name: data.name,
-      value: data.views,
-      uv: data.uv,
+      value: data.weight,
+      level: data.level,
       regionId: id,
     }));
 
@@ -160,8 +158,8 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
     const lineSoft = readToken('--sf-line-soft', TOKEN_FALLBACK.lineSoft);
     const accent = readToken('--sf-accent', TOKEN_FALLBACK.accent);
 
-    // 中性灰阶 + 单一强调色的连续梯度（不是渐变阴影，仅用于数值映射图例）。
-    const colorRange = [0.86, 0.68, 0.5, 0.32, 0.16, 0].map((weight) => mixHex(accent, surface, weight));
+    // 三档热度的固定颜色：权重越接近强调色越热，中性灰阶表示无数据。
+    const levelColor = (weight: number) => mixHex(accent, surface, weight);
 
     return {
       tooltip: {
@@ -172,27 +170,30 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
         padding: [8, 12],
         textStyle: { color: ink, fontSize: 13 },
         formatter: (params: any) => {
-          const { name, value, data: itemData } = params;
+          const { name, data: itemData } = params;
           const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c: string) =>
             ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c);
-          if (!value) return `<b>${esc(name)}</b><br/>暂无数据`;
-          const uv = itemData?.uv ?? '-';
-          return `<b>${esc(name)}</b><br/>浏览量：${esc(value)}<br/>独立访客：${esc(uv)}`;
+          const level = itemData?.level;
+          // 公开等级：只给档位文案，绝不显示浏览量或独立访客。
+          if (!isGeoLevel(level)) return `<b>${esc(name)}</b><br/>暂无数据`;
+          return `<b>${esc(name)}</b><br/>热度：${GEO_LEVEL_LABELS[level]}`
+            + '<br/><span style="opacity:.65">公开热度等级，不含精确访问量</span>';
         },
       },
+      // 固定三档：权重 1/2/3 与「低/中/高」一一对应，不随数据连续伸缩。
       visualMap: {
-        type: 'continuous',
-        min: 0,
-        max: viewMaximum(worldData),
-        inRange: { color: colorRange },
-        outOfRange: { color: lineSoft },
-        text: ['高', '低'],
+        type: 'piecewise',
+        pieces: [
+          { value: 1, label: '低', color: levelColor(0.7) },
+          { value: 2, label: '中', color: levelColor(0.4) },
+          { value: 3, label: '高', color: levelColor(0.08) },
+        ],
         textStyle: { color: ink3, fontSize: 11 },
         left: 16,
         bottom: 16,
         itemWidth: 12,
-        itemHeight: 80,
-        calculable: true,
+        itemHeight: 12,
+        calculable: false,
       },
       geo: {
         map: 'world',

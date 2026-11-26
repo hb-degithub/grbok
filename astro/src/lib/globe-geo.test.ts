@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { containsLocation, sampleLand, toSphere, fromSphere, viewMaximum, type GlobeFeature } from './globe-geo';
+import { containsLocation, sampleLand, toSphere, fromSphere, type GlobeFeature } from './globe-geo';
 
 const island: GlobeFeature = { properties: { name: '测试岛' }, geometry: { type: 'Polygon', coordinates: [
   [[-6, -6], [6, -6], [6, 6], [-6, 6], [-6, -6]],
@@ -22,11 +22,6 @@ describe('data globe geography', () => {
       expect(point[1]).toBeCloseTo(lat, 6);
       expect(Math.hypot(x, y, z)).toBeCloseTo(150, 6);
     }
-  });
-  it('normalizes provinces independently and handles empty data', () => {
-    expect(viewMaximum({ BJ: { views: 25 }, GD: { views: 10 } })).toBe(25);
-    expect(viewMaximum({})).toBe(1);
-    expect(viewMaximum({ empty: { views: 0 } })).toBe(1);
   });
   it('finds individual islands in a MultiPolygon', () => {
     const multi: GlobeFeature = { geometry: { type: 'MultiPolygon', coordinates: [

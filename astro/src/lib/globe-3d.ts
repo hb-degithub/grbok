@@ -1,11 +1,28 @@
-import { containsLocation, fromSphere, polygonsOf, representativePoint, sampleLand, toSphere, viewMaximum, type GlobeFeature, type Location } from './globe-geo';
+import { containsLocation, fromSphere, polygonsOf, representativePoint, sampleLand, toSphere, type GlobeFeature, type Location } from './globe-geo';
+import type { GeoLevel, GeoMapDatum } from './services/statsService';
 import type * as Three from 'three';
 
-export interface GlobeGeoData { views: number; uv: number; name: string }
+/**
+ * 3D 地球使用的公开热度数据。
+ * `weight` 是等级映射的固定权重（1/2/3），只决定点云颜色 / 高度与标记大小，
+ * **不是浏览量**；界面只展示 level 文案。
+ */
+export type GlobeGeoData = GeoMapDatum;
+
+/** 悬停命中的区域：level 为 null 表示地图上该区域没有公开热度数据。 */
+export interface GlobeHoverData {
+  name: string;
+  level: GeoLevel | null;
+  weight: number;
+}
+
+/** 等级权重上限（对应 GEO_LEVEL_WEIGHTS.high），用于归一化视觉强度。 */
+const MAX_LEVEL_WEIGHT = 3;
+
 export interface Globe3DOptions {
   container: HTMLElement;
   worldData: Record<string, GlobeGeoData>;
-  onHover?: (data: GlobeGeoData | null, x: number, y: number) => void;
+  onHover?: (data: GlobeHoverData | null, x: number, y: number) => void;
   onRotationChange?: (rotating: boolean) => void;
   onError?: () => void;
 }
@@ -159,13 +176,13 @@ export class Globe3DEngine {
     this.land = new THREE.Group();
     const palette = PALETTES[this.dark ? 'dark' : 'light'];
     const data = this.options.worldData;
-    const max = viewMaximum(data);
     const positions: number[] = [], colors: number[] = [], sizes: number[] = [];
     const lines: number[] = [], lineColors: number[] = [];
     const color = new THREE.Color();
     for (const region of this.world) {
       const value = data[region.id];
-      const strength = value?.views ? Math.sqrt(Math.min(1, value.views / max)) : 0;
+      // 公开等级权重（不是浏览量）：0 表示该区域无公开热度数据。
+      const strength = value?.weight ? Math.min(1, Math.max(0, value.weight / MAX_LEVEL_WEIGHT)) : 0;
       color.set(palette.land);
       if (strength) color.set(palette.low).lerp(new THREE.Color(palette.high), strength);
       for (const [lng, lat] of region.points) {
@@ -320,7 +337,11 @@ export class Globe3DEngine {
     if (key === this.hoverKey) return;
     this.hoverKey = key;
     const data = this.options.worldData[region.id];
-    this.options.onHover?.({ name: region.feature.properties?.name || '', views: data?.views ?? 0, uv: data?.uv ?? 0 }, ...this.pointer);
+    this.options.onHover?.({
+      name: region.feature.properties?.name || '',
+      level: data?.level ?? null,
+      weight: data?.weight ?? 0,
+    }, ...this.pointer);
   }
   private handleResize = (): void => {
     if (!this.renderer || !this.camera) return;
