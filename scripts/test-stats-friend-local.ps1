@@ -163,17 +163,23 @@ function Assert-StaticContracts {
     $analyticsTimePath = Join-Path $hooksSource 'lib\analytics_time.js'
     $analyticsContractPath = Join-Path $hooksSource 'lib\analytics_contract.js'
     $analyticsSchemaPath = Join-Path $hooksSource 'lib\analytics_schema.js'
+    $analyticsRollupPath = Join-Path $hooksSource 'lib\analytics_rollup.js'
     $statsGeoPath = Join-Path $hooksSource 'lib\stats_geo.js'
     $clientIpPath = Join-Path $hooksSource 'lib\client_ip.js'
     $analyticsMigrationPath = Join-Path $migrationsSource '20261126183000_create_analytics_rollups.pb.js'
     $analyticsTestPath = Join-Path $repoRoot 'tests\frontend-backend\analytics_contract_test.cjs'
-    foreach ($path in @($hookPath, $libPath, $migrationPath, $geoMigrationPath, $dashboardPath, $statsServicePath, $baseServicePath, $analyticsTimePath, $analyticsContractPath, $analyticsSchemaPath, $statsGeoPath, $clientIpPath, $analyticsMigrationPath, $analyticsTestPath)) {
+    foreach ($path in @($hookPath, $libPath, $migrationPath, $geoMigrationPath, $dashboardPath, $statsServicePath, $baseServicePath, $analyticsTimePath, $analyticsContractPath, $analyticsSchemaPath, $analyticsRollupPath, $statsGeoPath, $clientIpPath, $analyticsMigrationPath, $analyticsTestPath)) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing stats/friend contract file: $path" }
     }
 
     $hook = Get-Content -Raw -Encoding UTF8 -LiteralPath $hookPath
     if ($hook -notmatch [regex]::Escape("'/api/friend-link-stats'")) { throw 'friend-link-stats route is not registered' }
     if ($hook -match 'visitor_hash\s*=\s*sha256') { throw 'stats hook privacy comment still claims raw sha256' }
+    # Task 3：只允许一个调度入口，旧的无水位清理 cron 必须已删除。
+    if ($hook -notmatch [regex]::Escape("cronAdd('analytics-daily-finalize'")) { throw 'analytics-daily-finalize cron is not registered' }
+    if ($hook -match [regex]::Escape("cronAdd('page-views-retention-cleanup'")) { throw 'the legacy unguarded page-views-retention-cleanup cron must be removed' }
+    if ($hook -notmatch [regex]::Escape("require(__hooks + '/lib/stats_lib.js').runAnalyticsDailyFinalize")) { throw 'cron callback must stay self-contained (require stats_lib inside the callback)' }
+    if (@([regex]::Matches($hook, 'cronAdd\(')).Count -ne 1) { throw 'stats_track must register exactly one cron' }
 
     $lib = Get-Content -Raw -Encoding UTF8 -LiteralPath $libPath
     foreach ($marker in @(
@@ -203,6 +209,21 @@ function Assert-StaticContracts {
             if ($line -match $pattern) { throw "stats logs include exception values: $line" }
         }
     }
+
+    # Task 3：旧清理入口必须委托受保护实现，pipeline 必须先 backfill 再 retentionCleanup。
+    $legacyStart = $lib.IndexOf('function retentionCleanup(')
+    if ($legacyStart -lt 0) { throw 'stats_lib.retentionCleanup is missing' }
+    $pipelineStart = $lib.IndexOf('function runAnalyticsDailyFinalize')
+    if ($pipelineStart -lt 0 -or $pipelineStart -gt $legacyStart) { throw 'stats_lib.runAnalyticsDailyFinalize is missing' }
+    $pipeline = $lib.Substring($pipelineStart, $legacyStart - $pipelineStart)
+    $backfillAt = $pipeline.IndexOf('.backfill(')
+    $retentionAt = $pipeline.IndexOf('.retentionCleanup(')
+    if ($backfillAt -lt 0 -or $retentionAt -le $backfillAt) { throw 'daily pipeline must backfill before retention cleanup' }
+    if ($pipeline.IndexOf('.message') -ge 0) { throw 'daily pipeline must not surface internal error messages' }
+    if ($pipeline.IndexOf('globalThis[ANALYTICS_DAILY_LOCK_KEY] = false') -lt 0) { throw 'daily pipeline must release its in-process lock' }
+    $legacy = $lib.Substring($legacyStart)
+    if ($legacy.IndexOf("require('./analytics_rollup.js').retentionCleanup") -lt 0) { throw 'stats_lib.retentionCleanup must delegate to the guarded rollup cleanup' }
+    if ($legacy.IndexOf('DELETE FROM page_views') -ge 0) { throw 'stats_lib.retentionCleanup must not DELETE raw rows directly' }
 
     $migration = Get-Content -Raw -Encoding UTF8 -LiteralPath $migrationPath
     foreach ($marker in @('idx_page_views_event_target_created', "name: 'target'", 'max: 500')) {
@@ -391,6 +412,8 @@ Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\client_ip.js') -Destination 
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_time.js') -Destination $libPath -Force
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_contract.js') -Destination $libPath -Force
 Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_schema.js') -Destination $libPath -Force
+Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\analytics_rollup.js') -Destination $libPath -Force
+Copy-Item -LiteralPath (Join-Path $hooksSource 'lib\stats_geo.js') -Destination $libPath -Force
 Copy-Item -LiteralPath $fixtureSource -Destination (Join-Path $hooksPath 'stats_friend_fixture.pb.js') -Force
 
 [Environment]::SetEnvironmentVariable('MAIL_HASH_SECRET', (New-RandomSecret), 'Process')
