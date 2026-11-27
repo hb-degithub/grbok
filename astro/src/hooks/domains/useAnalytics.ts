@@ -29,6 +29,9 @@ import {
   MAX_ANALYTICS_LIMIT,
   MAX_ANALYTICS_PAGE,
   PUBLIC_OVERVIEW_FILTERS,
+  isAnalyticsCancellation,
+  isCountryRegionConsistent,
+  normalizeAnalyticsFilterValue,
   type AnalyticsDimension,
   type AnalyticsDrilldown,
   type AnalyticsError,
@@ -82,7 +85,6 @@ export interface ParsedAnalyticsUrl {
 const RANGE_VALUES: readonly string[] = ANALYTICS_RANGES;
 const DIMENSION_VALUES: readonly string[] = ANALYTICS_DIMENSIONS;
 const PUBLIC_FILTER_VALUES: readonly string[] = PUBLIC_OVERVIEW_FILTERS;
-const DEVICE_VALUES: readonly string[] = ['desktop', 'mobile', 'tablet', 'bot'];
 
 const STATUS_CODES: Record<number, string> = {
   400: 'INVALID_FILTER',
@@ -109,21 +111,12 @@ function readPositiveInt(value: string): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+/**
+ * URL 里的单个筛选值：与 service 共用同一套后端镜像校验。
+ * 非法值一律丢弃（调用方记录 issue），绝不把「看起来能发」的原始值交给请求。
+ */
 function normalizeUrlFilter(name: AnalyticsFilterName, value: string): string | null {
-  switch (name) {
-    case 'country':
-      return /^[A-Za-z]{2}$/.test(value) ? value.toUpperCase() : null;
-    case 'region': {
-      const match = /^([A-Za-z]{2})\|(.{1,32})$/.exec(value);
-      return match ? `${match[1].toUpperCase()}|${match[2]}` : null;
-    }
-    case 'device': {
-      const device = value.toLowerCase();
-      return DEVICE_VALUES.includes(device) ? device : null;
-    }
-    default:
-      return value;
-  }
+  return normalizeAnalyticsFilterValue(name, value);
 }
 
 /** 稳定筛选顺序（URL / 请求 / 缓存键共用）。 */
@@ -186,6 +179,12 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
     issues.push({ param: 'path', value: filters.path, code: 'INVALID_FILTER' });
     delete filters.postId;
     delete filters.path;
+  }
+  // country 与 region 必须一致（region 是 country|region_code 汇总键）：不一致就是
+  // 客户端参数错误，服务端 400。这里丢弃 region（保留合法的 country）并记录 issue。
+  if (filters.country !== undefined && filters.region !== undefined && !isCountryRegionConsistent(filters)) {
+    issues.push({ param: 'region', value: filters.region, code: 'INVALID_FILTER' });
+    delete filters.region;
   }
 
   let dimension: AnalyticsDimension | undefined;
@@ -288,10 +287,6 @@ function writeAnalyticsUrl(query: AnalyticsQueryState, scope: AnalyticsScope, mo
   else window.history.replaceState(null, '', url);
 }
 
-function isAbortError(err: unknown): boolean {
-  return !!err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError';
-}
-
 function readText(source: unknown, key: string): string {
   if (!source || typeof source !== 'object') return '';
   const value = (source as Record<string, unknown>)[key];
@@ -360,10 +355,19 @@ function dimensionForFilter(name: AnalyticsFilterName): AnalyticsDimension | nul
 const PUBLIC_FILTER_DEBOUNCE_MS = 250;
 
 export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult {
-  const [initial] = useState(() => parseAnalyticsUrl(currentSearch(), scope));
+  // SSR 与客户端首次渲染必须产出同一份状态：渲染期读 window.location 会让服务端
+  // （空 search）与客户端（带参数 URL）不一致，触发 hydration mismatch。
+  // 首屏一律用稳定默认值，真实 URL 在挂载后的 effect 中解析（再 replace 规范化）。
+  const [initial] = useState(() => parseAnalyticsUrl('', scope));
   const [query, setQuery] = useState<AnalyticsQueryState>(initial.query);
   const queryRef = useRef<AnalyticsQueryState>(initial.query);
-  const [urlIssues, setUrlIssues] = useState<AnalyticsUrlIssue[]>(initial.issues);
+  const [urlIssues, setUrlIssues] = useState<AnalyticsUrlIssue[]>([]);
+  /**
+   * 已为哪个 scope 完成 URL 解析（null = 首屏尚未解析）。
+   * 数据 effect 只在 parsedScope === scope 时发请求：它同时承担「首屏等待」
+   * 和「scope 切换过渡渲染不得用旧筛选取数」两个职责。
+   */
+  const [parsedScope, setParsedScope] = useState<AnalyticsScope | null>(null);
 
   const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
   const [drilldown, setDrilldown] = useState<AnalyticsDrilldown | null>(null);
@@ -382,7 +386,7 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const pendingFiltersRef = useRef<AnalyticsFilters | null>(null);
 
   const applyQuery = useCallback(
-    (patch: Partial<AnalyticsQueryState>, mode: 'push' | 'replace' = 'push') => {
+    (patch: Partial<AnalyticsQueryState>, mode: 'push' | 'replace' = 'push', issues: AnalyticsUrlIssue[] = []) => {
       const next: AnalyticsQueryState = {
         ...queryRef.current,
         ...patch,
@@ -390,6 +394,9 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       };
       queryRef.current = next;
       setQuery(next);
+      // 用户动作会重写查询：上一轮从 URL 解析出来的非法值 issue 不再适用，
+      // 必须清空（“非法值清除后旧 issue 清空”），除非本次动作本身产生了新 issue。
+      setUrlIssues(issues);
       writeAnalyticsUrl(next, scope, mode);
     },
     [scope],
@@ -417,10 +424,21 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     [],
   );
 
-  // 首次加载规范化地址栏（缺省值不留在 URL）。只 replace，不新增历史。
+  // 首屏 / scope 切换：解析真实 URL（只在客户端 effect 中做，渲染期不读 window），
+  // 以 URL 为唯一事实来源重建 query，再用 replace 规范化地址栏（不新增历史条目）。
+  // scope 从 admin 切到 public 时，管理筛选会在 parse 阶段被丢弃并记录 issue，
+  // 公开请求永远不会带上 country/region/device。
   useEffect(() => {
-    writeAnalyticsUrl(queryRef.current, scope, 'replace');
-  }, [scope]);
+    if (typeof window === 'undefined') return;
+    // 切换 scope 时丢弃尚未触发的公开输入防抖：地址栏内容优先。
+    takePendingFilters();
+    const parsed = parseAnalyticsUrl(currentSearch(), scope);
+    queryRef.current = parsed.query;
+    setQuery(parsed.query);
+    setUrlIssues(parsed.issues);
+    writeAnalyticsUrl(parsed.query, scope, 'replace');
+    setParsedScope(scope);
+  }, [scope, takePendingFilters]);
 
   // 前进/后退：URL 是唯一事实来源，恢复后不重复写回。
   useEffect(() => {
@@ -442,6 +460,8 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const overviewKey = `${query.range}|${JSON.stringify(overviewFilters)}`;
 
   useEffect(() => {
+    // 首屏 URL 解析完成前、以及 scope 切换的过渡渲染，不拿旧筛选取数。
+    if (parsedScope !== scope) return;
     const controller = new AbortController();
     const requestId = overviewRequestId.current + 1;
     overviewRequestId.current = requestId;
@@ -458,19 +478,26 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     analyticsService
       .overview(request, { signal: controller.signal })
       .then((data) => {
-        if (requestId !== overviewRequestId.current) return;
+        // 卸载/取消后绝不 setState：requestId 变更或 signal 已中止都直接丢弃。
+        if (requestId !== overviewRequestId.current || controller.signal.aborted) return;
         setOverview(data);
         setOverviewStatus('ready');
       })
       .catch((err: unknown) => {
-        if (requestId !== overviewRequestId.current || isAbortError(err)) return;
+        if (
+          requestId !== overviewRequestId.current
+          || controller.signal.aborted
+          || isAnalyticsCancellation(err)
+        ) {
+          return;
+        }
         setOverviewError(toSectionError(err));
         setOverviewStatus('error');
         if (scope === 'admin') notifyStepUpExpired(err);
       });
 
     return () => controller.abort();
-  }, [overviewKey, overviewToken, scope]);
+  }, [overviewKey, overviewToken, scope, parsedScope]);
 
   const drilldownEnabled = scope === 'admin' && query.dimension !== undefined;
   const drilldownKey = drilldownEnabled
@@ -485,6 +512,7 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       setDrilldownError(null);
       return;
     }
+    if (parsedScope !== scope) return;
     const controller = new AbortController();
     const requestId = drilldownRequestId.current + 1;
     drilldownRequestId.current = requestId;
@@ -504,23 +532,32 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     analyticsService
       .drilldown(request, { signal: controller.signal })
       .then((data) => {
-        if (requestId !== drilldownRequestId.current) return;
+        if (requestId !== drilldownRequestId.current || controller.signal.aborted) return;
         setDrilldown(data);
         setDrilldownStatus('ready');
       })
       .catch((err: unknown) => {
-        if (requestId !== drilldownRequestId.current || isAbortError(err)) return;
+        if (
+          requestId !== drilldownRequestId.current
+          || controller.signal.aborted
+          || isAnalyticsCancellation(err)
+        ) {
+          return;
+        }
         setDrilldownError(toSectionError(err));
         setDrilldownStatus('error');
         notifyStepUpExpired(err);
       });
 
     return () => controller.abort();
-  }, [drilldownKey, drilldownToken, scope]);
+  }, [drilldownKey, drilldownToken, scope, parsedScope]);
 
   const setRange = useCallback(
     (range: AnalyticsRange) => {
-      if (!RANGE_VALUES.includes(range)) return;
+      if (!RANGE_VALUES.includes(range)) {
+        setUrlIssues([{ param: 'range', value: String(range), code: 'INVALID_RANGE' }]);
+        return;
+      }
       // 立即动作不丢用户刚输入、尚在防抖中的筛选。
       const pending = takePendingFilters();
       applyQuery({
@@ -544,7 +581,11 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         delete nextFilters[name];
       } else {
         const normalized = validFilterValue(name, trimmed);
-        if (normalized === null) return;
+        if (normalized === null) {
+          // 非法筛选值不静默丢弃：记录 issue，让 UI 能解释「条件没有生效」。
+          setUrlIssues([{ param: name, value: trimmed, code: 'INVALID_FILTER' }]);
+          return;
+        }
         nextFilters[name] = normalized;
         // postId 与 path 互斥（服务端 400），设置一侧时清掉另一侧。
         if (name === 'postId') delete nextFilters.path;
@@ -589,7 +630,11 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
 
   const setDimension = useCallback(
     (dimension: AnalyticsDimension) => {
-      if (scope !== 'admin' || !DIMENSION_VALUES.includes(dimension)) return;
+      if (scope !== 'admin') return;
+      if (!DIMENSION_VALUES.includes(dimension)) {
+        setUrlIssues([{ param: 'dimension', value: String(dimension), code: 'INVALID_FILTER' }]);
+        return;
+      }
       applyQuery({ dimension, page: DEFAULT_ANALYTICS_PAGE });
     },
     [applyQuery, scope],
@@ -598,7 +643,10 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const setPage = useCallback(
     (page: number) => {
       if (scope !== 'admin') return;
-      if (!Number.isInteger(page) || page < 1 || page > MAX_ANALYTICS_PAGE) return;
+      if (!Number.isInteger(page) || page < 1 || page > MAX_ANALYTICS_PAGE) {
+        setUrlIssues([{ param: 'page', value: String(page), code: 'INVALID_FILTER' }]);
+        return;
+      }
       applyQuery({ page });
     },
     [applyQuery, scope],
@@ -607,8 +655,14 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const setLimit = useCallback(
     (limit: number) => {
       if (scope !== 'admin') return;
-      if (!Number.isInteger(limit)) return;
-      applyQuery({ limit: Math.min(Math.max(limit, 1), MAX_ANALYTICS_LIMIT), page: DEFAULT_ANALYTICS_PAGE });
+      // 非法 limit（<1 / 非整数）不能静默改成 1：那会让 UI 显示的值与实际请求不一致，
+      // 用户也看不到「你的输入无效」。记录 issue 并保持原值。
+      if (!Number.isInteger(limit) || limit < 1) {
+        setUrlIssues([{ param: 'limit', value: String(limit), code: 'INVALID_FILTER' }]);
+        return;
+      }
+      // 超过上限按服务端口径截断到 100（后端不报错，前端保持同一口径）。
+      applyQuery({ limit: Math.min(limit, MAX_ANALYTICS_LIMIT), page: DEFAULT_ANALYTICS_PAGE });
     },
     [applyQuery, scope],
   );
