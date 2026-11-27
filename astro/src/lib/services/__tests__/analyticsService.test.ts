@@ -1,0 +1,457 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/**
+ * 统一分析接口的前端服务契约（Task 5）。
+ *
+ * 全部期望值来自后端真实实现 `pb_hooks/lib/analytics_query.js`
+ * 与 `scripts/test-analytics-local.mjs` 的 `[api]` 套件：
+ * - 非法 range 必须失败关闭（400 INVALID_RANGE），前端不得静默回落成 7d；
+ * - 指标 null 原样返回（能力限制 / 覆盖不足），绝不转成 0；
+ * - drilldown / export 必须显式 PB Authorization + step-up 头（raw fetch 不走 beforeSend）；
+ * - 导出读取 X-Exported-Rows / X-Truncated / Content-Disposition，缺失时是 null 而不是 0/false。
+ */
+
+const { pbState, stepUpState } = vi.hoisted(() => ({
+  pbState: { client: null as unknown },
+  stepUpState: { value: null as { credential: string; expiresAt: string } | null },
+}));
+
+vi.mock('../../pocketbase', () => ({
+  getPocketBase: () => pbState.client,
+}));
+
+vi.mock('../../admin-step-up', () => ({
+  getAdminClientSession: () => 'session-abc',
+  readAdminStepUp: () => stepUpState.value,
+}));
+
+vi.mock('../../security', () => ({
+  getBrowserFingerprint: async () => 'fingerprint-abc',
+}));
+
+import { AnalyticsRequestError, analyticsService } from '../analyticsService';
+import { isStepUpRequired } from '../../pb-error';
+import { notifyStepUpExpired } from '../../step-up-recovery';
+import type { AnalyticsOverview } from '../../analytics/types';
+
+interface FakePb {
+  sent: string[];
+  calls: { path: string; options: Record<string, unknown> }[];
+  reply: unknown;
+  fail: unknown;
+  baseUrl: string;
+  authStore: { token: string };
+  send: (path: string, options?: Record<string, unknown>) => Promise<unknown>;
+}
+
+function makeFakePb(): FakePb {
+  const fake: FakePb = {
+    sent: [],
+    calls: [],
+    reply: null,
+    fail: null,
+    baseUrl: 'http://localhost:8090',
+    authStore: { token: 'token-abc' },
+    send: (path, options = {}) => {
+      fake.sent.push(path);
+      fake.calls.push({ path, options });
+      return fake.fail ? Promise.reject(fake.fail) : Promise.resolve(fake.reply);
+    },
+  };
+  return fake;
+}
+
+const baseOverview: AnalyticsOverview = {
+  meta: {
+    range: '30d',
+    fromDay: '2026-10-29',
+    toDay: '2026-11-27',
+    from: '2026-10-28 16:00:00.000Z',
+    toExclusive: '2026-11-27 16:00:00.000Z',
+    compare: true,
+    previous: { fromDay: '2026-10-11', toDay: '2026-11-25' },
+    timezone: 'Asia/Shanghai',
+    generatedAt: '2026-11-27T01:00:00.000Z',
+    filters: {},
+    dimension: null,
+    scope: 'public',
+  },
+  coverage: {
+    mode: 'mixed-daily',
+    timezone: 'Asia/Shanghai',
+    sourceMinDay: '2026-06-30',
+    rawFromDay: '2026-08-30',
+    rawStartDay: '2026-08-30',
+    lastFinalizedDay: '2026-11-26',
+    windowStartDay: '2026-10-29',
+    windowEndDay: '2026-11-27',
+    metricEndDay: '2026-11-27',
+    coveredDays: 30,
+    missingDays: [],
+    partial: false,
+    detail: 'available',
+  },
+  metrics: {
+    pageViews: 158,
+    visitorDays: 157,
+    averageDaily: 158 / 30,
+    completeDayAverage: 153 / 29,
+    coveredDayAverage: 158 / 30,
+    todayPartial: 5,
+    interactions: 3,
+  },
+  compare: { available: true, baseline: 5, delta: 0.275, reason: null },
+  series: [{ bucket: '2026-11-27', pageViews: 5, visitorDays: 5, complete: false }],
+  countries: [{ key: 'CN', level: 'medium' }],
+  smallCountryCount: 1,
+  geo: { status: 'ready' },
+  availability: { views: true, interactions: true, geo: true },
+  topPosts: [{ key: 'p1', title: 'Fixture One', slug: 'fixture-one', views: 124, visitorDays: 123 }],
+  topReferrers: [{ key: 'https://ref-a.example', views: 90 }],
+  topDevices: null,
+};
+
+const sentQuery = (fake: FakePb, index = 0): string => {
+  const path = fake.sent[index] ?? '';
+  const at = path.indexOf('?');
+  return at === -1 ? '' : path.slice(at + 1);
+};
+
+describe('analyticsService · 请求编码与失败关闭', () => {
+  beforeEach(() => {
+    pbState.client = makeFakePb();
+    stepUpState.value = null;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('保留 90d 并编码交叉筛选（空格编码为 +）', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+
+    await analyticsService.overview({ range: '90d', filters: { postId: 'p 1', country: 'CN' }, compare: true });
+
+    expect(fake.sent[0]).toContain('/api/analytics/overview?');
+    expect(fake.sent[0]).toContain('range=90d');
+    expect(fake.sent[0]).toContain('postId=p+1');
+    expect(fake.sent[0]).toContain('country=CN');
+    expect(fake.sent[0]).toContain('compare=previous');
+    expect(fake.calls[0]?.options.method).toBe('GET');
+  });
+
+  it('缺省 range 是 30d，且默认开启环比', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+
+    await analyticsService.overview();
+
+    expect(sentQuery(fake)).toContain('range=30d');
+    expect(sentQuery(fake)).toContain('compare=previous');
+  });
+
+  it('非法 range 失败关闭，绝不静默回落成合法范围', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+
+    await expect(
+      analyticsService.overview({ range: '180d' as unknown as '30d' }),
+    ).rejects.toMatchObject({ code: 'INVALID_RANGE' });
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('未知筛选键与 postId+path 冲突都是 INVALID_FILTER', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+
+    await expect(
+      analyticsService.overview({ filters: { visitor_hash: 'abc' } as never }),
+    ).rejects.toMatchObject({ code: 'INVALID_FILTER' });
+    await expect(
+      analyticsService.overview({ filters: { postId: 'p1', path: '/about' } }),
+    ).rejects.toMatchObject({ code: 'INVALID_FILTER' });
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('overview 不允许 dimension（服务端 400 DIMENSION_REQUIRES_DRILLDOWN）', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+
+    await expect(analyticsService.overview({ dimension: 'country' })).rejects.toMatchObject({
+      code: 'INVALID_FILTER',
+    });
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('drilldown 必须显式给 dimension，并编码分页', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = { ...baseOverview, items: [], pagination: { total: 0, page: 1, limit: 20, totalPages: 0 } };
+
+    await expect(analyticsService.drilldown({})).rejects.toMatchObject({ code: 'INVALID_FILTER' });
+
+    await analyticsService.drilldown({ range: '30d', dimension: 'country', page: 2, limit: 100 });
+    expect(fake.sent[0]).toContain('/api/analytics/drilldown?');
+    expect(sentQuery(fake)).toContain('dimension=country');
+    expect(sentQuery(fake)).toContain('page=2');
+    expect(sentQuery(fake)).toContain('limit=100');
+  });
+
+  it('limit 超过上限按服务端口径截断到 100，非法页码失败关闭', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = { ...baseOverview, items: [], pagination: { total: 0, page: 1, limit: 100, totalPages: 0 } };
+
+    await analyticsService.drilldown({ dimension: 'post', limit: 500 });
+    expect(sentQuery(fake)).toContain('limit=100');
+
+    await expect(analyticsService.drilldown({ dimension: 'post', page: 0 })).rejects.toMatchObject({
+      code: 'INVALID_FILTER',
+    });
+  });
+
+  it('把 AbortSignal 透传给 PocketBase SDK', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+    const controller = new AbortController();
+
+    await analyticsService.overview({}, { signal: controller.signal });
+
+    expect(fake.calls[0]?.options.signal).toBe(controller.signal);
+  });
+
+  it('null 指标原样返回，不转成 0', async () => {
+    const fake = pbState.client as FakePb;
+    const limited: AnalyticsOverview = {
+      ...baseOverview,
+      coverage: { ...baseOverview.coverage, detail: 'CROSS_FILTER_REQUIRES_RAW', partial: true },
+      metrics: {
+        pageViews: null,
+        visitorDays: null,
+        averageDaily: null,
+        completeDayAverage: null,
+        coveredDayAverage: null,
+        todayPartial: null,
+        interactions: null,
+      },
+      compare: { available: false, baseline: null, delta: null, reason: 'RANGE_90D_NOT_COMPARABLE' },
+      series: [],
+      countries: [],
+      topPosts: [],
+      topReferrers: [],
+      topDevices: null,
+      availability: { views: true, interactions: false, geo: false },
+    };
+    fake.reply = limited;
+
+    const result = await analyticsService.overview({ range: '1y', filters: { postId: 'p1' } });
+
+    expect(result).toEqual(limited);
+    expect(result.metrics.pageViews).toBeNull();
+    expect(result.metrics.todayPartial).toBeNull();
+    expect(result.topDevices).toBeNull();
+    expect(result.compare.available).toBe(false);
+  });
+
+  it('保留服务端错误码供 UI 解释能力边界', async () => {
+    const fake = pbState.client as FakePb;
+    fake.fail = Object.assign(new Error('Request failed'), {
+      status: 403,
+      response: { code: 'ADMIN_STEP_UP_REQUIRED', detail: '' },
+      data: { code: 'ADMIN_STEP_UP_REQUIRED', detail: '' },
+    });
+
+    const error = await analyticsService.drilldown({ dimension: 'country' }).catch((err) => err);
+
+    expect(error).toBeInstanceOf(AnalyticsRequestError);
+    expect(error.code).toBe('ADMIN_STEP_UP_REQUIRED');
+    expect(error.status).toBe(403);
+    // 403 形状必须能被 notifyStepUpExpired 识别
+    expect(isStepUpRequired(error)).toBe(true);
+  });
+});
+
+describe('analyticsService.exportCsv · raw fetch 鉴权与响应头', () => {
+  interface FakeResponseInit {
+    status?: number;
+    body?: string;
+    headers?: Record<string, string>;
+  }
+
+  function fakeResponse(init: FakeResponseInit = {}) {
+    const status = init.status ?? 200;
+    const headerMap = new Map(
+      Object.entries(init.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+    );
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (name: string) => headerMap.get(name.toLowerCase()) ?? null },
+      text: async () => init.body ?? '',
+      blob: async () => new Blob([init.body ?? ''], { type: 'text/csv' }),
+    };
+  }
+
+  const fetchMock = vi.fn();
+  const downloadSpies = {
+    createObjectURL: vi.fn(() => 'blob:analytics'),
+    revokeObjectURL: vi.fn(),
+    click: vi.fn(),
+  };
+
+  beforeEach(() => {
+    pbState.client = makeFakePb();
+    stepUpState.value = { credential: 'stepup-cred-1', expiresAt: '2099-01-01T00:00:00.000Z' };
+    fetchMock.mockReset();
+    downloadSpies.createObjectURL.mockClear();
+    downloadSpies.revokeObjectURL.mockClear();
+    downloadSpies.click.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: downloadSpies.createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: downloadSpies.revokeObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      downloadSpies.click();
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('显式补齐 beforeSend 才有的鉴权头，并追加 _ts', async () => {
+    fetchMock.mockResolvedValue(
+      fakeResponse({
+        body: 'dimension,key,label,views,visitorDays\ncountry,CN,CN,124,123\n',
+        headers: {
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': 'attachment; filename="analytics-30d-20261127.csv"',
+          'x-exported-rows': '4',
+          'x-truncated': 'false',
+        },
+      }),
+    );
+
+    const result = await analyticsService.exportCsv({ range: '30d', dimension: 'country' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('http://localhost:8090/api/analytics/export?');
+    expect(url).toContain('range=30d');
+    expect(url).toContain('dimension=country');
+    expect(url).toContain('_ts=');
+
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('token-abc');
+    expect(headers['X-Admin-Session']).toBe('session-abc');
+    expect(headers['X-Browser-Fingerprint']).toBe('fingerprint-abc');
+    expect(headers['X-Admin-Step-Up']).toBe('stepup-cred-1');
+    expect(headers['X-Requested-With']).toBe('XMLHttpRequest');
+    expect(typeof headers['X-Auth-Client-Time']).toBe('string');
+    expect(Number.isNaN(Date.parse(headers['X-Auth-Client-Time']))).toBe(false);
+    expect(init.method).toBe('GET');
+
+    expect(result.filename).toBe('analytics-30d-20261127.csv');
+    expect(result.rows).toBe(4);
+    expect(result.truncated).toBe(false);
+    expect(downloadSpies.createObjectURL).toHaveBeenCalledTimes(1);
+    expect(downloadSpies.click).toHaveBeenCalledTimes(1);
+  });
+
+  it('没有 step-up 时不发 X-Admin-Step-Up（403 可由服务端给出可恢复状态）', async () => {
+    stepUpState.value = null;
+    fetchMock.mockResolvedValue(fakeResponse({ headers: { 'x-exported-rows': '0' } }));
+
+    await analyticsService.exportCsv({ dimension: 'post' });
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    const headers = init.headers as Record<string, string>;
+    expect(headers['X-Admin-Step-Up']).toBeUndefined();
+    expect(headers['X-Admin-Session']).toBe('session-abc');
+  });
+
+  it('截断导出暴露真实行数与 truncated 标记，而不是无限文件', async () => {
+    fetchMock.mockResolvedValue(
+      fakeResponse({
+        headers: { 'x-exported-rows': '10000', 'x-truncated': 'true' },
+      }),
+    );
+
+    const result = await analyticsService.exportCsv({ range: '30d', dimension: 'path' });
+
+    expect(result.rows).toBe(10000);
+    expect(result.truncated).toBe(true);
+  });
+
+  it('跨源拿不到响应头时是 null，不是 0 / false', async () => {
+    fetchMock.mockResolvedValue(fakeResponse({ body: 'dimension,key\n' }));
+
+    const result = await analyticsService.exportCsv({ range: '30d', dimension: 'post' });
+
+    expect(result.rows).toBeNull();
+    expect(result.truncated).toBeNull();
+    expect(result.filename).toBe('analytics-30d.csv');
+  });
+
+  it('403 step-up 过期时不触发下载，且错误形状可通知重验', async () => {
+    const dispatch = vi.spyOn(window, 'dispatchEvent');
+    fetchMock.mockResolvedValue(
+      fakeResponse({
+        status: 403,
+        body: JSON.stringify({ code: 'ADMIN_STEP_UP_REQUIRED', detail: '' }),
+      }),
+    );
+
+    const error = await analyticsService.exportCsv({ dimension: 'country' }).catch((err) => err);
+
+    expect(error).toBeInstanceOf(AnalyticsRequestError);
+    expect(error.status).toBe(403);
+    expect(error.code).toBe('ADMIN_STEP_UP_REQUIRED');
+    expect(isStepUpRequired(error)).toBe(true);
+    expect(notifyStepUpExpired(error)).toBe(true);
+    expect(dispatch).toHaveBeenCalled();
+    expect(downloadSpies.createObjectURL).not.toHaveBeenCalled();
+    expect(downloadSpies.click).not.toHaveBeenCalled();
+  });
+
+  it('导出错误解析 JSON code（401 匿名 / 400 参数）', async () => {
+    fetchMock.mockResolvedValueOnce(
+      fakeResponse({ status: 401, body: JSON.stringify({ code: 'UNAUTHORIZED', detail: '' }) }),
+    );
+    const unauthorized = await analyticsService.exportCsv({ dimension: 'country' }).catch((err) => err);
+    expect(unauthorized.code).toBe('UNAUTHORIZED');
+    expect(unauthorized.status).toBe(401);
+
+    fetchMock.mockResolvedValueOnce(
+      fakeResponse({ status: 400, body: JSON.stringify({ code: 'INVALID_FILTER', detail: 'DIMENSION_REQUIRED' }) }),
+    );
+    const invalid = await analyticsService.exportCsv({ dimension: 'country' }).catch((err) => err);
+    expect(invalid.code).toBe('INVALID_FILTER');
+    expect(invalid.detail).toBe('DIMENSION_REQUIRED');
+  });
+
+  it('下载完成后 revoke object URL，避免内存泄漏', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue(fakeResponse({ headers: { 'x-exported-rows': '4' } }));
+
+    await analyticsService.exportCsv({ dimension: 'country' });
+    expect(downloadSpies.revokeObjectURL).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(downloadSpies.revokeObjectURL).toHaveBeenCalledWith('blob:analytics');
+  });
+
+  it('导出参数非法时在发请求前失败关闭', async () => {
+    await expect(analyticsService.exportCsv({ dimension: 'nope' as never })).rejects.toMatchObject({
+      code: 'INVALID_FILTER',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
