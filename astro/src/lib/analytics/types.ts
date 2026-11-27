@@ -387,6 +387,54 @@ export function isCountryRegionConsistent(filters: AnalyticsFilters): boolean {
 }
 
 /**
+ * 维度 / 筛选冲突表 —— 逐条镜像服务端 `analytics_query.js` 的
+ * `DIMENSION_FILTER_CONFLICTS`（URL 解析与 `setDimension` 共用同一张表，
+ * 两处规则不会漂移）。
+ *
+ * 只有对象分区（post / path）互斥：country / region / referrer / device 维度
+ * 与 postId / path 是**合法交叉筛选**（「某篇文章按国家下钻」依赖它），
+ * 所以「维度不是 path」并不等于要删掉 path——那会破坏交叉筛选能力。
+ */
+export const DIMENSION_FILTER_CONFLICTS = [
+  { dimension: 'path', filter: 'postId' },
+  { dimension: 'post', filter: 'path' },
+] as const satisfies ReadonlyArray<{
+  dimension: AnalyticsDimension;
+  filter: AnalyticsFilterName;
+}>;
+
+/** 新维度下必须丢弃的筛选（服务端对组合直接 400，前端提前失败关闭）。 */
+export function dimensionFilterConflicts(
+  dimension: AnalyticsDimension | undefined,
+  filters: AnalyticsFilters,
+): AnalyticsFilterName[] {
+  if (!dimension) return [];
+  const conflicts: AnalyticsFilterName[] = [];
+  for (const rule of DIMENSION_FILTER_CONFLICTS) {
+    if (rule.dimension !== dimension) continue;
+    if (filters[rule.filter] !== undefined) conflicts.push(rule.filter);
+  }
+  return conflicts;
+}
+
+/**
+ * `compare` 的 URL 口径：默认开启（`DEFAULT_ANALYTICS_COMPARE`），
+ * 只有显式 `0` / `false` 才是关闭；`1` / `true` 也是合法写法（Task 9 canonical
+ * `/admin/insights?...&compare=1`）。未知值返回 `null`，由调用方丢弃并记录 issue。
+ */
+export const ANALYTICS_COMPARE_ON_VALUES = ['1', 'true', 'on', 'previous'] as const;
+export const ANALYTICS_COMPARE_OFF_VALUES = ['0', 'false', 'off'] as const;
+
+export function normalizeAnalyticsCompareValue(value: string): boolean | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim().toLowerCase();
+  if (!text) return null;
+  if ((ANALYTICS_COMPARE_ON_VALUES as readonly string[]).includes(text)) return true;
+  if ((ANALYTICS_COMPARE_OFF_VALUES as readonly string[]).includes(text)) return false;
+  return null;
+}
+
+/**
  * 识别「取消」而不是「网络失败」。
  *
  * PocketBase SDK 的 `ClientResponseError` 用 `isAbort` 表示取消；
