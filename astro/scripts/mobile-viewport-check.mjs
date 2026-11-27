@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:4321';
-const ROUTES = ['/', '/posts', '/login', '/tags', '/forgot-password', '/reset-password', '/confirm-email-change', '/account/email-change'];
+// /stats 是观测站：地图 + 热度排行 + 趋势等价表在窄屏最容易横向溢出，必须进巡检。
+const ROUTES = ['/', '/posts', '/stats', '/login', '/tags', '/forgot-password', '/reset-password', '/confirm-email-change', '/account/email-change'];
 const VIEWPORTS = [
   { name: '320x568', width: 320, height: 568 },
   { name: '360x740', width: 360, height: 740 },
