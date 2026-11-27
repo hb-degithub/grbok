@@ -154,11 +154,32 @@ export function metricCaption(key: MetricKey): string {
   }
 }
 
+/** 环比被用户/URL 主动关闭时的固定文案；不能与「暂无可比历史」混用。 */
+export const COMPARE_DISABLED_TEXT = '环比已关闭';
+
+export interface CompareTextOptions {
+  /**
+   * 环比开关状态（`useAnalytics().query.compare`）。
+   *
+   * `false` 表示用户或 canonical URL 主动关了环比：服务端此时返回
+   * `compare.available=false, reason=null`，若复用「暂无可比历史」就会把
+   * 「我关掉了这个计算」误报成「没有历史数据」。UI 必须传这个值。
+   */
+  enabled?: boolean;
+}
+
 /**
  * 环比文案。不可比时统一「暂无可比历史」，绝不显示 0% / +0。
  * 可比时给出完整日基线与绝对日均差（服务端 delta = completeDayAverage - baseline）。
+ *
+ * `enabled === false`（主动关闭）优先于服务端不可比原因：关闭是我们自己不发
+ * `compare` 参数，不是数据缺失。
  */
-export function compareText(compare: AnalyticsCompare | null | undefined): string {
+export function compareText(
+  compare: AnalyticsCompare | null | undefined,
+  options: CompareTextOptions = {},
+): string {
+  if (options.enabled === false) return COMPARE_DISABLED_TEXT;
   if (!compare || compare.available !== true) return '暂无可比历史';
   const delta = formatSigned(compare.delta);
   const baseline = formatAverage(compare.baseline);
