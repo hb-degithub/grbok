@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useId, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import CountUp from '../reactbits/CountUp';
 import { fadeUp, staggerContainer } from '../../lib/motion';
@@ -142,22 +142,75 @@ function capabilityText(detail: string | null | undefined): string {
 }
 
 /**
- * 上一周期逐日序列 → 按当前「完整日」等长裁剪。
+ * 环比开关跟着屏上的数据走。
+ *
+ * `overview.meta.compare` 是这份 payload 的真实口径（服务端按请求回显）；
+ * 刚改 URL 的 compare 时 hook 仍保留旧数据，此刻用地址栏的值会把旧 payload
+ * 说成新开关（「标签配错数据」）。因此 meta 有布尔值就用它，没有（旧版响应）
+ * 才退回请求范围。
+ */
+function displayCompareOf(
+  overview: AnalyticsOverview | null,
+  requestedCompare: boolean,
+): boolean {
+  const metaCompare = overview?.meta?.compare;
+  return typeof metaCompare === 'boolean' ? metaCompare : requestedCompare;
+}
+
+/**
+ * 上一周期逐日序列 → 按当前「完整日」等长裁剪，并给出页面级补充说明。
  *
  * 服务端 `previousSeries` 可能与当前窗口完整日数不同（例如今天尚未日结），
  * TrendPanel 要求严格等长；这里只做等长裁剪，不做补零、不做跨源拼接。
  * 裁剪后仍由 TrendPanel 校验粒度、顺序与是否重叠。
+ *
+ * 说明只在「页面知道而趋势卡不知道」时给出：
+ * - `compare=0`：趋势卡自己会说「环比已关闭」，页面不再多说；
+ * - 当前序列没有完整日：趋势卡自己会说「当前序列没有完整日可比较」，
+ *   页面绝不能再写成「本次响应没有序列」（那是另一件事实）；
+ * - 服务端已判定本轮不可比（90d / 1y / all 或上一窗口未覆盖）：指标卡与趋势卡
+ *   都说「暂无可比历史」，页面不再补充序列说明——否则会把「范围不可比」说成
+ *   「序列缺失」，还会错误引用并不存在的环比数字；
+ * - 响应说「可比」却缺少 / 短于当前完整日的序列：这才是页面该补充的事实。
  */
-function comparisonSeriesOf(overview: AnalyticsOverview | null): AnalyticsSeriesPoint[] | undefined {
-  const previous = overview?.previousSeries;
-  if (!Array.isArray(previous) || previous.length === 0) return undefined;
-  const completeCount = (overview?.series ?? []).filter((point) => point?.complete !== false).length;
-  if (completeCount === 0) return undefined;
+interface ComparisonSeriesView {
+  series: AnalyticsSeriesPoint[] | undefined;
+  note: string | null;
+}
+
+function comparisonSeriesOf(
+  overview: AnalyticsOverview | null,
+  compareEnabled: boolean,
+): ComparisonSeriesView {
+  // 主动关闭：请求根本没问环比，说明「响应没有序列」就是假的。
+  if (!compareEnabled) return { series: undefined, note: null };
+
+  const currentSeries = overview?.series ?? [];
+  const completeCount = currentSeries.filter((point) => point?.complete !== false).length;
+  if (completeCount === 0) return { series: undefined, note: null };
+
+  // 服务端已判定「本轮不可比」（90d / 按月 / 上一窗口未覆盖）：指标卡与趋势卡
+  // 都说「暂无可比历史」，页面不能再把它解释成「响应缺序列」。
+  if (overview?.compare?.available !== true) return { series: undefined, note: null };
+
+  const previous = overview.previousSeries;
+  if (!Array.isArray(previous) || previous.length === 0) {
+    return {
+      series: undefined,
+      note: '本次响应没有可用的上一周期逐日序列，趋势卡暂不绘制对比虚线；环比仍以上方指标卡的完整日日均差为准。',
+    };
+  }
+
   const sorted = [...previous]
     .filter((point) => point && typeof point.bucket === 'string')
     .sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0));
-  if (sorted.length < completeCount) return undefined;
-  return sorted.slice(sorted.length - completeCount);
+  if (sorted.length < completeCount) {
+    return {
+      series: undefined,
+      note: `本次响应的上一周期逐日序列只有 ${sorted.length} 天，少于当前完整日数（${completeCount}），趋势卡暂不绘制对比虚线。`,
+    };
+  }
+  return { series: sorted.slice(sorted.length - completeCount), note: null };
 }
 
 function ReadoutsSkeleton() {
@@ -222,6 +275,45 @@ function GeoSkeleton() {
   );
 }
 
+/**
+ * 能力限制下的地理区块：保留模块位，但绝不渲染「当前范围无地理数据」。
+ *
+ * 服务端在 `POLICY_LIMITED` / `CROSS_FILTER_REQUIRES_RAW` 早退时只给
+ * `geo.status = 'empty'` 与空国家列表，那会被读成「这个范围真的没人访问」。
+ * 这里按不可用展示，并说明是能力限制、不是没有访问，也不是加载失败。
+ */
+function GeoCapabilitySection({ note }: { note: string }) {
+  const headingId = useId();
+  return (
+    <section
+      role="region"
+      aria-label="全球足迹"
+      aria-labelledby={headingId}
+      data-testid="geo-capability"
+      data-status="unavailable"
+      className={`${PANEL} p-4 sm:p-6`}
+    >
+      <div className={PANEL_HEAD}>
+        <div>
+          <h3 id={headingId} className="m-0 text-base font-semibold tracking-tight text-[var(--sf-ink)]">
+            全球足迹
+          </h3>
+          <p className="mt-1.5 text-xs text-[var(--sf-ink-2)]">每一次到访，都在这里留下坐标。</p>
+        </div>
+      </div>
+      <div
+        role="status"
+        className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-4 py-10 text-center"
+      >
+        <p className="m-0 text-sm font-medium text-[var(--sf-ink)]">地理分布未在此范围提供</p>
+        <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-[var(--sf-ink-2)]">
+          {note} 这不是该范围没有访问，也不是加载失败。
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function RankedSkeleton({ title }: { title: string }) {
   return (
     <div className={`${PANEL} p-5`} aria-hidden="true">
@@ -275,13 +367,28 @@ function PublicObservatory() {
   const capabilityLimited =
     coverage?.detail === 'POLICY_LIMITED' || coverage?.detail === 'CROSS_FILTER_REQUIRES_RAW';
   const capabilityNote = capabilityText(coverage?.detail);
-  const compareSeries = comparisonSeriesOf(overview);
+  /**
+   * 环比开关跟屏上的数据走（`meta.compare`），没有 meta 才用地址栏。
+   * 指标卡与趋势卡必须用同一个值，否则同一页会出现两种说法。
+   */
+  const compareEnabled = displayCompareOf(overview, query.compare);
+  const { series: compareSeries, note: compareNote } = useMemo(
+    () => comparisonSeriesOf(overview, compareEnabled),
+    [overview, compareEnabled],
+  );
 
   const geoStatus = (() => {
     if (errorOnly) return 'error';
     const status = overview?.geo?.status;
     return typeof status === 'string' && GEO_STATUSES.has(status) ? status : 'ready';
   })();
+  /**
+   * 能力限制 + 空国家列表：服务端只给 `geo.status = 'empty'`，那会被读成
+   * 「这个范围确实没人访问」。改为按不可用展示，保留模块位并解释能力边界，
+   * 绝不构造「普通无数据」的假象（也不是未启用 GeoIP，更不是加载失败）。
+   */
+  const geoCapabilityLimited =
+    capabilityLimited && !errorOnly && (overview?.countries ?? []).length === 0;
 
   const generated = overview ? formatGeneratedAt(overview.meta?.generatedAt, coverage?.timezone) : null;
   const windowLabel = windowLabelOf(overview) ?? (loading ? '加载中…' : '窗口不可用');
@@ -311,11 +418,16 @@ function PublicObservatory() {
   );
 
   // 能力限制优先于「不可用」：不能把服务端明确的能力边界说成失败重试。
+  // 注意：`POLICY_LIMITED` / `CROSS_FILTER_REQUIRES_RAW` 早退时服务端仍报
+  // `availability.views = true`，但排行与地理是空的——因此这里按 `detail` 渲染说明，
+  // 不能只在 views=false 时才解释（否则 views=true 会把能力限制伪装成正常空数据）。
   const viewsUnavailableText = capabilityLimited
-    ? `浏览指标不可用：${capabilityNote}，无需重试`
+    ? viewsUnavailable
+      ? `浏览指标不可用：${capabilityNote}`
+      : `数据能力受限：${capabilityNote}；浏览总量仍可用，内容排行与地理分布在该范围不提供`
     : sectionUnavailableText('views');
   const interactionsUnavailableText = capabilityLimited
-    ? `互动指标不可用：${capabilityNote}，无需重试`
+    ? `互动指标不可用：${capabilityNote}`
     : sectionUnavailableText('interactions');
   const viewsEmptyText = capabilityLimited
     ? capabilityNote
@@ -430,8 +542,9 @@ function PublicObservatory() {
           coverage={overview.coverage}
           // 标签跟数据范围走：更新中仍显示旧数据的「近 30 天」，不提前换成新范围。
           range={dataRange}
-          // 公开页也可能从 canonical 链接带 compare=0：必须显示「环比已关闭」。
-          compareEnabled={query.compare}
+          // 标签跟数据走：`meta.compare` 才是这份 payload 的环比口径，
+          // 只有旧版响应没有该字段时才退回地址栏。compare=0 显示「环比已关闭」。
+          compareEnabled={compareEnabled}
         />
       ) : (
         <section
@@ -446,7 +559,7 @@ function PublicObservatory() {
         </section>
       )}
 
-      {viewsUnavailable ? (
+      {capabilityLimited || viewsUnavailable ? (
         <p
           data-testid={capabilityLimited ? 'views-capability' : 'views-unavailable'}
           role="status"
@@ -473,6 +586,8 @@ function PublicObservatory() {
           series={overview?.series ?? []}
           compareSeries={compareSeries}
           coverage={coverage}
+          // 与指标卡同一个开关：false 时趋势卡说「环比已关闭」，不说「暂无可比历史」。
+          compareEnabled={compareEnabled}
           // 更新中保留旧趋势表（TrendPanel 不退回骨架），只用 busy 标记刷新。
           loading={updating}
           error={errorOnly ? overviewError : null}
@@ -480,16 +595,20 @@ function PublicObservatory() {
         />
       )}
 
-      {/* 服务端给了序列就画虚线（TrendPanel 自己校验对齐）；没给才解释「本次没有」。 */}
-      {overview?.compare?.available && !compareSeries ? (
+      {/* 响应说「可比」但没给出能对齐的序列时，页面补充这条数据层事实；
+          当前序列没有完整日 / 环比已关闭两种情况由趋势卡自己解释，页面不重复。 */}
+      {compareNote ? (
         <p data-testid="compare-note" className="m-0 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
-          本次响应没有可用的上一周期逐日序列，趋势卡暂不绘制对比虚线；环比仍以上方指标卡的完整日日均差为准。
+          {compareNote}
         </p>
       ) : null}
 
-      {/* 3. 全球足迹：地图 + 国家 / 地区热度排行，四种状态都保留区块 */}
+      {/* 3. 全球足迹：地图 + 国家 / 地区热度排行，各种状态都保留区块；
+          能力限制下按「不可用/限制」展示，而不是「当前范围无地理数据」。 */}
       {loading ? (
         <GeoSkeleton />
+      ) : geoCapabilityLimited ? (
+        <GeoCapabilitySection note={capabilityNote} />
       ) : (
         <GeoObservatory
           countries={overview?.countries ?? []}

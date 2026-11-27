@@ -476,7 +476,7 @@ describe('TrendPanel', () => {
     expect(screen.getByText(/天数与当前周期不一致/)).toBeTruthy();
   });
 
-  it('honours an explicit compareEnabled={false}', () => {
+  it('honours an explicit compareEnabled={false}: 环比已关闭，不再说暂无可比历史', () => {
     render(
       <TrendPanel
         series={[point('2026-11-24', 4), point('2026-11-25', 6)]}
@@ -486,8 +486,15 @@ describe('TrendPanel', () => {
         onRetry={vi.fn()}
       />,
     );
-    expect(screen.getByText('暂无可比历史')).toBeTruthy();
-    expect(screen.getByText(/对比已关闭/)).toBeTruthy();
+
+    // 主动关闭不是「没有历史」：两种文案不能同时出现。
+    const disabled = screen.getByTestId('trend-compare-disabled').textContent ?? '';
+    expect(disabled).toContain('环比已关闭');
+    expect(disabled).toContain('未请求环比');
+    expect(screen.queryByText('暂无可比历史')).toBeNull();
+    expect(screen.queryByText(/对比已关闭/)).toBeNull();
+    // 关闭时不渲染对比列。
+    expect(screen.queryByRole('columnheader', { name: /上一周期浏览量/ })).toBeNull();
   });
 
   it('names the table and chart with daily granularity', async () => {
