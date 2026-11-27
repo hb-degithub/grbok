@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  COMPARE_DISABLED_TEXT,
   UNKNOWN_VALUE,
   analyticsErrorText,
   formatBucketLabel,
@@ -68,6 +69,12 @@ interface RowBounds {
 
 interface ComparisonState {
   enabled: boolean;
+  /**
+   * 本次查询是否请求了环比。`false` 表示调用方/URL 主动关闭（compare=0）：
+   * 这不是「没有可比历史」，页面必须说「环比已关闭」，否则会把用户的主动关闭
+   * 误报成数据缺失。
+   */
+  requested: boolean;
   reason: string;
   /** 与当前比较段逐位对应的上一周期点。 */
   points: AnalyticsSeriesPoint[] | null;
@@ -198,12 +205,14 @@ function resolveComparison(args: {
   const { compareEnabled, coverage, rows, compareSeries, granularity } = args;
   const disabled = (reason: string): ComparisonState => ({
     enabled: false,
+    // 只有调用方显式关闭才把「暂无可比历史」换成「环比已关闭」。
+    requested: compareEnabled,
     reason,
     points: null,
     indexByBucket: new Map(),
   });
 
-  if (!compareEnabled) return disabled('对比已关闭');
+  if (!compareEnabled) return disabled('本次查询未请求环比');
   const missingDays = coverage?.missingDays ?? [];
   if (missingDays.length > 0) return disabled('当前范围存在缺日结日期，无法对齐上一周期');
   if (rows.length === 0) return disabled('没有可用的当前周期数据');
@@ -216,7 +225,8 @@ function resolveComparison(args: {
   }
 
   const comparable = rows.filter((row) => row.complete);
-  if (comparable.length === 0) return disabled('当前周期尚无可比较的完整日');
+  // 与页面/夹具措辞一致：当前序列没有完整日可比较，而不是「上一周期没有数据」。
+  if (comparable.length === 0) return disabled('当前序列没有完整日可比较');
 
   const sortedCompare = compareSeries ? [...compareSeries].sort(byBucket) : [];
   if (sortedCompare.length === 0) return disabled('没有可用的上一周期数据');
@@ -233,6 +243,7 @@ function resolveComparison(args: {
 
   return {
     enabled: true,
+    requested: true,
     reason: '',
     points: sortedCompare,
     indexByBucket: new Map(comparable.map((row, index) => [row.bucket, index])),
@@ -670,9 +681,19 @@ export default function TrendPanel({
                   ? `对比仅使用完整${dayGranularity ? '自然日' : '月份'}，未日结日期不参与`
                   : `上一周期为完整${dayGranularity ? '自然日' : '月份'}，虚线仅作形状参照`}
               </span>
-            ) : (
+            ) : comparison.requested ? (
               <span className="flex flex-wrap items-baseline gap-2">
                 <b className="font-medium text-[var(--sf-ink-2)]">暂无可比历史</b>
+                <span>（{comparison.reason}）</span>
+              </span>
+            ) : (
+              // 主动关闭（compare=0）与「没有历史」是两件事：不能同时出现
+              // 「暂无可比历史」，否则就是把用户的主动关闭说成数据缺失。
+              <span
+                data-testid="trend-compare-disabled"
+                className="flex flex-wrap items-baseline gap-2"
+              >
+                <b className="font-medium text-[var(--sf-ink-2)]">{COMPARE_DISABLED_TEXT}</b>
                 <span>（{comparison.reason}）</span>
               </span>
             )}

@@ -597,8 +597,22 @@ function statsPreviousBuckets(days: number) {
   });
 }
 
-/** 与服务端 `buildPayload` 同形的公开 overview，窗口随 range 真实变化。 */
-export function statsOverview(range: StatsRange = '30d'): Record<string, unknown> {
+/** 与服务端 `buildPayload` 同形的公开 overview，窗口与环比资格随 range 真实变化。 */
+export interface StatsOverviewOptions {
+  /**
+   * 请求是否带 compare（服务端 `meta.compare = query.compare === true`）。
+   *
+   * 后端只在 7 / 30 天产生环比：90d 与 1y/all 即使请求 compare 也返回
+   * `available:false` + `previousSeries:[]`；`compare=false` 时 reason 为 null。
+   */
+  compare?: boolean;
+}
+
+export function statsOverview(
+  range: StatsRange = '30d',
+  options: StatsOverviewOptions = {},
+): Record<string, unknown> {
+  const compareRequested = options.compare !== false;
   const monthly = range === '1y' || range === 'all';
   const days = range === '7d' ? 7 : range === '90d' ? 90 : 30;
   const series = monthly
@@ -607,8 +621,23 @@ export function statsOverview(range: StatsRange = '30d'): Record<string, unknown
         { bucket: '2026-11', pageViews: 620, visitorDays: 310, complete: false },
       ]
     : statsDayBuckets(days);
-  // 1y/all 不提供环比（服务端返回 []），日粒度与当前完整日等长。
-  const previousSeries = monthly ? [] : statsPreviousBuckets(days);
+  const comparable = compareRequested && !monthly && range !== '90d';
+  // 上一周期逐日序列：只有真的产生 baseline 时才给，且与当前完整日等长。
+  const previousSeries = comparable ? statsPreviousBuckets(days) : [];
+  const compare = comparable
+    ? { available: true, baseline: 39.9, delta: 1.3, reason: null }
+    : {
+        available: false,
+        baseline: null,
+        delta: null,
+        reason: !compareRequested
+          ? null
+          : monthly
+            ? 'RANGE_NOT_COMPARABLE'
+            : range === '90d'
+              ? 'RANGE_90D_NOT_COMPARABLE'
+              : 'PREVIOUS_WINDOW_NOT_COVERED',
+      };
   const windowStartDay = series[0]!.bucket;
   return {
     meta: {
@@ -617,7 +646,7 @@ export function statsOverview(range: StatsRange = '30d'): Record<string, unknown
       toDay: STATS_END_DAY,
       from: `${windowStartDay}T00:00:00.000Z`,
       toExclusive: `${STATS_END_DAY}T00:00:00.000Z`,
-      compare: true,
+      compare: compareRequested,
       previous: previousSeries.length
         ? { fromDay: previousSeries[0]!.bucket, toDay: previousSeries[previousSeries.length - 1]!.bucket }
         : null,
@@ -651,7 +680,7 @@ export function statsOverview(range: StatsRange = '30d'): Record<string, unknown
       todayPartial: 3,
       interactions: 12,
     },
-    compare: { available: true, baseline: 39.9, delta: 1.3, reason: null },
+    compare,
     series,
     previousSeries,
     countries: [
@@ -675,9 +704,18 @@ export function statsOverview(range: StatsRange = '30d'): Record<string, unknown
   };
 }
 
-export async function mockAnalyticsOverview(page: Page, range: StatsRange = '30d') {
+export async function mockAnalyticsOverview(
+  page: Page,
+  range: StatsRange = '30d',
+  options: StatsOverviewOptions = {},
+) {
   await page.route(ANALYTICS_OVERVIEW_ROUTE, (route) =>
-    route.fulfill({ status: 200, headers: STATS_HEADERS, body: JSON.stringify(statsOverview(range)) }));
+    route.fulfill({
+      status: 200,
+      headers: STATS_HEADERS,
+      body: JSON.stringify(statsOverview(range, options)),
+    }),
+  );
 }
 
 /** 最小世界地图替身：只保留排行里出现的三个国家要素。 */

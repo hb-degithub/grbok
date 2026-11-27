@@ -501,7 +501,7 @@ describe('StatsDashboard · 公开观测站', () => {
     expect(screen.getByTestId('observatory').getAttribute('aria-busy')).toBe('false');
   });
 
-  it('compare=0 的公开链接显示「环比已关闭」，而不是「暂无可比历史」', async () => {
+  it('compare=0 时整页口径一致：指标卡与趋势卡都说「环比已关闭」，不出现「暂无可比历史」', async () => {
     window.history.replaceState(null, '', '/stats?compare=0');
     const base = overviewFor('30d');
     overviewMock.mockReset();
@@ -509,16 +509,65 @@ describe('StatsDashboard · 公开观测站', () => {
       ...base,
       meta: { ...base.meta, compare: false },
       compare: { available: false, baseline: null, delta: null, reason: null },
+      previousSeries: [],
     });
 
     render(<StatsDashboard />);
     await screen.findByTestId('metric-readouts');
 
-    // 关闭状态必须真的进请求（不发 compare），且 UI 不把它说成缺历史。
+    // 关闭状态必须真的进请求（不发 compare）。
     expect(lastRequest().compare).toBe(false);
-    const compareLine = screen.getByTestId('metric-compare').textContent ?? '';
-    expect(compareLine).toBe('环比已关闭');
-    expect(compareLine).not.toContain('暂无可比历史');
+
+    // 指标卡与趋势卡必须同一个口径。
+    expect(screen.getByTestId('metric-compare').textContent).toBe('环比已关闭');
+    expect(screen.getByTestId('trend-compare-disabled').textContent).toContain('环比已关闭');
+
+    // 主动关闭 ≠ 没有历史：整页任何位置都不许出现「暂无可比历史」。
+    expect(document.body.textContent ?? '').not.toContain('暂无可比历史');
+    expect(screen.queryByTestId('compare-note')).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: /上一周期浏览量/ })).toBeNull();
+  });
+
+  it('URL 把 compare 改成 0 时，屏上旧 payload 仍按自己的 meta.compare 标注', async () => {
+    const pending = deferred<AnalyticsOverview>();
+    let call = 0;
+    overviewMock.mockReset();
+    overviewMock.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve(overviewFor('30d'));
+      return pending.promise;
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+    expect(screen.getByTestId('metric-compare').textContent).toContain('较上一完整周期');
+
+    await act(async () => {
+      window.history.pushState(null, '', '/stats?compare=0');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await waitFor(() => expect(lastRequest().compare).toBe(false));
+
+    // hook 仍显示 compare=1 的旧 payload：标签跟数据走，不能提前说「已关闭」。
+    expect(screen.getByTestId('metric-compare').textContent).toContain('较上一完整周期');
+    expect(screen.getByRole('columnheader', { name: /上一周期浏览量/ })).toBeTruthy();
+
+    const off = overviewFor('30d');
+    await act(async () => {
+      pending.resolve({
+        ...off,
+        meta: { ...off.meta, compare: false },
+        compare: { available: false, baseline: null, delta: null, reason: null },
+        previousSeries: [],
+      });
+      await pending.promise;
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('metric-compare').textContent).toBe('环比已关闭'),
+    );
+    expect(screen.getByTestId('trend-compare-disabled').textContent).toContain('环比已关闭');
+    expect(screen.queryByRole('columnheader', { name: /上一周期浏览量/ })).toBeNull();
   });
 
   it('coverage.detail=POLICY_LIMITED 时给出能力说明，不当作空数据或失败重试', async () => {
@@ -616,5 +665,128 @@ describe('StatsDashboard · 公开观测站', () => {
     // TrendPanel 自己说明没有可用的上一周期数据，而不是画一条假虚线。
     expect(screen.getByText('暂无可比历史')).toBeTruthy();
     expect(screen.queryByRole('columnheader', { name: /上一周期浏览量/ })).toBeNull();
+  });
+
+  it('previousSeries 存在但当前没有完整日时，说「当前序列没有完整日」，不是响应无序列', async () => {
+    const base = overviewFor('30d');
+    overviewMock.mockReset();
+    overviewMock.mockResolvedValue({
+      ...base,
+      // 只有今天这一条尚未日结的记录：当前完整日数 = 0。
+      series: [{ bucket: END_DAY, pageViews: 1, visitorDays: 1, complete: false }],
+      previousSeries: previousDaySeries(30),
+      coverage: { ...base.coverage, windowStartDay: END_DAY, coveredDays: 1 },
+      meta: { ...base.meta, fromDay: END_DAY },
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    // 序列在响应里，只是没有完整日：页面不能说成「本次响应没有序列」。
+    expect(screen.getByText(/当前序列没有完整日可比较/)).toBeTruthy();
+    expect(document.body.textContent ?? '').not.toContain('本次响应没有可用的上一周期逐日序列');
+    expect(screen.queryByTestId('compare-note')).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: /上一周期浏览量/ })).toBeNull();
+  });
+
+  it('90d 服务端判定不可比时只说「暂无可比历史」，不补充「响应缺序列」', async () => {
+    const base = overviewFor('90d');
+    overviewMock.mockReset();
+    overviewMock.mockResolvedValue({
+      ...base,
+      // 真实 90d 早退形状：请求了 compare，但范围不可比 → 没有 baseline，也没有序列。
+      compare: {
+        available: false,
+        baseline: null,
+        delta: null,
+        reason: 'RANGE_90D_NOT_COMPARABLE',
+      },
+      previousSeries: [],
+      meta: { ...base.meta, compare: true, previous: null },
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    expect(screen.getByTestId('metric-compare').textContent).toBe('暂无可比历史');
+    // 范围不可比 ≠ 响应缺序列：页面不能再补一条「本次响应没有序列」的说明
+    // （那条说明还会引用并不存在的环比数字）。
+    expect(screen.queryByTestId('compare-note')).toBeNull();
+    expect(document.body.textContent ?? '').not.toContain('本次响应没有可用的上一周期逐日序列');
+    expect(screen.queryByRole('columnheader', { name: /上一周期浏览量/ })).toBeNull();
+  });
+
+  it('能力限制下 views=true 也说明能力边界，地理按不可用展示而不是普通空数据', async () => {
+    const base = overviewFor('30d');
+    overviewMock.mockReset();
+    overviewMock.mockResolvedValue({
+      ...base,
+      coverage: { ...base.coverage, detail: 'POLICY_LIMITED' },
+      // 服务端早退 payload 的真实形状：views 仍为 true，geo=false、countries=[]。
+      availability: { views: true, interactions: true, geo: false },
+      geo: { status: 'empty' },
+      countries: [],
+      smallCountryCount: 0,
+      topPosts: [],
+      topReferrers: [],
+      compare: { available: false, baseline: null, delta: null, reason: 'RANGE_NOT_COMPARABLE' },
+      previousSeries: [],
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    // views 可用不是「一切正常」：排行/地理被能力限制，必须解释而不是留白。
+    expect(screen.queryByTestId('views-unavailable')).toBeNull();
+    const capability = screen.getByTestId('views-capability').textContent ?? '';
+    expect(capability).toContain('只提供汇总与单维度排行');
+    expect(capability).toContain('不是空数据');
+    expect(capability).not.toContain('可重试');
+
+    // 地理按「能力限制 / 不可用」展示：不是「当前范围无地理数据」，也不是未配置。
+    const geo = screen.getByRole('region', { name: '全球足迹' });
+    expect(geo.getAttribute('data-status')).toBe('unavailable');
+    expect(geo.getAttribute('data-testid')).toBe('geo-capability');
+    expect(geo.textContent).toContain('地理分布未在此范围提供');
+    expect(geo.textContent).not.toContain('当前范围无地理数据');
+    expect(within(geo).queryByRole('button', { name: /重试/ })).toBeNull();
+    expect(document.body.textContent ?? '').not.toContain('地理数据未配置');
+
+    for (const name of ['热门内容', '访问来源']) {
+      const region = screen.getByRole('region', { name });
+      expect(within(region).getByText(/只提供汇总与单维度排行/)).toBeTruthy();
+      expect(within(region).queryByText('当前范围暂无内容数据')).toBeNull();
+    }
+  });
+
+  it('同范围重新取数失败再重试时，错误与对比说明都只出现一次', async () => {
+    let failNext = false;
+    overviewMock.mockReset();
+    overviewMock.mockImplementation(async (query: { range?: AnalyticsRange }) => {
+      if (failNext) {
+        failNext = false;
+        throw { code: 'NETWORK', status: 0, message: 'offline', detail: '' };
+      }
+      const base = overviewFor(query?.range ?? '30d');
+      return { ...base, previousSeries: [] };
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+    expect(screen.getAllByTestId('compare-note')).toHaveLength(1);
+
+    // 切到 7d 失败：保留旧数据，错误文案只出现一次（没有第二份重试说明）。
+    failNext = true;
+    fireEvent.click(screen.getByRole('button', { name: '近 7 天' }));
+    const stale = await screen.findByTestId('observatory-stale');
+    expect(stale.textContent).toContain('网络连接失败');
+    expect(screen.getAllByText(/网络连接失败/)).toHaveLength(1);
+
+    // 同范围重试成功后，对比说明仍只有一份，没有重复堆叠。
+    fireEvent.click(within(stale).getByRole('button', { name: '重试刷新' }));
+    await waitFor(() => expect(screen.queryByTestId('observatory-stale')).toBeNull());
+    await waitFor(() => expect(screen.getByText('近 7 天浏览量')).toBeTruthy());
+    expect(screen.getAllByTestId('compare-note')).toHaveLength(1);
+    expect(screen.getAllByText('暂无可比历史')).toHaveLength(1);
   });
 });

@@ -55,6 +55,10 @@ test('@stats 观测站：唯一 h1 / 真实更新时间 / 趋势 / 地图 / 排�
   // 趋势：图表懒加载，但等价数据表立即可读。
   await scrollThrough(page);
   await expect(page.getByRole('region', { name: /访问趋势数据表/ })).toBeVisible();
+  // 30 天夹具带 previousSeries（与当前完整日等长）：对比列必须真的出现，
+  // 页面也不该再解释「本次响应没有序列」。
+  await expect(page.getByRole('columnheader', { name: /上一周期浏览量/ })).toBeVisible();
+  await expect(page.getByTestId('compare-note')).toHaveCount(0);
   await expect(page.getByRole('region', { name: '全球足迹' })).toBeVisible();
 
   // 排行只有热度档位，不含国家级精确数字；小样本国家不披露计数。
@@ -83,15 +87,16 @@ test('@stats 时间筛选写回 URL，地理选中与详情联动', async ({ pag
   const requestedRanges: string[] = [];
 
   await mockPocketBase(page);
-  // 按请求里的 range 返回对应窗口，证明 UI 展示的是新范围的数据。
+  // 按请求里的 range / compare 返回对应窗口，证明 UI 展示的是新范围的数据。
   await page.route(ANALYTICS_OVERVIEW_ROUTE, (route) => {
     const url = new URL(route.request().url());
     const range = (url.searchParams.get('range') ?? '30d') as '7d' | '30d' | '90d' | '1y' | 'all';
+    const compare = url.searchParams.get('compare') === 'previous';
     requestedRanges.push(range);
     return route.fulfill({
       status: 200,
       headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' },
-      body: JSON.stringify(statsOverview(range)),
+      body: JSON.stringify(statsOverview(range, { compare })),
     });
   });
   await mockWorldMap(page);
@@ -106,13 +111,31 @@ test('@stats 时间筛选写回 URL，地理选中与详情联动', async ({ pag
   await expect(page.getByRole('button', { name: '近 7 天' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('observatory-window')).toContainText('2026-11-21');
 
-  // 全部历史：按月汇总，没有下钻入口。
+  // 90 天：后端口径明确不可比（RANGE_90D_NOT_COMPARABLE，previousSeries=[]）。
+  // 页面必须照实说「暂无可比历史」，不画对比列，也不能误说「环比已关闭」。
+  await page.getByRole('button', { name: '近 90 天' }).click();
+  await expect(page).toHaveURL(/[?&]range=90d/);
+  await expect.poll(() => requestedRanges.at(-1), { message: `${tag} 未按 90d 重新请求` }).toBe('90d');
+  await expect(page.getByTestId('observatory-window')).toContainText('2026-08-30');
+  await expect(page.getByTestId('metric-compare')).toHaveText('暂无可比历史');
+  await expect(
+    page.getByRole('region', { name: /访问趋势数据表/ }).getByRole('columnheader', {
+      name: /上一周期浏览量/,
+    }),
+  ).toHaveCount(0);
+  // 指标卡与趋势卡各自说一次（同页两处），但都不是「环比已关闭」。
+  await expect(page.getByRole('region', { name: '浏览趋势' }).getByText('暂无可比历史')).toBeVisible();
+  await expect(page.getByTestId('observatory').getByText('环比已关闭')).toHaveCount(0);
+  await expect(page.getByTestId('compare-note')).toHaveCount(0);
+
+  // 全部历史：按月汇总，没有下钻入口，同样没有环比。
   await page.getByRole('button', { name: '全部历史' }).click();
   await expect(page).toHaveURL(/[?&]range=all/);
   await expect(page.getByTestId('observatory')).toHaveAttribute('data-range', 'all');
   // 页面级说明与岛屿内提示都会提到「按月汇总」，这里只断言岛屿内的那句。
   await expect(page.getByTestId('observatory').getByText(/按月汇总/)).toBeVisible();
   await expect(page.getByRole('button', { name: /明细|下钻/ })).toHaveCount(0);
+  await expect(page.getByTestId('metric-compare')).toHaveText('暂无可比历史');
 
   // 地理选中：点排行 → 地图/详情共享同一状态。
   await scrollThrough(page);
@@ -128,6 +151,49 @@ test('@stats 时间筛选写回 URL，地理选中与详情联动', async ({ pag
   await expect(usa).toHaveAttribute('aria-pressed', 'true');
   await expect(china).toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('[role="region"][aria-label="全球足迹"]')).toHaveAttribute('data-selected', 'US');
+
+  await expectNoHorizontalOverflow(page, tag);
+  expectCleanErrors(errors, tag);
+});
+
+test('@stats compare=0 时指标卡与趋势卡一致说明「环比已关闭」', async ({ page }, testInfo) => {
+  const tag = `stats-compare-off @ ${testInfo.project.name}`;
+  const errors = collectErrors(page);
+  const requestedCompare: string[] = [];
+
+  await mockPocketBase(page);
+  // 夹具按请求回显 compare：离线不应出现「能请求到对比序列」的假象。
+  await page.route(ANALYTICS_OVERVIEW_ROUTE, (route) => {
+    const url = new URL(route.request().url());
+    const range = (url.searchParams.get('range') ?? '30d') as '7d' | '30d' | '90d' | '1y' | 'all';
+    // 服务端请求只在开启时发 `compare=previous`；关闭时不发参数。
+    const compare = url.searchParams.get('compare') === 'previous';
+    requestedCompare.push(compare ? 'on' : 'off');
+    return route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' },
+      body: JSON.stringify(statsOverview(range, { compare })),
+    });
+  });
+  await mockWorldMap(page);
+
+  await openRoute(page, themeOf(testInfo.project.name), '/stats?compare=0');
+  await expect(page.getByTestId('metric-readouts')).toBeVisible();
+
+  // 关闭状态真的没进请求（不带 compare=1）。
+  await expect.poll(() => requestedCompare.at(-1), { message: `${tag} 请求仍带 compare` }).toBe('off');
+
+  // 指标卡与趋势卡是同一口径：都说「环比已关闭」，而不是「暂无可比历史」。
+  await expect(page.getByTestId('metric-compare')).toHaveText('环比已关闭');
+  await expect(page.getByTestId('trend-compare-disabled')).toContainText('环比已关闭');
+  await expect(page.getByTestId('metric-compare')).not.toContainText('暂无可比历史');
+  await expect(page.getByTestId('observatory')).not.toContainText('暂无可比历史');
+  await expect(page.getByTestId('compare-note')).toHaveCount(0);
+  await expect(
+    page.getByRole('region', { name: /访问趋势数据表/ }).getByRole('columnheader', {
+      name: /上一周期浏览量/,
+    }),
+  ).toHaveCount(0);
 
   await expectNoHorizontalOverflow(page, tag);
   expectCleanErrors(errors, tag);
