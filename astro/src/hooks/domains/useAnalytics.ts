@@ -89,7 +89,9 @@ const STATUS_CODES: Record<number, string> = {
   401: 'UNAUTHORIZED',
   403: 'ADMIN_STEP_UP_REQUIRED',
   404: 'QUERY_FAILED',
+  429: 'RATE_LIMITED',
   500: 'QUERY_FAILED',
+  503: 'META_UNAVAILABLE',
 };
 
 function currentSearch(): string {
@@ -187,6 +189,7 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
   }
 
   let dimension: AnalyticsDimension | undefined;
+  let explicitDimension = false;
   let page = DEFAULT_ANALYTICS_PAGE;
   let limit = DEFAULT_ANALYTICS_LIMIT;
 
@@ -194,8 +197,12 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
     dimension = DEFAULT_ADMIN_DIMENSION;
     const rawDimension = params.get('dimension');
     if (rawDimension !== null && rawDimension !== '') {
-      if (DIMENSION_VALUES.includes(rawDimension)) dimension = rawDimension as AnalyticsDimension;
-      else issues.push({ param: 'dimension', value: rawDimension, code: 'INVALID_FILTER' });
+      if (DIMENSION_VALUES.includes(rawDimension)) {
+        dimension = rawDimension as AnalyticsDimension;
+        explicitDimension = true;
+      } else {
+        issues.push({ param: 'dimension', value: rawDimension, code: 'INVALID_FILTER' });
+      }
     }
 
     const rawPage = params.get('page');
@@ -216,6 +223,26 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
     for (const name of ['dimension', 'page', 'limit'] as const) {
       const raw = params.get(name);
       if (raw !== null && raw !== '') issues.push({ param: name, value: raw, code: 'ADMIN_ONLY_PARAM' });
+    }
+  }
+
+  // post / path 是两个互斥分区（服务端 `dimensionFilterConflict`）：
+  // - URL 显式写了 dimension：以 dimension 为准，丢掉与它冲突的筛选并记录 issue；
+  // - URL 没写 dimension：由筛选推导维度（path → path、postId → post），
+  //   这样初始链接与 setFilter 的规则一致，不会一进来就发一个必然 400 的请求。
+  // 清除筛选不反向切维度（清掉 path 后仍可按 path 下钻）。
+  if (scope === 'admin') {
+    if (filters.path !== undefined && dimension === 'post' && explicitDimension) {
+      issues.push({ param: 'path', value: filters.path, code: 'DIMENSION_FILTER_CONFLICT' });
+      delete filters.path;
+    }
+    if (filters.postId !== undefined && dimension === 'path' && explicitDimension) {
+      issues.push({ param: 'postId', value: filters.postId, code: 'DIMENSION_FILTER_CONFLICT' });
+      delete filters.postId;
+    }
+    if (!explicitDimension) {
+      if (filters.path !== undefined) dimension = 'path';
+      else if (filters.postId !== undefined) dimension = 'post';
     }
   }
 
@@ -271,10 +298,27 @@ function readText(source: unknown, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+function readPositiveSeconds(source: unknown): number | null {
+  if (!source || typeof source !== 'object') return null;
+  const record = source as Record<string, unknown>;
+  for (const key of ['retryAfterSeconds', 'retryAfter']) {
+    const value = record[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.ceil(value);
+  }
+  return null;
+}
+
 /** 把任意失败收敛成结构化错误（保留服务端 code，供能力提示与 step-up 重验）。 */
 function toSectionError(err: unknown): AnalyticsError {
   if (!err || typeof err !== 'object') {
-    return { name: 'AnalyticsRequestError', message: String(err), code: 'UNKNOWN', status: 0, detail: '' };
+    return {
+      name: 'AnalyticsRequestError',
+      message: String(err),
+      code: 'UNKNOWN',
+      status: 0,
+      detail: '',
+      retryAfterSeconds: null,
+    };
   }
   const record = err as Record<string, unknown>;
   const response = record.response;
@@ -294,12 +338,26 @@ function toSectionError(err: unknown): AnalyticsError {
     || readText(data, 'detail')
     || readText(nested, 'detail');
   const message = typeof record.message === 'string' && record.message ? record.message : code;
-  return { name: 'AnalyticsRequestError', message, code, status, detail };
+  const retryAfterSeconds = readPositiveSeconds(record)
+    ?? readPositiveSeconds(response)
+    ?? readPositiveSeconds(data)
+    ?? readPositiveSeconds(nested);
+  return { name: 'AnalyticsRequestError', message, code, status, detail, retryAfterSeconds };
 }
 
 function validFilterValue(name: AnalyticsFilterName, value: string): string | null {
   return normalizeUrlFilter(name, value);
 }
+
+/** 设置 postId 自动切到 post 维度，设置 path 自动切到 path 维度（服务端互斥分区）。 */
+function dimensionForFilter(name: AnalyticsFilterName): AnalyticsDimension | null {
+  if (name === 'postId') return 'post';
+  if (name === 'path') return 'path';
+  return null;
+}
+
+/** 公开页筛选防抖：文本输入逐字变化不应逐字发请求。立即动作（范围/清除）不受影响。 */
+const PUBLIC_FILTER_DEBOUNCE_MS = 250;
 
 export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult {
   const [initial] = useState(() => parseAnalyticsUrl(currentSearch(), scope));
@@ -320,6 +378,8 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const [drilldownToken, setDrilldownToken] = useState(0);
   const overviewRequestId = useRef(0);
   const drilldownRequestId = useRef(0);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingFiltersRef = useRef<AnalyticsFilters | null>(null);
 
   const applyQuery = useCallback(
     (patch: Partial<AnalyticsQueryState>, mode: 'push' | 'replace' = 'push') => {
@@ -335,6 +395,28 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     [scope],
   );
 
+  /** 取消并取出待生效的公开筛选（立即动作合并；popstate 丢弃，URL 才是事实来源）。 */
+  const takePendingFilters = useCallback((): AnalyticsFilters | null => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pending = pendingFiltersRef.current;
+    pendingFiltersRef.current = null;
+    return pending;
+  }, []);
+
+  // 卸载时取消未触发的防抖，避免定时器在组件消失后改状态。
+  useEffect(
+    () => () => {
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    },
+    [],
+  );
+
   // 首次加载规范化地址栏（缺省值不留在 URL）。只 replace，不新增历史。
   useEffect(() => {
     writeAnalyticsUrl(queryRef.current, scope, 'replace');
@@ -344,6 +426,8 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPopState = () => {
+      // 后退时丢弃尚未触发的防抖：地址栏内容优先，避免旧输入覆盖历史状态。
+      takePendingFilters();
       const parsed = parseAnalyticsUrl(window.location.search || '', scope);
       queryRef.current = parsed.query;
       setQuery(parsed.query);
@@ -352,7 +436,7 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [scope]);
+  }, [scope, takePendingFilters]);
 
   const overviewFilters = useMemo(() => pickOverviewFilters(query.filters), [query.filters]);
   const overviewKey = `${query.range}|${JSON.stringify(overviewFilters)}`;
@@ -437,16 +521,24 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const setRange = useCallback(
     (range: AnalyticsRange) => {
       if (!RANGE_VALUES.includes(range)) return;
-      applyQuery({ range, page: DEFAULT_ANALYTICS_PAGE });
+      // 立即动作不丢用户刚输入、尚在防抖中的筛选。
+      const pending = takePendingFilters();
+      applyQuery({
+        range,
+        page: DEFAULT_ANALYTICS_PAGE,
+        ...(pending ? { filters: orderAnalyticsFilters(pending) } : {}),
+      });
     },
-    [applyQuery],
+    [applyQuery, takePendingFilters],
   );
 
   const setFilter = useCallback(
     (name: AnalyticsFilterName, value: string | null) => {
       // 公开范围绝不接收管理筛选（country / region / device）→ 既不请求也不写 URL。
       if (scope === 'public' && !isPublicOverviewFilter(name)) return;
-      const nextFilters: AnalyticsFilters = { ...queryRef.current.filters };
+      // 连续输入时基于「未生效的待定筛选」累积，而不是回退到上一次已提交状态。
+      const base = pendingFiltersRef.current ?? queryRef.current.filters;
+      const nextFilters: AnalyticsFilters = { ...base };
       const trimmed = value === null ? '' : String(value).trim();
       if (!trimmed) {
         delete nextFilters[name];
@@ -458,14 +550,42 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         if (name === 'postId') delete nextFilters.path;
         if (name === 'path') delete nextFilters.postId;
       }
-      applyQuery({ filters: nextFilters, page: DEFAULT_ANALYTICS_PAGE });
+
+      const patch: Partial<AnalyticsQueryState> = {
+        filters: nextFilters,
+        page: DEFAULT_ANALYTICS_PAGE,
+      };
+      // 维度必须跟随对象筛选，否则 post 维度 + path 筛选（或反之）必然 400。
+      // 只清除筛选时不反向切维度（清掉 path 后仍可按 path 下钻）。
+      if (scope === 'admin' && trimmed) {
+        const dimension = dimensionForFilter(name);
+        if (dimension) patch.dimension = dimension;
+      }
+
+      if (scope === 'public') {
+        // 公开页的筛选来自文本输入：约 250ms 内只保留最后一次，避免逐字请求。
+        // overview 请求不带 dimension（public scope 下 dimension 永远 undefined）。
+        pendingFiltersRef.current = nextFilters;
+        if (debounceTimerRef.current !== null) clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = setTimeout(() => {
+          debounceTimerRef.current = null;
+          const filters = pendingFiltersRef.current;
+          pendingFiltersRef.current = null;
+          if (filters) applyQuery({ filters, page: DEFAULT_ANALYTICS_PAGE });
+        }, PUBLIC_FILTER_DEBOUNCE_MS);
+        return;
+      }
+
+      applyQuery(patch);
     },
     [applyQuery, scope],
   );
 
   const clearFilters = useCallback(() => {
+    // 清除是立即动作：丢弃挂起的防抖输入，避免 250ms 后又被旧值覆盖。
+    takePendingFilters();
     applyQuery({ filters: {}, page: DEFAULT_ANALYTICS_PAGE });
-  }, [applyQuery]);
+  }, [applyQuery, takePendingFilters]);
 
   const setDimension = useCallback(
     (dimension: AnalyticsDimension) => {

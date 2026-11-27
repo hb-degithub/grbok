@@ -16,6 +16,7 @@ import {
   type AnalyticsCoverage,
   type AnalyticsCsvExport,
   type AnalyticsDetail,
+  type AnalyticsError,
   type AnalyticsGeoState,
   type AnalyticsMetrics,
   type AnalyticsRange,
@@ -227,6 +228,55 @@ export function sectionUnavailableText(section: 'views' | 'interactions' | 'geo'
       return '地理数据暂不可用，可重试';
     default:
       return '数据暂不可用，可重试';
+  }
+}
+
+/**
+ * 429 限流文案：有 `retryAfterSeconds` 就透传具体秒数，拿不到也不伪造倒计时。
+ * 调用方不得据此自动循环重试——只提示用户稍后手动重试。
+ */
+export function retryAfterText(seconds: number | null | undefined): string {
+  if (!isUsableNumber(seconds) || seconds <= 0) return '请求过于频繁，请稍后重试';
+  return `请求过于频繁，请稍后重试（约 ${Math.ceil(seconds)} 秒后）`;
+}
+
+/** 429：匿名 overview 限流，不是数据为空/查询失败。 */
+export function isRateLimitedError(error: AnalyticsError | null | undefined): boolean {
+  return error?.code === 'RATE_LIMITED';
+}
+
+/** 503：覆盖元数据不可读；必须与「确实没有数据」区分开。 */
+export function isMetaUnavailableError(error: AnalyticsError | null | undefined): boolean {
+  return error?.code === 'META_UNAVAILABLE';
+}
+
+/**
+ * 分析错误文案。
+ *
+ * 429 与 503 是两种「不是空数据」的独立状态：
+ * - RATE_LIMITED 展示限流提示并透传 retryAfterSeconds；
+ * - META_UNAVAILABLE 明确说覆盖信息不可用，避免 UI 误显示「暂无数据」。
+ */
+export function analyticsErrorText(error: AnalyticsError | null | undefined): string {
+  if (!error) return '';
+  switch (error.code) {
+    case 'RATE_LIMITED':
+      return retryAfterText(error.retryAfterSeconds);
+    case 'META_UNAVAILABLE':
+      return '数据覆盖信息暂不可用（这不是空数据），请稍后重试';
+    case 'ADMIN_STEP_UP_REQUIRED':
+      return '管理验证已过期，请重新验证后再试';
+    case 'UNAUTHORIZED':
+      return '登录状态已失效，请重新登录';
+    case 'INVALID_RANGE':
+    case 'INVALID_FILTER':
+      return '查询条件无效，请调整筛选后重试';
+    case 'NETWORK':
+      return '网络连接失败，请检查网络后重试';
+    case 'QUERY_FAILED':
+      return '查询失败，请稍后重试';
+    default:
+      return '分析数据暂不可用，请稍后重试';
   }
 }
 

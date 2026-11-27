@@ -405,6 +405,221 @@ describe('useAnalytics · 历史导航与分页复位', () => {
     const filters: AnalyticsFilters = result.current.query.filters;
     expect(filters.path).toBe('/about');
     expect(filters.postId).toBeUndefined();
-    expect(window.location.search).toBe('?path=%2Fabout');
+    expect(result.current.query.dimension).toBe('path');
+    expect(window.location.search).toBe('?path=%2Fabout&dimension=path');
+  });
+});
+
+describe('useAnalytics · 维度与筛选契约（服务端 DIMENSION_FILTER_CONFLICT）', () => {
+  it('初始 URL 冲突：显式 dimension 优先，冲突筛选被丢弃并记录 issue', async () => {
+    window.history.replaceState(null, '', '/admin/insights?dimension=post&path=%2Fabout');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.dimension).toBe('post');
+    expect(result.current.query.filters).toEqual({});
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'path',
+      value: '/about',
+      code: 'DIMENSION_FILTER_CONFLICT',
+    });
+    expect(service.drilldown).toHaveBeenCalledWith(
+      expect.objectContaining({ dimension: 'post', filters: {} }),
+      signalMatcher,
+    );
+    // 默认维度 post 不落 URL，冲突的 path 已被清掉。
+    expect(window.location.search).toBe('');
+  });
+
+  it('初始 URL 未写 dimension 时由筛选推导：path → path，并写回 URL', async () => {
+    window.history.replaceState(null, '', '/admin/insights?path=%2Fabout');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.dimension).toBe('path');
+    expect(result.current.query.filters).toEqual({ path: '/about' });
+    expect(service.drilldown).toHaveBeenCalledWith(
+      expect.objectContaining({ dimension: 'path', filters: { path: '/about' } }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?path=%2Fabout&dimension=path');
+  });
+
+  it('setFilter("path") 自动切换 dimension=path 并清 postId', async () => {
+    window.history.replaceState(null, '', '/admin/insights?postId=p1');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    await act(async () => {
+      result.current.setFilter('path', '/about');
+    });
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.dimension).toBe('path');
+    expect(result.current.query.filters).toEqual({ path: '/about' });
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dimension: 'path', filters: { path: '/about' } }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?path=%2Fabout&dimension=path');
+  });
+
+  it('setFilter("postId") 自动切回 dimension=post 并清 path', async () => {
+    window.history.replaceState(null, '', '/admin/insights?dimension=path&path=%2Fabout');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    await act(async () => {
+      result.current.setFilter('postId', 'p1');
+    });
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.dimension).toBe('post');
+    expect(result.current.query.filters).toEqual({ postId: 'p1' });
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dimension: 'post', filters: { postId: 'p1' } }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?postId=p1');
+  });
+
+  it('清除 path 筛选不反向切回 post 维度', async () => {
+    window.history.replaceState(null, '', '/admin/insights?dimension=path&path=%2Fabout');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    await act(async () => {
+      result.current.setFilter('path', null);
+    });
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.dimension).toBe('path');
+    expect(result.current.query.filters).toEqual({});
+    expect(window.location.search).toBe('?dimension=path');
+  });
+
+  it('后退/前进恢复冲突 URL 时同样先修正再请求，不重复写地址栏', async () => {
+    window.history.replaceState(null, '', '/admin/insights?dimension=path&path=%2Fa');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    // 模拟历史里存在一条冲突 URL（例如旧版本分享出来的链接）。
+    window.history.replaceState(null, '', '/admin/insights?dimension=post&path=%2Fb');
+    await act(async () => {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    await waitFor(() => expect(result.current.query.dimension).toBe('post'));
+    await waitFor(() => expect(result.current.query.filters).toEqual({}));
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'path',
+      value: '/b',
+      code: 'DIMENSION_FILTER_CONFLICT',
+    });
+    await waitFor(() =>
+      expect(service.drilldown).toHaveBeenLastCalledWith(
+        expect.objectContaining({ dimension: 'post', filters: {} }),
+        signalMatcher,
+      ),
+    );
+    expect(window.location.search).toBe('');
+  });
+
+  it('公开 setFilter 防抖：连续输入只发最后一次请求，且 overview 不带 dimension', async () => {
+    window.history.replaceState(null, '', '/stats');
+    service.overview.mockResolvedValue(overviewFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(service.overview).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.setFilter('path', '/a');
+      result.current.setFilter('path', '/ab');
+      result.current.setFilter('path', '/abc');
+    });
+    // 防抖窗口内不应逐字请求。
+    expect(service.overview).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 320));
+    });
+
+    expect(service.overview).toHaveBeenCalledTimes(2);
+    expect(service.overview).toHaveBeenLastCalledWith(
+      { range: '30d', filters: { path: '/abc' }, compare: true },
+      signalMatcher,
+    );
+    expect(result.current.query.dimension).toBeUndefined();
+    expect(result.current.query.filters).toEqual({ path: '/abc' });
+    expect(window.location.search).toBe('?path=%2Fabc');
+  });
+
+  it('429 RATE_LIMITED 透传 retryAfterSeconds 且不自动循环重试', async () => {
+    window.history.replaceState(null, '', '/stats');
+    service.overview.mockRejectedValueOnce(
+      Object.assign(new Error('OVERVIEW_RATE_LIMITED'), {
+        status: 429,
+        response: {
+          code: 'RATE_LIMITED',
+          detail: 'OVERVIEW_RATE_LIMITED',
+          retryAfterSeconds: 7,
+        },
+      }),
+    );
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('error'));
+
+    expect(result.current.overviewError?.code).toBe('RATE_LIMITED');
+    expect(result.current.overviewError?.status).toBe(429);
+    expect(result.current.overviewError?.retryAfterSeconds).toBe(7);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(service.overview).toHaveBeenCalledTimes(1);
+  });
+
+  it('503 META_UNAVAILABLE 保留覆盖不可用语义，而不是普通空数据', async () => {
+    window.history.replaceState(null, '', '/stats?range=all');
+    service.overview.mockRejectedValueOnce({
+      status: 503,
+      response: {
+        code: 'META_UNAVAILABLE',
+        detail: 'RANGE_ALL_REQUIRES_SOURCE_MIN_DAY',
+      },
+    });
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('error'));
+
+    expect(result.current.overviewError?.code).toBe('META_UNAVAILABLE');
+    expect(result.current.overviewError?.status).toBe(503);
+    expect(result.current.overviewError?.detail).toBe('RANGE_ALL_REQUIRES_SOURCE_MIN_DAY');
+    expect(result.current.overview).toBeNull();
+    expect(service.overview).toHaveBeenCalledTimes(1);
   });
 });
