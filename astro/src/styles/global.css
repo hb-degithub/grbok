@@ -37,6 +37,16 @@
   --sf-glow: rgb(11 99 130 / 0.18);
   --sf-orbit: rgb(11 99 130 / 0.22);
   --sf-pad: max(clamp(1.25rem, 4vw, 3.5rem), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  /* 全局层级表：单一事实来源，禁止组件写任意大数 z-index */
+  --z-cursor: 30;
+  --z-nav: 50;
+  --z-progress: 60;
+  --z-skip: 70;
+  --z-modal: 80;
+  --z-search: 90;
+  --z-dialog: 100;
+  --z-toast: 200;
+  --z-debug: 210;
 }
 
 .dark {
@@ -323,11 +333,14 @@ button, a, input, select, textarea {
   --font-sans: 'Geist Variable', 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC Variable', 'Noto Sans SC', sans-serif;
   --font-mono: 'Geist Mono Variable', 'Geist Mono', 'Fira Code', ui-monospace, monospace;
   --font-display: 'Geist Variable', 'Geist Sans', -apple-system, sans-serif;
+  --text-caption: 0.75rem;
+  --text-label: 0.8125rem;
 
   /* Leading */
   --leading-tight: 1.25;
   --leading-normal: 1.5;
   --leading-relaxed: 1.75;
+  --leading-prose: 1.8;
   --leading-loose: 2;
 
   /* Radius - tight */
@@ -469,7 +482,7 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
   max-width: 68ch;
   margin: 0 auto;
   font-size: 1.0625rem;
-  line-height: var(--leading-loose);
+  line-height: var(--leading-prose);
   color: var(--sf-ink);
 }
 
@@ -478,6 +491,7 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
   font-weight: 700;
   line-height: var(--leading-tight);
   letter-spacing: -0.025em;
+  text-wrap: balance;
   color: var(--sf-ink);
   margin-top: 2.5em;
   margin-bottom: 0.75em;
@@ -488,7 +502,7 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
 .prose h3 { font-size: 1.375rem; }
 .prose h4 { font-size: 1.125rem; }
 
-.prose p { margin-bottom: 1.5em; color: var(--sf-ink-2); }
+.prose p { margin-bottom: 1.5em; color: var(--sf-ink-2); text-wrap: pretty; }
 
 .prose strong { font-weight: 600; color: var(--sf-ink); }
 

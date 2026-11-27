@@ -57,7 +57,7 @@ import { orbitalClasses } from '../../styles/orbital';
       <figure class="orbital-hero__telemetry">
         <RequestPath client:visible />
         <figcaption class="orbital-hero__caption">
-          真实请求链路 · 公网 / ESA → 雷池 → Caddy 分叉到页面与接口 ·「未采集」= 这一跳没有独立测量，不显示估算值 · 认证与邮件网关（admin-auth）为独立采集，不在页面链路上
+          真实请求链路：公网 / ESA → 雷池 → Caddy 分叉至页面与接口。<span class="whitespace-nowrap">「未采集」</span>表示该跳无独立探测、不显示估算值；<span class="whitespace-nowrap">admin-auth</span> 为独立内网网关采集。
         </figcaption>
       </figure>
     </div>
@@ -94,9 +94,9 @@ import { orbitalClasses } from '../../styles/orbital';
   .orbital-hero__meta-note {
     margin: 0;
     font-family: var(--font-mono);
-    font-size: 0.625rem;
+    font-size: 0.75rem;
     line-height: 1.4;
-    letter-spacing: 0.16em;
+    letter-spacing: 0.12em;
     text-transform: uppercase;
     color: var(--sf-ink-3);
     white-space: nowrap;
@@ -221,16 +221,20 @@ import { orbitalClasses } from '../../styles/orbital';
   .orbital-hero__telemetry {
     min-width: 0;
     width: 100%;
-    max-width: 23rem;
+    max-width: 25rem;
     margin: 0 auto;
   }
 
   .orbital-hero__caption {
     margin-top: 0.75rem;
+    padding: 0.5rem 0.75rem;
+    border-left: 2px solid var(--sf-line);
+    background-color: var(--sf-canvas);
     font-family: var(--font-mono);
-    font-size: 0.625rem;
-    line-height: 1.7;
-    text-align: center;
+    font-size: 0.75rem;
+    line-height: 1.65;
+    text-align: left;
+    text-wrap: pretty;
     color: var(--sf-ink-3);
   }
 

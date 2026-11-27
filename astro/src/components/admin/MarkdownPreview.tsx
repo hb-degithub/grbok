@@ -44,8 +44,8 @@ export default function MarkdownPreview({
           className,
         )}
       >
-        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">PREVIEW / 0</p>
-        <p className="text-[13px] text-[var(--sf-ink-2)]">{emptyHint}</p>
+        <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">PREVIEW / 0</p>
+        <p className="text-label text-[var(--sf-ink-2)]">{emptyHint}</p>
       </div>
     );
   }

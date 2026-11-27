@@ -20,7 +20,7 @@ const settingDescriptions: Record<keyof SiteSettings, string> = {
 const PANEL = 'max-w-full overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]';
 const PANEL_HEAD = 'border-b border-[var(--sf-line)] px-4 py-3 sm:px-5';
 const PANEL_BODY = 'p-4 sm:p-5';
-const LABEL = 'mb-1.5 block font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+const LABEL = 'mb-1.5 block font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 const INPUT =
   'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2.5 text-[16px] leading-snug text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm';
 
@@ -126,7 +126,7 @@ export default function SettingsForm() {
             <h2 className="break-words text-sm font-semibold tracking-tight text-[var(--sf-ink)] [overflow-wrap:anywhere]">访问干扰</h2>
             <p className="mt-1 break-words text-xs leading-5 text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">这只是前端干扰层，用来减少随手 F12、右键、查看源码等操作；真正的安全仍依赖 HTTPS、PocketBase 权限、服务端限流和密钥不出服务端。</p>
           </div>
-          <span className="shrink-0 rounded-[2px] border border-amber-600/45 px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em] text-amber-700 dark:border-amber-400/45 dark:text-amber-300">可选</span>
+          <span className="shrink-0 rounded-[2px] border border-amber-600/45 px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em] text-amber-700 dark:border-amber-400/45 dark:text-amber-300">可选</span>
         </div>
         <div className={PANEL_BODY}>
           <Toggle

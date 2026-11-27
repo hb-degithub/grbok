@@ -52,7 +52,7 @@ export default function HomeAuthQuickEntry() {
           </div>
         </div>
         {user?.role && (
-          <div className="mt-3 inline-flex rounded-[2px] border border-[var(--sf-line)] px-2 py-0.5 text-[11px] font-semibold text-[var(--sf-ink-2)]">
+          <div className="mt-3 inline-flex rounded-[2px] border border-[var(--sf-line)] px-2 py-0.5 text-caption font-semibold text-[var(--sf-ink-2)]">
             {ROLE_LABELS[user.role]}
           </div>
         )}

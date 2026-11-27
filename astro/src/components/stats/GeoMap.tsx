@@ -224,8 +224,7 @@ function GeoMap({ worldData, chinaData, maxViews }: GeoMapProps) {
         <svg
           ref={svgRef}
           viewBox={`0 0 ${width} ${height}`}
-          className="h-auto w-full"
-          style={{ maxHeight: mode === 'china' ? '500px' : '420px' }}
+          className={`h-auto w-full ${mode === 'china' ? 'max-h-[500px]' : 'max-h-[420px]'}`}
           role="img"
           aria-label={mode === 'china' ? '中国访客地理分布地图' : '国际访客地理分布地图'}
         >

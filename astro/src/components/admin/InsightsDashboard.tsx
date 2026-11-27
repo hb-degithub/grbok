@@ -32,7 +32,7 @@ const PANEL =
 const PANEL_HEAD =
   'flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--sf-line)] px-3 py-2';
 const ROW = 'border-b border-[var(--sf-line-soft)] last:border-b-0';
-const INDEX = 'w-6 shrink-0 font-mono text-[10px] tabular-nums tracking-[0.14em] text-[var(--sf-ink-3)]';
+const INDEX = 'w-6 shrink-0 font-mono text-caption tabular-nums tracking-[0.14em] text-[var(--sf-ink-3)]';
 
 const RANGE_ON = 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)]';
 const RANGE_OFF =
@@ -54,10 +54,10 @@ function Section({
   return (
     <section className={PANEL}>
       <div className={PANEL_HEAD}>
-        <span className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">{index}</span>
-        <h3 className="text-[13px] font-semibold tracking-tight text-[var(--sf-ink)]">{title}</h3>
+        <span className="font-mono text-caption tracking-[0.2em] text-[var(--sf-ink-3)]">{index}</span>
+        <h3 className="text-label font-semibold tracking-tight text-[var(--sf-ink)]">{title}</h3>
         <span className="ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
-        {hint && <span className="font-mono text-[10px] tracking-[0.12em] text-[var(--sf-ink-3)]">{hint}</span>}
+        {hint && <span className="font-mono text-caption tracking-[0.12em] text-[var(--sf-ink-3)]">{hint}</span>}
       </div>
       <div className={bodyClassName ?? 'px-3 py-2.5'}>{children}</div>
     </section>
@@ -67,7 +67,7 @@ function Section({
 function Metric({ label, value }: { label: string; value: string | number }) {
   return (
     <div className={`${PANEL} px-3 py-2.5`}>
-      <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">{label}</p>
+      <p className="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">{label}</p>
       <p className="mt-1.5 font-mono text-2xl font-bold leading-none tracking-tight tabular-nums text-[var(--sf-ink)] [overflow-wrap:anywhere]">{value}</p>
     </div>
   );
@@ -85,7 +85,7 @@ function PartialNote({ text }: { text: string }) {
     <p
       role="status"
       data-state="partial"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-2 font-mono text-[11px] leading-relaxed tracking-[0.04em] text-[var(--sf-ink-3)]"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-2 font-mono text-caption leading-relaxed tracking-[0.04em] text-[var(--sf-ink-3)]"
     >
       <span className="h-1 w-1 shrink-0 bg-[var(--sf-accent)]" aria-hidden="true" />
       <span className="min-w-0 break-words [overflow-wrap:anywhere]">{text}</span>
@@ -110,7 +110,7 @@ function TopPostsList({ posts, available }: { posts: PostEngagement[]; available
             <span className={INDEX}>{String(index + 1).padStart(2, '0')}</span>
             <span className="truncate text-sm font-medium text-[var(--sf-ink)]">{post.title}</span>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-[var(--sf-ink-3)]">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-caption tabular-nums text-[var(--sf-ink-3)]">
             <span title="浏览量">{post.views} 浏览</span>
             <span title="反应数">{post.reactions} 反应</span>
             <span title="评论数">{post.comments} 评论</span>
@@ -133,7 +133,7 @@ function RangeSelector({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">时间范围：</span>
+      <span className="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">时间范围：</span>
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="时间范围">
         {(['7d', '30d', '90d'] as const).map((r) => (
           <button
@@ -141,7 +141,7 @@ function RangeSelector({
             type="button"
             onClick={() => setRange(r)}
             aria-pressed={range === r}
-            className={`min-h-8 rounded-[3px] border px-2.5 font-mono text-[11px] tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${range === r ? RANGE_ON : RANGE_OFF}`}
+            className={`min-h-8 rounded-[3px] border px-2.5 font-mono text-caption tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${range === r ? RANGE_ON : RANGE_OFF}`}
           >
             {r === '7d' ? '最近 7 天' : r === '30d' ? '最近 30 天' : '最近 90 天'}
           </button>

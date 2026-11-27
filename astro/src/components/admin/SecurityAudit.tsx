@@ -47,7 +47,7 @@ const statusIcons: Record<AuditItem['status'], { icon: string; label: string; ic
 const PANEL =
   'min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]';
 const CHIP =
-  'inline-flex items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+  'inline-flex items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 const TONE_VALUE: Record<AuditItem['status'], string> = {
   pass: 'text-emerald-700 dark:text-emerald-300',
   warn: 'text-amber-700 dark:text-amber-300',
@@ -58,7 +58,7 @@ function Metric({ label, value, valueClassName }: { label: string; value: number
   return (
     <div className={`${PANEL} px-3 py-2.5`}>
       <p className={`font-mono text-2xl font-bold leading-none tracking-tight tabular-nums ${valueClassName}`}>{value}</p>
-      <p className="mt-1 break-words font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">{label}</p>
+      <p className="mt-1 break-words font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">{label}</p>
     </div>
   );
 }
@@ -100,7 +100,7 @@ export default function SecurityAudit() {
                   <div className="mb-1 flex flex-wrap items-center gap-2">
                     <h3 className="break-words text-sm font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{item.name}</h3>
                     <span className={`${CHIP} ${s.chipClass}`}>[{s.label}]</span>
-                    <span className="ml-auto font-mono text-[10px] tabular-nums tracking-[0.16em] text-[var(--sf-ink-3)]">{String(index + 1).padStart(2, '0')}</span>
+                    <span className="ml-auto font-mono text-caption tabular-nums tracking-[0.16em] text-[var(--sf-ink-3)]">{String(index + 1).padStart(2, '0')}</span>
                   </div>
                   <p className="break-words text-sm leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{item.description}</p>
                   {item.status !== 'pass' && (

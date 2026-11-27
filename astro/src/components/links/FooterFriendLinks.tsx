@@ -31,7 +31,7 @@ export default function FooterFriendLinks() {
 
   return (
     <div className="mt-8 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-[var(--sf-ink-3)]">
-      <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">友情链接：</span>
+      <span className="shrink-0 font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">友情链接：</span>
       {shown.map((link) => (
         <a
           key={link.id}
@@ -46,7 +46,7 @@ export default function FooterFriendLinks() {
       {hasMore && (
         <a
           href="/links"
-          className="focus-ring rounded-[2px] font-mono text-[11px] font-semibold text-[var(--sf-ink-2)] transition-colors hover:text-[var(--sf-accent-ink)] focus-visible:text-[var(--sf-accent-ink)]"
+          className="focus-ring rounded-[2px] font-mono text-caption font-semibold text-[var(--sf-ink-2)] transition-colors hover:text-[var(--sf-accent-ink)] focus-visible:text-[var(--sf-accent-ink)]"
         >
           全部 →
         </a>

@@ -329,16 +329,16 @@ export default function ReplyForm({ isOpen, onClose, onSubmit, parentId = null, 
               ) : (
                 /* ==================== 表单状态 ==================== */
                 <div className="space-y-3">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Reply / 03</p>
+                  <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Reply / 03</p>
 
                   {/* 身份只读展示：昵称/邮箱来自登录账号 */}
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">Identity</span>
+                    <span className="font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">Identity</span>
                     <span className="break-words text-sm font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">
                       {formData.author_name}
                     </span>
                     {formData.author_email && (
-                      <span className="break-all font-mono text-[11px] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
+                      <span className="break-all font-mono text-caption text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
                         {formData.author_email}
                       </span>
                     )}
@@ -386,7 +386,7 @@ export default function ReplyForm({ isOpen, onClose, onSubmit, parentId = null, 
                       {authRequired && (
                         <a
                           href="/login"
-                          className="focus-ring inline-flex min-h-9 items-center rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] no-underline transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+                          className="focus-ring inline-flex min-h-9 items-center rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] no-underline transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
                         >
                           去登录
                         </a>

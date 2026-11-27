@@ -371,4 +371,29 @@ describe('RequestPath · 结构与可达性', () => {
       expect(container.textContent).toContain(index);
     }
   });
+
+  it('分叉节点 04/05 顶部对齐（justify-start），且 Caddy 就绪态不出现冗余「无逐跳探测 —」', () => {
+    const container = renderWith(
+      readySnapshot({
+        status: {
+          overall: 'operational',
+          services: [
+            { key: 'site', ok: true, avgLatency24h: 33, uptime24h: 100 },
+            { key: 'api', ok: true, avgLatency24h: 1, uptime24h: null },
+          ],
+        },
+      }),
+    );
+
+    const astroCard = hop(container, 'Astro SSR').querySelector('div');
+    const pbCard = hop(container, 'PocketBase').querySelector('div');
+    expect(astroCard?.className).toContain('justify-start');
+    expect(pbCard?.className).toContain('justify-start');
+    expect(astroCard?.className).not.toContain('justify-center');
+    expect(pbCard?.className).not.toContain('justify-center');
+
+    const caddyText = hop(container, 'Caddy').textContent ?? '';
+    expect(caddyText).toContain('无逐跳探测');
+    expect(caddyText).not.toContain('—');
+  });
 });

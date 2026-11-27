@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, memo, lazy, Suspense } from 'react';
-import { echarts, registerWorldMap, type EChartsInstance } from '../../lib/echarts-map';
+import { echarts, registerWorldMap, WORLD_MAP_STANDARD_META, type EChartsInstance } from '../../lib/echarts-map';
 import { playMapTransition } from '../../lib/map-particles';
 import type { EChartsOption } from 'echarts';
 import { viewMaximum } from '../../lib/globe-geo';
@@ -166,11 +166,13 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
     return {
       tooltip: {
         trigger: 'item',
+        confine: true,
         backgroundColor: surface,
-        borderColor: line,
+        borderColor: lineStrong,
         borderWidth: 1,
         padding: [8, 12],
-        textStyle: { color: ink, fontSize: 13 },
+        extraCssText: 'box-shadow: none; border-radius: 3px;',
+        textStyle: { color: ink, fontSize: 12, lineHeight: 18 },
         formatter: (params: any) => {
           const { name, value, data: itemData } = params;
           const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c: string) =>
@@ -187,27 +189,29 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
         inRange: { color: colorRange },
         outOfRange: { color: lineSoft },
         text: ['高', '低'],
-        textStyle: { color: ink3, fontSize: 11 },
+        textStyle: { color: ink3, fontSize: 12 },
         left: 16,
         bottom: 16,
-        itemWidth: 12,
-        itemHeight: 80,
-        calculable: true,
+        itemWidth: 10,
+        itemHeight: 72,
+        calculable: false,
       },
       geo: {
         map: 'world',
         roam: true,
         zoom: 1.2,
+        layoutCenter: ['50%', '52%'],
+        layoutSize: '104%',
         scaleLimit: { min: 0.8, max: 8 },
         label: {
           show: false,
-          fontSize: 9,
+          fontSize: 12,
           color: ink2,
         },
         itemStyle: {
           areaColor: lineSoft,
           borderColor: lineStrong,
-          borderWidth: 0.5,
+          borderWidth: 0.6,
         },
         emphasis: {
           itemStyle: {
@@ -215,7 +219,7 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
             borderColor: accent,
             borderWidth: 1.5,
           },
-          label: { show: true, color: ink, fontWeight: 'bold' },
+          label: { show: false },
         },
       },
       series: [
@@ -337,12 +341,12 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
       {/* 切换按钮组 */}
       <div className="mb-3 flex flex-wrap items-center gap-2 sm:gap-3" role="tablist" aria-label="地图模式切换">
         {/* 2D/3D 切换 */}
-        <div className="flex rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-0.5" role="group" aria-label="渲染模式">
+        <div className="inline-flex rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-0.5" role="group" aria-label="渲染模式">
           <button
             role="tab"
             aria-selected={renderMode === '3d'}
             onClick={() => handleRenderModeSwitch('3d')}
-            className={`min-h-11 min-w-11 rounded-[2px] px-3 py-2 font-mono text-[11px] uppercase tracking-[0.14em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${
+            className={`inline-flex h-9 sm:h-8 min-w-[2.5rem] items-center justify-center rounded-[2px] px-3 font-mono text-xs uppercase tracking-[0.12em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${
               renderMode === '3d'
                 ? 'bg-[var(--sf-accent)] text-[var(--sf-on-accent)]'
                 : 'text-[var(--sf-ink-2)] hover:text-[var(--sf-ink)]'
@@ -354,7 +358,7 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
             role="tab"
             aria-selected={renderMode === '2d'}
             onClick={() => handleRenderModeSwitch('2d')}
-            className={`min-h-11 min-w-11 rounded-[2px] px-3 py-2 font-mono text-[11px] uppercase tracking-[0.14em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${
+            className={`inline-flex h-9 sm:h-8 min-w-[2.5rem] items-center justify-center rounded-[2px] px-3 font-mono text-xs uppercase tracking-[0.12em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${
               renderMode === '2d'
                 ? 'bg-[var(--sf-accent)] text-[var(--sf-on-accent)]'
                 : 'text-[var(--sf-ink-2)] hover:text-[var(--sf-ink)]'
@@ -389,14 +393,20 @@ function DualModeGeoMap({ worldData }: DualModeGeoMapProps) {
           <div className="overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
             <div
               ref={chartRef}
-              className="h-[480px] w-full"
+              className="h-[clamp(260px,42vw,400px)] w-full"
               role="img"
               aria-label="国际访客地理分布地图"
             />
           </div>
-
         </>
       )}
+
+      <p className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs leading-relaxed text-[var(--sf-ink-3)]">
+        <span>{WORLD_MAP_STANDARD_META.basis}</span>
+        {WORLD_MAP_STANDARD_META.approvalNo ? (
+          <span className="shrink-0 font-mono">审图号：{WORLD_MAP_STANDARD_META.approvalNo}</span>
+        ) : null}
+      </p>
     </div>
   );
 }

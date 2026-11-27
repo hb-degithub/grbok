@@ -169,7 +169,7 @@ export default function GitHubRepoCard({ owner, repo, className }: Props) {
           {data.forks_count}
         </span>
         {data.topics?.slice(0, 3).map((topic) => (
-          <span key={topic} className="rounded-[2px] border border-[var(--sf-line)] px-2 py-0.5 font-mono text-[10px] text-[var(--sf-ink-3)]">
+          <span key={topic} className="rounded-[2px] border border-[var(--sf-line)] px-2 py-0.5 font-mono text-caption text-[var(--sf-ink-3)]">
             {topic}
           </span>
         ))}

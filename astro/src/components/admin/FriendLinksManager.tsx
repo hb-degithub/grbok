@@ -31,16 +31,16 @@ const BTN_GHOST =
   'border-transparent bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-line)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]';
 const BTN_GHOST_DANGER =
   'border-transparent bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-danger)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-danger)]';
-const BTN_MD = 'min-h-10 px-3 text-[13px]';
+const BTN_MD = 'min-h-10 px-3 text-label';
 const BTN_ICON = 'h-9 w-9 shrink-0';
 
 /** 与 ui/Input.tsx 同一套输入样式：surface 底 + 控制线 + 强调色焦点环。 */
 const INPUT =
-  'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-[13px] text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-offset-0';
-const LABEL = 'mb-1 block font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+  'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-label text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-offset-0';
+const LABEL = 'mb-1 block font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 
 const TABLE_HEAD =
-  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
+  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
 const TABLE_ROW = 'border-b border-[var(--sf-line-soft)] transition-colors last:border-b-0 hover:bg-[var(--sf-canvas)]';
 const TH = 'whitespace-nowrap px-3 py-2 font-medium';
 const TD = 'px-3 py-2.5 align-middle';
@@ -99,7 +99,7 @@ export default function FriendLinksManager() {
   return (
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]">共 {links.length} 个友链</p>
+        <p className="font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]">共 {links.length} 个友链</p>
         <button type="button" onClick={openCreate} className={cx(BTN_BASE, BTN_PRIMARY, BTN_MD)}>+ 新建友链</button>
       </div>
 
@@ -111,12 +111,12 @@ export default function FriendLinksManager() {
         </div>
       ) : links.length === 0 ? (
         <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-          <p className="text-[13px] text-[var(--sf-ink-2)]">没有找到友链。</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+          <p className="text-label text-[var(--sf-ink-2)]">没有找到友链。</p>
         </div>
       ) : (
         <div className="min-w-0 overflow-x-auto rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
-          <table className="w-full min-w-[40rem] border-collapse text-[13px]">
+          <table className="w-full min-w-[40rem] border-collapse text-label">
             <caption className="sr-only">友情链接列表</caption>
             <thead>
               <tr className={TABLE_HEAD}>
@@ -145,12 +145,12 @@ export default function FriendLinksManager() {
                           href={link.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="mt-0.5 block break-all font-mono text-[11px] text-[var(--sf-accent)] transition-colors hover:text-[var(--sf-accent-ink)] hover:underline [overflow-wrap:anywhere]"
+                          className="mt-0.5 block break-all font-mono text-caption text-[var(--sf-accent)] transition-colors hover:text-[var(--sf-accent-ink)] hover:underline [overflow-wrap:anywhere]"
                         >
                           {link.url}
                         </a>
                         {link.description && (
-                          <p className="mt-0.5 line-clamp-2 break-words text-[12px] leading-snug text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{link.description}</p>
+                          <p className="mt-0.5 line-clamp-2 break-words text-caption leading-snug text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{link.description}</p>
                         )}
                       </div>
                     </div>
@@ -158,14 +158,14 @@ export default function FriendLinksManager() {
                   <td className={TD}>
                     <span
                       className={cx(
-                        'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]',
+                        'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]',
                         link.status === 'show' ? TONE_CHIP.success : TONE_CHIP.neutral
                       )}
                     >
                       {link.status === 'show' ? '显示' : '隐藏'}
                     </span>
                   </td>
-                  <td className={cx(TD, 'whitespace-nowrap font-mono text-[11px] text-[var(--sf-ink-3)]')}>排序: {link.sort_order ?? 0}</td>
+                  <td className={cx(TD, 'whitespace-nowrap font-mono text-caption text-[var(--sf-ink-3)]')}>排序: {link.sort_order ?? 0}</td>
                   <td className={cx(TD, 'text-right')}>
                     <div className="flex items-center justify-end gap-1">
                       <button
@@ -228,7 +228,7 @@ export default function FriendLinksManager() {
               className="flex min-h-[var(--vvh,100dvh)] w-full max-w-md flex-col overflow-hidden rounded-none border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 sm:min-h-0 sm:rounded-[3px] sm:p-6"
             >
               <div className="mb-5 flex items-center gap-2 border-b border-[var(--sf-line)] pb-3">
-                <span className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">{editing.id ? 'EDIT' : 'NEW'}</span>
+                <span className="font-mono text-caption tracking-[0.2em] text-[var(--sf-ink-3)]">{editing.id ? 'EDIT' : 'NEW'}</span>
                 <h2 id="friend-link-dialog-title" className="break-words text-sm font-semibold tracking-tight text-[var(--sf-ink)] [overflow-wrap:anywhere]">
                   {editing.id ? '编辑友链' : '新建友链'}
                 </h2>
@@ -253,7 +253,7 @@ export default function FriendLinksManager() {
                     type="text"
                     value={editing.url || ''}
                     onChange={(e) => setEditing({ ...editing, url: e.target.value })}
-                    className={cx(INPUT, 'font-mono text-[12px]')}
+                    className={cx(INPUT, 'font-mono text-caption')}
                     placeholder="https://example.com"
                   />
                 </div>
@@ -275,7 +275,7 @@ export default function FriendLinksManager() {
                     type="text"
                     value={editing.avatar || ''}
                     onChange={(e) => setEditing({ ...editing, avatar: e.target.value })}
-                    className={cx(INPUT, 'font-mono text-[12px]')}
+                    className={cx(INPUT, 'font-mono text-caption')}
                     placeholder="https://example.com/avatar.png"
                   />
                 </div>

@@ -26,6 +26,7 @@ const read = (relPath: string) => readFileSync(resolve(SRC_ROOT, relPath), 'utf8
 const comments = {
   'CommentSection.tsx': read('components/comments/CommentSection.tsx'),
   'CommentItem.tsx': read('components/comments/CommentItem.tsx'),
+  'CommentActionDialogs.tsx': read('components/comments/CommentActionDialogs.tsx'),
   'CommentForm.tsx': read('components/comments/CommentForm.tsx'),
   'ReplyForm.tsx': read('components/comments/ReplyForm.tsx'),
 } as const;
@@ -287,7 +288,7 @@ describe('评论区 · 科幻视觉契约', () => {
     }
     expect(comments['CommentForm.tsx'], '提交成功提示仍应为绿色语义').toMatch(/text-emerald-(?:500|600)/);
     expect(comments['ReplyForm.tsx'], '回复成功提示仍应为绿色语义').toMatch(/text-emerald-(?:500|600)/);
-    expect(comments['CommentItem.tsx'], '举报成功提示仍应为绿色语义').toMatch(/text-emerald-(?:500|600)/);
+    expect(comments['CommentItem.tsx'] + comments['CommentActionDialogs.tsx'], '举报成功提示仍应为绿色语义').toMatch(/text-emerald-(?:500|600)/);
     expect(comments['CommentItem.tsx'], '点赞错误仍应为 role=alert').toMatch(/role="alert"/);
   });
 

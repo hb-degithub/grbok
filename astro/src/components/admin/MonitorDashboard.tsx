@@ -111,7 +111,7 @@ function DualLineChart({
     buckets.map((bk) => `${x(Date.parse(bk.bucket)).toFixed(1)},${y(Number(bk[key as keyof HostBucket]) || 0).toFixed(1)}`).join(' ');
   return (
     <div>
-      <div className="mb-1 flex gap-4 text-[11px] text-[var(--sf-ink-3)]">
+      <div className="mb-1 flex gap-4 text-caption text-[var(--sf-ink-3)]">
         <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-3 rounded-full" style={{ background: a.color }} />{a.label}</span>
         <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-3 rounded-full" style={{ background: b.color }} />{b.label}</span>
       </div>
@@ -256,28 +256,28 @@ export default function MonitorDashboard() {
             <div className="flex items-center gap-2">
               <span className={cn('h-2.5 w-2.5 rounded-full', t.latest?.ok ? 'bg-emerald-600 dark:bg-emerald-400' : 'bg-[var(--sf-danger)]')} />
               <h3 className="text-sm font-semibold text-[var(--sf-ink)]">{t.label}</h3>
-              <span className="ml-auto font-mono text-[11px] text-[var(--sf-ink-3)]">{t.target}</span>
+              <span className="ml-auto font-mono text-caption text-[var(--sf-ink-3)]">{t.target}</span>
             </div>
             <div className="mt-3 grid grid-cols-3 gap-2 text-center">
               <div>
                 <p className="font-mono text-lg font-bold tabular-nums text-[var(--sf-ink)]">{fmtUptime(t.h24.uptime)}</p>
-                <p className="text-[11px] text-[var(--sf-ink-3)]">24h 可用率</p>
+                <p className="text-caption text-[var(--sf-ink-3)]">24h 可用率</p>
               </div>
               <div>
                 <p className="font-mono text-lg font-bold tabular-nums text-[var(--sf-ink)]">{fmtMs(t.h24.avgMs)}</p>
-                <p className="text-[11px] text-[var(--sf-ink-3)]">24h 均延迟</p>
+                <p className="text-caption text-[var(--sf-ink-3)]">24h 均延迟</p>
               </div>
               <div>
                 <p className="font-mono text-lg font-bold tabular-nums text-[var(--sf-ink)]">{fmtMs(t.h24.p95Ms)}</p>
-                <p className="text-[11px] text-[var(--sf-ink-3)]">24h P95</p>
+                <p className="text-caption text-[var(--sf-ink-3)]">24h P95</p>
               </div>
             </div>
-            <div className="mt-3 flex justify-between border-t border-[var(--sf-line-soft)] pt-2 font-mono text-[11px] text-[var(--sf-ink-3)]">
+            <div className="mt-3 flex justify-between border-t border-[var(--sf-line-soft)] pt-2 font-mono text-caption text-[var(--sf-ink-3)]">
               <span>7d 可用率 {fmtUptime(t.d7.uptime)}</span>
               <span>样本 {t.h24.total}</span>
             </div>
             {t.latest && !t.latest.ok && (
-              <p className="mt-2 truncate rounded-[2px] border border-[var(--sf-danger)] px-2 py-1 font-mono text-[11px] text-[var(--sf-danger)]" title={t.latest.error}>
+              <p className="mt-2 truncate rounded-[2px] border border-[var(--sf-danger)] px-2 py-1 font-mono text-caption text-[var(--sf-danger)]" title={t.latest.error}>
                 最近异常: {t.latest.error || `HTTP ${t.latest.statusCode}`}
               </p>
             )}
@@ -290,7 +290,7 @@ export default function MonitorDashboard() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[var(--sf-ink)]">宿主机性能</h3>
           {host?.latest && (
-            <p className="font-mono text-[11px] text-[var(--sf-ink-3)]">
+            <p className="font-mono text-caption text-[var(--sf-ink-3)]">
               内存 {host.latest.memUsedMb}/{host.latest.memTotalMb}MB · 磁盘 {host.latest.diskPct}% · load1 {host.latest.load1}
             </p>
           )}
@@ -322,7 +322,7 @@ export default function MonitorDashboard() {
           <section key={target} className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4">
             <div className="mb-2 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-[var(--sf-ink)]">{TARGET_LABELS[target]} · 5 分钟均值延迟</h3>
-              <span className="font-mono text-[11px] text-[var(--sf-ink-3)]" style={{ color: TARGET_COLORS[target] }}>
+              <span className="font-mono text-caption text-[var(--sf-ink-3)]" style={{ color: TARGET_COLORS[target] }}>
                 — {target}
               </span>
             </div>
@@ -369,7 +369,7 @@ export default function MonitorDashboard() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[var(--sf-ink)]">防护采集(雷池 WAF,近 24h)</h3>
           {protection && (
-            <p className="font-mono text-[11px] text-[var(--sf-ink-3)]">
+            <p className="font-mono text-caption text-[var(--sf-ink-3)]">
               最近成功 {protection.lastSuccessAt ? new Date(protection.lastSuccessAt.replace(' ', 'T')).toLocaleString() : '从未'}
               {protection.consecutiveFailures > 0 && (
                 <span className="ml-2 rounded-[2px] border border-amber-600/45 px-1.5 py-0.5 text-amber-700 dark:border-amber-400/45 dark:text-amber-300">连续失败 {protection.consecutiveFailures}</span>

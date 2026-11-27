@@ -237,7 +237,7 @@ const AltchaField = forwardRef<AltchaFieldHandle, AltchaFieldProps>(function Alt
         <button
           type="button"
           onClick={reset}
-          className="focus-ring inline-flex min-h-9 items-center gap-1.5 rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+          className="focus-ring inline-flex min-h-9 items-center gap-1.5 rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-caption tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
         >
           重新验证
         </button>

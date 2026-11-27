@@ -24,7 +24,7 @@ const LENGTH_OPTIONS: { value: AiArticleLength; label: string; hint: string }[] 
 
 const inputClass =
   'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2.5 text-[16px] leading-snug text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm';
-const labelClass = 'mb-1.5 block font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
+const labelClass = 'mb-1.5 block font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
 
 const BTN_BASE =
   'inline-flex items-center justify-center gap-1.5 rounded-[3px] border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50';

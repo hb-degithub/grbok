@@ -28,6 +28,25 @@ export function buildFileUrl(collection: string, recordId: string, filename: str
   return thumb ? `${url}?thumb=${encodeURIComponent(thumb)}` : url;
 }
 
+export type AllowedImageThumb = '300x300' | '320x0' | '640x0' | '1024x0' | '1600x0';
+
+const PB_THUMBABLE_PATH_RE = /\/api\/files\/(?:media_assets|gallery_items)\/[^/?#]+\/[^/?#]+$/;
+
+/**
+ * 若 URL 指向 PocketBase 白名单媒体文件且未指定 thumb，则追加 ?thumb= 参数；
+ * 外部图床或已含 thumb 的地址保持不变。
+ */
+export function withPocketBaseThumb(url: string, thumb: AllowedImageThumb): string {
+  if (!url) return url;
+  const [withoutHash, hash = ''] = url.split('#');
+  const [pathname, query = ''] = withoutHash.split('?');
+  if (!PB_THUMBABLE_PATH_RE.test(pathname)) return url;
+  const params = new URLSearchParams(query);
+  if (params.has('thumb')) return url;
+  params.set('thumb', thumb);
+  return `${pathname}?${params.toString()}${hash ? `#${hash}` : ''}`;
+}
+
 /**
  * 创建新的 PocketBase 实例
  * SSR 环境下每次请求创建新实例，避免状态污染。

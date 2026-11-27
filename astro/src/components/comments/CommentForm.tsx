@@ -280,7 +280,7 @@ export default function CommentForm({ postId, onSubmit, moderationEnabled = true
               type="button"
               onClick={handleResendVerification}
               disabled={verifyResendStatus === 'sending' || captcha.blocked}
-              className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-[2px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
+              className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-[2px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
             >
               {verifyResendStatus === 'sending' ? '发送中...' : '重新发送验证邮件'}
             </button>
@@ -344,7 +344,7 @@ export default function CommentForm({ postId, onSubmit, moderationEnabled = true
             noValidate
           >
             <motion.div variants={itemVariants}>
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Form / 02</p>
+              <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Form / 02</p>
               <h3 className="mt-1 text-lg font-semibold text-[var(--sf-ink)]">发表评论</h3>
               <p className="mt-1 text-sm text-[var(--sf-ink-3)]">
                 {`以 ${formData.author_name || formData.author_email} 的身份评论${moderationEnabled ? '，审核后展示' : ''}`}
@@ -357,12 +357,12 @@ export default function CommentForm({ postId, onSubmit, moderationEnabled = true
               data-testid="comment-identity"
               className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2"
             >
-              <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">Identity</span>
+              <span className="font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">Identity</span>
               <span className="break-words text-sm font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">
                 {formData.author_name}
               </span>
               {formData.author_email && (
-                <span className="break-all font-mono text-[11px] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
+                <span className="break-all font-mono text-caption text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
                   {formData.author_email}
                 </span>
               )}
@@ -373,7 +373,7 @@ export default function CommentForm({ postId, onSubmit, moderationEnabled = true
                 <label htmlFor="comment-content" className="block text-sm font-medium text-[var(--sf-ink-2)]">
                   评论内容
                 </label>
-                <span className="font-mono text-[11px] tabular-nums tracking-[0.04em] text-[var(--sf-ink-3)]">
+                <span className="font-mono text-caption tabular-nums tracking-[0.04em] text-[var(--sf-ink-3)]">
                   {formData.content.length} / {CONTENT_MAX}
                 </span>
               </div>
@@ -415,7 +415,7 @@ export default function CommentForm({ postId, onSubmit, moderationEnabled = true
                 {authRequired && (
                   <a
                     href="/login"
-                    className="focus-ring inline-flex min-h-9 items-center rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] no-underline transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+                    className="focus-ring inline-flex min-h-9 items-center rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] no-underline transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
                   >
                     去登录
                   </a>

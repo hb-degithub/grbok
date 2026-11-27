@@ -108,7 +108,7 @@ export default function TableOfContents({ headings }: TableOfContentsProps) {
           scrollToHeading(heading.id);
         }}
         className={`
-          flex min-h-11 cursor-pointer items-center py-1.5 text-[13px] leading-snug no-underline transition-colors duration-200
+          flex min-h-11 cursor-pointer items-center py-1.5 text-label leading-snug no-underline transition-colors duration-200
           ${heading.level === 3 ? 'pl-7' : 'pl-3'}
           ${
             isActive
@@ -133,7 +133,7 @@ export default function TableOfContents({ headings }: TableOfContentsProps) {
             pendingScrollId.current = null;
             setMobileOpen((prev) => !prev);
           }}
-          className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 font-mono text-[11px] tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors duration-200 hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]"
+          className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 font-mono text-caption tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors duration-200 hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]"
           aria-expanded={mobileOpen}
           aria-controls="toc-mobile-panel"
         >
@@ -155,7 +155,7 @@ export default function TableOfContents({ headings }: TableOfContentsProps) {
           <motion.span
             animate={{ rotate: mobileOpen ? 180 : 0 }}
             transition={{ duration: 0.2 }}
-            className="text-[10px] text-[var(--sf-ink-3)]"
+            className="text-caption text-[var(--sf-ink-3)]"
             aria-hidden="true"
           >
             ▾

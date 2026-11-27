@@ -55,17 +55,17 @@ const BTN_PRIMARY =
   'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)] hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)]';
 const BTN_SECONDARY =
   'border-[var(--sf-line-control)] bg-[var(--sf-surface)] text-[var(--sf-ink)] hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]';
-const BTN_SM = 'min-h-10 px-3 text-[12px]';
+const BTN_SM = 'min-h-10 px-3 text-caption';
 
 const FIELD_CLS =
   'min-h-[40px] min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-sm text-[var(--sf-ink)] placeholder:text-[var(--sf-ink-3)] outline-none transition-colors focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)]';
 
 const CHIP_BASE =
-  'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+  'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 const CHIP_NEUTRAL = 'border-[var(--sf-line)] text-[var(--sf-ink-3)]';
 
 const TABLE_HEAD =
-  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
+  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
 const TABLE_ROW = 'border-b border-[var(--sf-line-soft)] transition-colors last:border-b-0 hover:bg-[var(--sf-canvas)]';
 const TH = 'whitespace-nowrap px-3 py-2 font-medium';
 const TD = 'px-3 py-2.5 align-top';
@@ -178,7 +178,7 @@ export default function AuditLogViewer() {
 
       {/* 日志表格 */}
       <div className="min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">
           <span>Audit / 操作记录</span>
           <span className="tabular-nums">共 {totalItems} 条记录</span>
         </div>
@@ -191,12 +191,12 @@ export default function AuditLogViewer() {
           </div>
         ) : logs.length === 0 ? (
           <div className="flex flex-col items-center gap-1.5 px-3 py-10 text-center">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-            <p className="text-[13px] text-[var(--sf-ink-2)]">暂无审计日志</p>
+            <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+            <p className="text-label text-[var(--sf-ink-2)]">暂无审计日志</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[52rem] border-collapse text-[13px]">
+            <table className="w-full min-w-[52rem] border-collapse text-label">
               <caption className="sr-only">审计日志列表</caption>
               <thead>
                 <tr className={TABLE_HEAD}>
@@ -224,7 +224,7 @@ export default function AuditLogViewer() {
                     </td>
                     <td className={cn(TD, 'whitespace-nowrap')}>
                       {log.target_id && (
-                        <span className="font-mono text-[11px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+                        <span className="font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
                           #{log.target_id.slice(0, 8)}
                         </span>
                       )}
@@ -232,21 +232,21 @@ export default function AuditLogViewer() {
                     <td className={cn(TD, 'whitespace-nowrap text-[var(--sf-ink)]')}>
                       <span className="break-words [overflow-wrap:anywhere]">{log.expand?.actor?.name || log.actor_name || log.actor_email || '系统'}</span>
                     </td>
-                    <td className={cn(TD, 'whitespace-nowrap font-mono text-[11px] tabular-nums text-[var(--sf-ink-3)]')}>
+                    <td className={cn(TD, 'whitespace-nowrap font-mono text-caption tabular-nums text-[var(--sf-ink-3)]')}>
                       {formatDate(log.created)}
                     </td>
                     <td className={cn(TD, 'whitespace-nowrap')}>
                       {log.ip_address && (
-                        <span className="font-mono text-[11px] tracking-[0.06em] text-[var(--sf-ink-3)]">{log.ip_address}</span>
+                        <span className="font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">{log.ip_address}</span>
                       )}
                     </td>
                     <td className={cn(TD, 'min-w-[10rem]')}>
                       {log.details && Object.keys(log.details).length > 0 && (
                         <details>
-                          <summary className="cursor-pointer whitespace-nowrap font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-accent-ink)] hover:underline">
+                          <summary className="cursor-pointer whitespace-nowrap font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-accent-ink)] hover:underline">
                             查看详情
                           </summary>
-                          <pre className="mt-2 max-h-40 max-w-[28rem] overflow-auto rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--sf-ink-2)]">
+                          <pre className="mt-2 max-h-40 max-w-[28rem] overflow-auto rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-2 font-mono text-caption leading-relaxed text-[var(--sf-ink-2)]">
                             {JSON.stringify(log.details, null, 2)}
                           </pre>
                         </details>
@@ -263,7 +263,7 @@ export default function AuditLogViewer() {
       {/* 分页 */}
       {totalPages > 1 && (
         <nav className="flex flex-wrap items-center gap-2" aria-label="审计日志分页">
-          <span className="mr-auto font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+          <span className="mr-auto font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
             PAGE / {page} / {totalPages}
           </span>
           <button

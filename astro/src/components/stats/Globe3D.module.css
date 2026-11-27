@@ -24,7 +24,7 @@
   justify-content: space-between;
   gap: 8px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: .08em;
   color: var(--sf-ink-3);
   pointer-events: none;
@@ -92,7 +92,7 @@
 
 .hint {
   color: var(--sf-ink-3);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .controls { display: flex; gap: 6px; }
@@ -108,7 +108,7 @@
   border: 1px solid var(--sf-line);
   border-radius: 3px;
   background: var(--sf-surface);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--sf-ink-2);
   cursor: pointer;
   transition: border-color .2s, color .2s;
@@ -137,7 +137,7 @@
   padding-top: 13px;
   color: var(--sf-ink-3);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 /* 单色强弱刻度：同一强调色的不透明度阶梯，替代旧的青绿渐变。 */
@@ -170,7 +170,7 @@
   box-shadow: 0 12px 28px -22px rgb(0 0 0 / 0.5);
   transform: translate(-50%, calc(-100% - 12px));
   pointer-events: none;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--sf-ink-2);
 }
 
@@ -191,7 +191,7 @@
   left: 0;
   right: 0;
   text-align: center;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--sf-ink-3);
   pointer-events: none;
 }
@@ -200,7 +200,7 @@
 
 @media (max-width: 639px) {
   .canvas { height: 340px; }
-  .caption { top: 14px; left: 14px; right: 14px; font-size: 9px; }
+  .caption { top: 14px; left: 14px; right: 14px; font-size: 12px; }
   .hint span { display: none; }
   .legend { gap: 6px; }
   .scale i { width: 9px; }
@@ -209,8 +209,8 @@
 @media (max-width: 359px) {
   .canvas { height: 280px; }
   .control { min-width: 60px; padding: 0 9px; }
-  .legendEnd { font-size: 9px; }
-  .hint { font-size: 10px; }
+  .legendEnd { font-size: 12px; }
+  .hint { font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

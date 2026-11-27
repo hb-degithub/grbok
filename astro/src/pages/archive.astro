@@ -45,7 +45,7 @@ for (const post of posts) {
     >
       {groups.length === 0 ? (
         <div class="border-y border-[var(--sf-line)] px-1 py-16 text-center">
-          <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Empty / 0</p>
+          <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Empty / 0</p>
           <p class="mt-3 text-[var(--sf-ink-2)]">暂无归档文章</p>
         </div>
       ) : (
@@ -54,7 +54,7 @@ for (const post of posts) {
             <SectionHeading id={`archive-year-${yearGroup.year}`} level="h2" title={String(yearGroup.year)}>
               <span
                 slot="action"
-                class="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]"
+                class="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]"
               >
                 {yearGroup.months.length} 个月
               </span>
@@ -62,7 +62,7 @@ for (const post of posts) {
 
             {yearGroup.months.map((monthGroup) => (
               <div class="archive-month mt-5">
-                <h3 class="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+                <h3 class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                   {monthGroup.month} 月
                 </h3>
                 <ul class="mt-2 list-none p-0">
@@ -74,7 +74,7 @@ for (const post of posts) {
                       >
                         <time
                           datetime={post.published_at}
-                          class="shrink-0 font-mono text-[11px] tabular-nums tracking-[0.08em] text-[var(--sf-ink-3)]"
+                          class="shrink-0 font-mono text-caption tabular-nums tracking-[0.08em] text-[var(--sf-ink-3)]"
                         >
                           {new Date(post.published_at).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })}
                         </time>

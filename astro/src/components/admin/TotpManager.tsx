@@ -11,7 +11,7 @@ import ConfirmDialog from '../ui/ConfirmDialog';
    重新绑定面板用唯一强调色细线；二维码画布保持原样（drawQrToCanvas 自带白底）。
    状态读取、开始/确认重绑、吊销、复制恢复码与 6 位动态码清洗全部不变。 */
 
-const CHIP = 'inline-flex shrink-0 items-center rounded-[2px] border px-2 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+const CHIP = 'inline-flex shrink-0 items-center rounded-[2px] border px-2 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 const TONE = {
   success: 'border-emerald-600/45 text-emerald-700 dark:border-emerald-400/45 dark:text-emerald-300',
   warning: 'border-amber-600/45 text-amber-700 dark:border-amber-400/45 dark:text-amber-300',
@@ -110,7 +110,7 @@ export default function TotpManager() {
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">身份验证器（TOTP）</h2>
           <span className="ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
-          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">2FA / TOTP</span>
+          <span className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">2FA / TOTP</span>
         </div>
         <p className="mt-1 break-words text-xs leading-5 text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">管理后台二次验证使用 Authenticator App 6 位动态码。</p>
       </div>
@@ -125,7 +125,7 @@ export default function TotpManager() {
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-4">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-[var(--sf-ink)]">{bound ? '已绑定' : '未绑定'}</p>
-                {bound && expiresAt && <p className="mt-0.5 break-words font-mono text-[11px] leading-relaxed text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">当前验证有效期至 {new Date(expiresAt).toLocaleString('zh-CN')}</p>}
+                {bound && expiresAt && <p className="mt-0.5 break-words font-mono text-caption leading-relaxed text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">当前验证有效期至 {new Date(expiresAt).toLocaleString('zh-CN')}</p>}
               </div>
               <span className={`${CHIP} ${bound ? TONE.success : TONE.warning}`}>
                 {bound ? '启用中' : '待绑定'}

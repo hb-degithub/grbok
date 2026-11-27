@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion, MotionConfig, type Variants } from 'framer-motion';
 import type { Post } from '../../types/pocketbase';
+import { withPocketBaseThumb } from '../../lib/pocketbase';
 
 interface PostCardProps {
   post: Post;
@@ -75,7 +76,7 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
             {/* 编号索引 */}
             <span
               aria-hidden="true"
-              className="w-8 shrink-0 pt-1 font-mono text-[11px] leading-none tracking-[0.12em] text-[var(--sf-ink-3)] sm:pt-0"
+              className="w-8 shrink-0 pt-1 font-mono text-caption leading-none tracking-[0.12em] text-[var(--sf-ink-3)] sm:pt-0"
             >
               {ordinalLabel}
             </span>
@@ -84,9 +85,12 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
             {post.cover && (
               <div className="h-14 w-20 shrink-0 overflow-hidden border border-[var(--sf-line-soft)] sm:h-20 sm:w-28">
                 <img
-                  src={post.cover}
+                  src={withPocketBaseThumb(post.cover, '320x0')}
                   alt={post.title}
+                  width={112}
+                  height={80}
                   loading="lazy"
+                  decoding="async"
                   className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
                 />
               </div>
@@ -104,7 +108,7 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
                 </p>
               )}
 
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]">
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]">
                 {tagNames.map((name) => (
                   <span key={name} className="border border-[var(--sf-line)] px-1.5 py-0.5 text-[var(--sf-ink-2)]">
                     {name}

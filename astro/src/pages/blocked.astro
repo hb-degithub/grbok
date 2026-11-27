@@ -5,7 +5,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 <BaseLayout title="访问受限" description="您的请求被安全策略拦截" noindex>
   <section class="relative z-10 mx-auto w-full max-w-3xl px-[var(--sf-pad)] py-16 sm:py-20">
     <header class="border-b border-[var(--sf-line)] pb-8">
-      <p class="mb-4 flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">
+      <p class="mb-4 flex items-center gap-3 font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">
         <span class="h-px w-8 bg-[var(--sf-line-strong)]" aria-hidden="true"></span>
         Security / 拦截
       </p>
@@ -28,19 +28,19 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 
     {/* 拦截信息 */}
     <div class="mt-10">
-      <p class="mb-3 font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Readout / 拦截信息</p>
+      <p class="mb-3 font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Readout / 拦截信息</p>
       <div class="border-y border-[var(--sf-line)]">
         <div class="flex items-baseline justify-between gap-4 border-b border-[var(--sf-line-soft)] py-3">
-          <span class="shrink-0 font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sf-ink-2)]">请求 ID</span>
-          <span class="min-w-0 truncate font-mono text-[11px] tabular-nums text-[var(--sf-ink-3)]" id="requestId">-</span>
+          <span class="shrink-0 font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-2)]">请求 ID</span>
+          <span class="min-w-0 truncate font-mono text-caption tabular-nums text-[var(--sf-ink-3)]" id="requestId">-</span>
         </div>
         <div class="flex items-baseline justify-between gap-4 border-b border-[var(--sf-line-soft)] py-3">
-          <span class="shrink-0 font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sf-ink-2)]">拦截原因</span>
-          <span class="min-w-0 truncate font-mono text-[11px] text-[var(--sf-ink-3)]" id="blockReason">安全策略</span>
+          <span class="shrink-0 font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-2)]">拦截原因</span>
+          <span class="min-w-0 truncate font-mono text-caption text-[var(--sf-ink-3)]" id="blockReason">安全策略</span>
         </div>
         <div class="flex items-baseline justify-between gap-4 py-3">
-          <span class="shrink-0 font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sf-ink-2)]">时间</span>
-          <span class="min-w-0 truncate font-mono text-[11px] tabular-nums text-[var(--sf-ink-3)]" id="blockTime">-</span>
+          <span class="shrink-0 font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-2)]">时间</span>
+          <span class="min-w-0 truncate font-mono text-caption tabular-nums text-[var(--sf-ink-3)]" id="blockTime">-</span>
         </div>
       </div>
     </div>

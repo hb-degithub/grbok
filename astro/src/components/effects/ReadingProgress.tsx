@@ -21,7 +21,7 @@ export default function ReadingProgress() {
   return (
     // 细线轨道 + 纯色强调色填充：去掉旧版的青绿渐变，也没有发光圆点/内联阴影。
     <div
-      className="fixed top-0 left-0 z-[60] h-0.5 w-full bg-[var(--sf-line-soft)] pointer-events-none"
+      className="fixed top-0 left-0 z-[var(--z-progress)] h-0.5 w-full bg-[var(--sf-line-soft)] pointer-events-none"
       aria-hidden="true"
     >
       <div

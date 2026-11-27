@@ -2,10 +2,11 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { useFeatureFlags } from '../../hooks/domains/useFeatureFlags';
 import type { FeatureFlag } from '../../lib/services/featureFlagService';
+import ConfirmDialog from '../ui/ConfirmDialog';
 
 /* 功能开关（科幻简约 · 批次 C5）
    面板与弹窗都是 surface 底 + 冷灰细线，圆角 3px；开关用 2px 方角轨道（开启=唯一强调色）。
-   输入与 ui/Input.tsx 同一套。新建/编辑/启用/删除、window.confirm 与 saveFlag 逻辑保持不变。 */
+   输入与 ui/Input.tsx 同一套。新建/编辑/启用/删除、ConfirmDialog 与 saveFlag 逻辑保持不变。 */
 
 interface FlagFormData {
   key: string;
@@ -21,7 +22,7 @@ const defaultFormData: FlagFormData = {
   enabled: false,
 };
 
-const LABEL = 'mb-1.5 block font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+const LABEL = 'mb-1.5 block font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 const INPUT =
   'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2.5 text-[16px] leading-snug text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm';
 const BTN_BASE =
@@ -98,7 +99,7 @@ function FlagModal({
       >
         <div className="mb-4 flex items-start justify-between gap-3 border-b border-[var(--sf-line)] pb-3">
           <div className="min-w-0">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">{flag ? 'EDIT' : 'NEW'}</p>
+            <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">{flag ? 'EDIT' : 'NEW'}</p>
             <h3 id="flag-dialog-title" className="mt-0.5 break-words text-sm font-semibold tracking-tight text-[var(--sf-ink)] [overflow-wrap:anywhere]">{flag ? '编辑功能开关' : '新建功能开关'}</h3>
           </div>
           <button
@@ -207,6 +208,7 @@ export default function FeatureFlagsPanel() {
   const [showModal, setShowModal] = useState(false);
   const [editingFlag, setEditingFlag] = useState<FeatureFlag | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
 
   const handleEdit = (flag: FeatureFlag) => {
     setEditingFlag(flag);
@@ -218,8 +220,14 @@ export default function FeatureFlagsPanel() {
     setShowModal(true);
   };
 
-  const handleDelete = async (key: string) => {
-    if (!confirm('确定要删除这个功能开关吗？')) return;
+  const handleDelete = (key: string) => {
+    setPendingDeleteKey(key);
+  };
+
+  const confirmDelete = async () => {
+    if (!pendingDeleteKey) return;
+    const key = pendingDeleteKey;
+    setPendingDeleteKey(null);
     setDeletingKey(key);
     await deleteFlag(key);
     setDeletingKey(null);
@@ -253,7 +261,7 @@ export default function FeatureFlagsPanel() {
           </div>
         ) : flags.length === 0 ? (
           <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+            <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
             <p className="text-sm text-[var(--sf-ink-2)]">暂无功能开关</p>
           </div>
         ) : (
@@ -308,6 +316,15 @@ export default function FeatureFlagsPanel() {
           />
         )}
       </AnimatePresence>
+      <ConfirmDialog
+        open={pendingDeleteKey !== null}
+        title="删除功能开关"
+        message="确定要删除这个功能开关吗？"
+        confirmLabel="删除"
+        danger
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeleteKey(null)}
+      />
     </motion.div>
   );
 }

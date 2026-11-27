@@ -9,6 +9,19 @@ import { cn } from '../../lib/utils';
 type ThemeMode = 'system' | 'time' | 'light' | 'dark';
 
 const THEME_STORAGE_KEY = 'blog-theme-mode';
+const MENU_WIDTH_PX = 224;
+const VIEWPORT_MARGIN_PX = 16;
+
+function computeMenuLeft(trigger: HTMLElement | null): number {
+  if (typeof window === 'undefined') return VIEWPORT_MARGIN_PX;
+  const maxLeft = Math.max(VIEWPORT_MARGIN_PX, window.innerWidth - MENU_WIDTH_PX - VIEWPORT_MARGIN_PX);
+  if (!trigger) {
+    return Math.max(VIEWPORT_MARGIN_PX, Math.round((window.innerWidth - MENU_WIDTH_PX) / 2));
+  }
+  const rect = trigger.getBoundingClientRect();
+  const centered = Math.round(rect.left + rect.width / 2 - MENU_WIDTH_PX / 2);
+  return Math.min(maxLeft, Math.max(VIEWPORT_MARGIN_PX, centered));
+}
 
 const navItems = [
   { href: '/', label: '首页', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
@@ -70,8 +83,18 @@ export default function Header() {
   const lastScrollY = useRef(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const activeTriggerRef = useRef<HTMLElement | null>(null);
+  const [menuLeft, setMenuLeft] = useState<number>(VIEWPORT_MARGIN_PX);
   const { scrollY } = useScroll();
   const { user, isAuthenticated, isLoading } = useAuthStatus();
+
+  const closeMenus = useCallback((restoreFocus: boolean) => {
+    setThemeMenuOpen(false);
+    setMoreMenuOpen(false);
+    if (restoreFocus && activeTriggerRef.current && document.contains(activeTriggerRef.current)) {
+      activeTriggerRef.current.focus();
+    }
+  }, []);
 
   useEffect(() => {
     const syncTheme = () => {
@@ -105,30 +128,66 @@ export default function Header() {
 
   useEffect(() => {
     if (!themeMenuOpen && !moreMenuOpen) return;
+    const container = themeMenuOpen ? menuRef.current : moreMenuRef.current;
+    if (container) {
+      const target =
+        container.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]') ??
+        container.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"]');
+      target?.focus();
+    }
+
+    const handleResize = () => {
+      setMenuLeft(computeMenuLeft(activeTriggerRef.current));
+    };
     const handlePointerDown = (event: PointerEvent) => {
       closedByOutsideClickRef.current = false;
-      if (!menuRef.current?.contains(event.target as Node)) {
-        setThemeMenuOpen(false);
+      const inTheme = menuRef.current?.contains(event.target as Node);
+      const inMore = moreMenuRef.current?.contains(event.target as Node);
+      if (!inTheme && !inMore) {
         closedByOutsideClickRef.current = true;
-      }
-      if (!moreMenuRef.current?.contains(event.target as Node)) {
-        setMoreMenuOpen(false);
-        closedByOutsideClickRef.current = true;
+        closeMenus(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setThemeMenuOpen(false);
-        setMoreMenuOpen(false);
+        event.preventDefault();
+        closeMenus(true);
       }
     };
+    window.addEventListener('resize', handleResize);
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      window.removeEventListener('resize', handleResize);
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [themeMenuOpen, moreMenuOpen]);
+  }, [themeMenuOpen, moreMenuOpen, closeMenus]);
+
+  const handleMenuKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')
+    );
+    if (items.length === 0) return;
+    const currentIndex = items.indexOf(document.activeElement as HTMLElement);
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      closeMenus(true);
+    }
+  }, [closeMenus]);
 
   useMotionValueEvent(scrollY, 'change', (latest) => {
     const delta = latest - lastScrollY.current;
@@ -153,7 +212,7 @@ export default function Header() {
     }
     (window as unknown as { __blogApplyTheme?: () => void }).__blogApplyTheme?.();
     window.dispatchEvent(new Event('blog-theme-change'));
-    setThemeMenuOpen(false);
+    closeMenus(true);
   };
 
   const openSearch = useCallback(() => {
@@ -183,8 +242,10 @@ export default function Header() {
       {
         icon: <Icon d={resolvedTheme === 'dark' ? 'M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z' : 'M12 3v2m0 14v2m7.071-16.071-1.414 1.414M6.343 17.657l-1.414 1.414M21 12h-2M5 12H3m16.071 7.071-1.414-1.414M6.343 6.343 4.929 4.929M16 12a4 4 0 11-8 0 4 4 0 018 0z'} />,
         label: `主题：${activeThemeLabel}`,
-        onClick: () => {
+        onClick: (triggerEl?: HTMLElement | null) => {
           if (closedByOutsideClickRef.current) { closedByOutsideClickRef.current = false; return; }
+          activeTriggerRef.current = triggerEl ?? null;
+          setMenuLeft(computeMenuLeft(triggerEl ?? null));
           setThemeMenuOpen((open) => !open);
           setMoreMenuOpen(false);
         },
@@ -195,8 +256,10 @@ export default function Header() {
       {
         icon: <Icon d="M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0zm7 0a1 1 0 11-2 0 1 1 0 012 0z" />,
         label: '更多',
-        onClick: () => {
+        onClick: (triggerEl?: HTMLElement | null) => {
           if (closedByOutsideClickRef.current) { closedByOutsideClickRef.current = false; return; }
+          activeTriggerRef.current = triggerEl ?? null;
+          setMenuLeft(computeMenuLeft(triggerEl ?? null));
           setMoreMenuOpen((open) => !open);
           setThemeMenuOpen(false);
         },
@@ -213,7 +276,7 @@ export default function Header() {
         const initial = getUserInitial(user);
         items.push({
           icon: (
-            <div className="flex items-center justify-center rounded-full bg-[var(--sf-accent)] text-xs font-bold text-[var(--sf-on-accent)]" style={{ width: 22, height: 22 }}>
+            <div className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[var(--sf-accent)] text-xs font-bold text-[var(--sf-on-accent)]">
               {initial}
             </div>
           ),
@@ -257,8 +320,7 @@ export default function Header() {
         initial={{ y: -100 }}
         animate={{ y: isVisible ? 0 : -120 }}
         transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-        className="pointer-events-none fixed inset-x-0 top-0 z-50 hidden sm:block"
-        style={{ willChange: 'transform' }}
+        className="pointer-events-none fixed inset-x-0 top-0 z-50 hidden will-change-transform sm:block"
       >
         <Dock
           items={dockItems}
@@ -277,7 +339,9 @@ export default function Header() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.2 }}
-              className="pointer-events-auto fixed top-20 left-1/2 -translate-x-1/2 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
+              style={{ left: `${menuLeft}px` }}
+              onKeyDown={handleMenuKeyDown}
+              className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
               role="menu"
             >
               {themeOptions.map((item) => (
@@ -286,7 +350,7 @@ export default function Header() {
                   type="button"
                   onClick={() => setMode(item.mode)}
                   className={cn(
-                    'flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
+                    'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
                     themeMode === item.mode
                       ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
                       : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'
@@ -316,16 +380,18 @@ export default function Header() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.2 }}
-              className="pointer-events-auto fixed top-20 left-1/2 -translate-x-1/2 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
+              style={{ left: `${menuLeft}px` }}
+              onKeyDown={handleMenuKeyDown}
+              className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
               role="menu"
             >
               {MORE_LINKS.map((item) => (
                 <a
                   key={item.href}
                   href={item.href}
-                  onClick={() => setMoreMenuOpen(false)}
+                  onClick={() => closeMenus(false)}
                   className={cn(
-                    'flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
+                    'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
                     isActive(item.href)
                       ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
                       : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'

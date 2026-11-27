@@ -34,16 +34,16 @@ const BTN_GHOST =
   'border-transparent bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-line)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]';
 const BTN_GHOST_DANGER =
   'border-transparent bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-danger)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-danger)]';
-const BTN_MD = 'min-h-10 px-3 text-[13px]';
+const BTN_MD = 'min-h-10 px-3 text-label';
 const BTN_ICON = 'h-9 w-9 shrink-0';
 
 /** 与 ui/Input.tsx 同一套输入样式：surface 底 + 控制线 + 强调色焦点环。 */
 const INPUT =
-  'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-[13px] text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-offset-0';
-const LABEL = 'mb-1 block font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+  'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-label text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-offset-0';
+const LABEL = 'mb-1 block font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 
 const TABLE_HEAD =
-  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
+  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
 const TABLE_ROW = 'border-b border-[var(--sf-line-soft)] transition-colors last:border-b-0 hover:bg-[var(--sf-canvas)]';
 const TH = 'whitespace-nowrap px-3 py-2 font-medium';
 const TD = 'px-3 py-2.5 align-middle';
@@ -130,7 +130,7 @@ export default function AnnouncementsManager() {
   return (
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]">共 {announcements.length} 条公告</p>
+        <p className="font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]">共 {announcements.length} 条公告</p>
         <button type="button" onClick={openCreate} className={cx(BTN_BASE, BTN_PRIMARY, BTN_MD)}>+ 新建公告</button>
       </div>
 
@@ -142,12 +142,12 @@ export default function AnnouncementsManager() {
         </div>
       ) : announcements.length === 0 ? (
         <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-          <p className="text-[13px] text-[var(--sf-ink-2)]">没有找到公告。</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+          <p className="text-label text-[var(--sf-ink-2)]">没有找到公告。</p>
         </div>
       ) : (
         <div className="min-w-0 overflow-x-auto rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
-          <table className="w-full min-w-[46rem] border-collapse text-[13px]">
+          <table className="w-full min-w-[46rem] border-collapse text-label">
             <caption className="sr-only">公告列表</caption>
             <thead>
               <tr className={TABLE_HEAD}>
@@ -163,19 +163,19 @@ export default function AnnouncementsManager() {
                 <tr key={item.id} className={TABLE_ROW}>
                   <td className={cx(TD, 'min-w-[14rem] max-w-[28rem]')}>
                     <p className="break-words font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{item.title}</p>
-                    <p className="mt-0.5 line-clamp-2 break-words text-[12px] leading-snug text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{item.content}</p>
+                    <p className="mt-0.5 line-clamp-2 break-words text-caption leading-snug text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{item.content}</p>
                   </td>
                   <td className={TD}>
                     <span
                       className={cx(
-                        'inline-flex shrink-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]',
+                        'inline-flex shrink-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]',
                         TONE_CHIP[typeStyles[item.type] || 'neutral']
                       )}
                     >
                       {typeLabels[item.type] || '普通'}
                     </span>
                   </td>
-                  <td className={cx(TD, 'whitespace-nowrap font-mono text-[11px] leading-relaxed text-[var(--sf-ink-3)]')}>
+                  <td className={cx(TD, 'whitespace-nowrap font-mono text-caption leading-relaxed text-[var(--sf-ink-3)]')}>
                     <span className="block">开始: {formatDate(item.start_at)}</span>
                     <span className="block">结束: {formatDate(item.end_at)}</span>
                   </td>
@@ -203,7 +203,7 @@ export default function AnnouncementsManager() {
                           )}
                         />
                       </button>
-                      <span className={cx('font-mono text-[10px] tracking-[0.06em]', item.enabled ? 'text-emerald-700 dark:text-emerald-300' : 'text-[var(--sf-ink-3)]')}>
+                      <span className={cx('font-mono text-caption tracking-[0.06em]', item.enabled ? 'text-emerald-700 dark:text-emerald-300' : 'text-[var(--sf-ink-3)]')}>
                         {item.enabled ? '已启用' : '已禁用'}
                       </span>
                     </div>
@@ -257,7 +257,7 @@ export default function AnnouncementsManager() {
               className="flex min-h-[var(--vvh,100dvh)] w-full max-w-md flex-col overflow-hidden rounded-none border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 sm:min-h-0 sm:rounded-[3px] sm:p-6"
             >
               <div className="mb-5 flex items-center gap-2 border-b border-[var(--sf-line)] pb-3">
-                <span className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">{editing.id ? 'EDIT' : 'NEW'}</span>
+                <span className="font-mono text-caption tracking-[0.2em] text-[var(--sf-ink-3)]">{editing.id ? 'EDIT' : 'NEW'}</span>
                 <h2 id="announcement-dialog-title" className="break-words text-sm font-semibold tracking-tight text-[var(--sf-ink)] [overflow-wrap:anywhere]">
                   {editing.id ? '编辑公告' : '新建公告'}
                 </h2>

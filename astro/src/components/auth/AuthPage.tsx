@@ -39,7 +39,7 @@ export default function AuthPage() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
         >
-          <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-[var(--sf-ink-3)]">
+          <p className="font-mono text-caption uppercase tracking-[0.24em] text-[var(--sf-ink-3)]">
             Secure Access / 身份验证
           </p>
           <h1 id="auth-heading" className="mt-1.5 text-xl font-semibold tracking-tight text-[var(--sf-ink)] sm:text-2xl">
@@ -94,7 +94,7 @@ export default function AuthPage() {
         })}
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--sf-line-soft)] pt-3">
-          <span className="inline-flex items-center gap-2 font-mono text-[10px] tracking-[0.16em] text-[var(--sf-ink-3)]" aria-hidden="true">
+          <span className="inline-flex items-center gap-2 font-mono text-caption tracking-[0.16em] text-[var(--sf-ink-3)]" aria-hidden="true">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--sf-accent)]" />
             正在扫描用户
           </span>

@@ -50,10 +50,10 @@ const PANEL =
   'min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]';
 const SECTION_HEAD =
   'flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--sf-line)] px-3 py-2';
-const SECTION_TITLE = 'text-[13px] font-semibold tracking-tight text-[var(--sf-ink)]';
+const SECTION_TITLE = 'text-label font-semibold tracking-tight text-[var(--sf-ink)]';
 const ROW = 'border-b border-[var(--sf-line-soft)] last:border-b-0';
 const TH =
-  'whitespace-nowrap px-2 py-2 text-left font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
+  'whitespace-nowrap px-2 py-2 text-left font-mono text-caption font-medium uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
 const TD = 'whitespace-nowrap px-2 py-2 align-middle';
 
 function Section({
@@ -75,7 +75,7 @@ function Section({
         <h3 className={SECTION_TITLE}>{title}</h3>
         <span className="ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
         {hint && (
-          <span className={`font-mono text-[10px] tracking-[0.12em] ${hintClassName ?? 'text-[var(--sf-ink-3)]'}`}>
+          <span className={`font-mono text-caption tracking-[0.12em] ${hintClassName ?? 'text-[var(--sf-ink-3)]'}`}>
             {hint}
           </span>
         )}
@@ -96,7 +96,7 @@ function Metric({
 }) {
   return (
     <div className="min-w-0 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-2.5">
-      <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">{label}</p>
+      <p className="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">{label}</p>
       <p
         className={`mt-1.5 font-mono text-2xl font-bold leading-none tracking-tight tabular-nums [overflow-wrap:anywhere] ${valueClassName ?? 'text-[var(--sf-ink)]'}`}
       >
@@ -211,7 +211,7 @@ export default function SecurityStatus() {
             {activeBuckets.map((b) => (
               <div key={b.key} className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2 ${ROW}`}>
                 <span className="min-w-0 break-all font-mono text-xs text-[var(--sf-ink-2)]">{b.key}</span>
-                <span className="font-mono text-[11px] tabular-nums text-[var(--sf-ink-3)]">
+                <span className="font-mono text-caption tabular-nums text-[var(--sf-ink-3)]">
                   {b.count} 次 · {b.lastTriggered ? new Date(b.lastTriggered).toLocaleString('zh-CN') : '-'}
                 </span>
               </div>
@@ -235,7 +235,7 @@ export default function SecurityStatus() {
                   <span className="h-3 w-[2px] shrink-0 bg-[var(--sf-danger)]" aria-hidden="true" />
                   <span className="min-w-0 break-all font-mono text-xs text-[var(--sf-danger)]">{b.key}</span>
                 </span>
-                <span className="font-mono text-[11px] tabular-nums text-[var(--sf-danger)]">
+                <span className="font-mono text-caption tabular-nums text-[var(--sf-danger)]">
                   锁定至 {b.lockUntil ? new Date(b.lockUntil).toLocaleString('zh-CN') : '-'}
                 </span>
               </div>
@@ -252,9 +252,9 @@ export default function SecurityStatus() {
               <div key={e.id} className={`px-3 py-2.5 ${ROW}`}>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                   <span className="break-words text-xs font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{e.action}</span>
-                  <span className="font-mono text-[11px] tabular-nums text-[var(--sf-ink-3)]">{new Date(e.created).toLocaleString('zh-CN')}</span>
+                  <span className="font-mono text-caption tabular-nums text-[var(--sf-ink-3)]">{new Date(e.created).toLocaleString('zh-CN')}</span>
                 </div>
-                <p className="mt-1 break-words font-mono text-[11px] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
+                <p className="mt-1 break-words font-mono text-caption text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
                   {e.actor} → {e.target}
                 </p>
                 {e.detail && <p className="mt-1 break-words text-xs text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{e.detail}</p>}
@@ -264,7 +264,7 @@ export default function SecurityStatus() {
         </Section>
       )}
 
-      <p className="font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]">
+      <p className="font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]">
         最后更新：{new Date(data.timestamp).toLocaleString('zh-CN')}
       </p>
     </motion.div>

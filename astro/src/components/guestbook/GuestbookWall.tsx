@@ -96,13 +96,13 @@ export default function GuestbookWall({
   if (error && messages.length === 0) {
     return (
       <Panel state="error" role="alert">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-danger)]">Error / 留言</p>
+        <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-danger)]">Error / 留言</p>
         <p className="mt-2 text-sm text-[var(--sf-ink-2)]">留言加载失败，请稍后再试。</p>
         <button
           type="button"
           onClick={onRetry}
           disabled={loading}
-          className="focus-ring mt-4 inline-flex min-h-11 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
+          className="focus-ring mt-4 inline-flex min-h-11 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
         >
           重新加载
         </button>
@@ -113,7 +113,7 @@ export default function GuestbookWall({
   if (messages.length === 0) {
     return (
       <Panel state="empty">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Guestbook / 00</p>
+        <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Guestbook / 00</p>
         <p className="mt-2 text-sm text-[var(--sf-ink-3)]">还没有留言，来抢沙发～</p>
       </Panel>
     );
@@ -128,14 +128,14 @@ export default function GuestbookWall({
           className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[3px] border border-[var(--sf-danger)] bg-[var(--sf-surface)] px-4 py-3"
         >
           <p className="min-w-0 text-sm leading-6 text-[var(--sf-ink-2)]">
-            <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-danger)]">Refresh / 失败</span>
+            <span className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-danger)]">Refresh / 失败</span>
             <span className="ml-2">刷新失败，正在展示上一次加载的留言。</span>
           </p>
           <button
             type="button"
             onClick={onRetry}
             disabled={loading}
-            className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
+            className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
           >
             重新加载
           </button>
@@ -155,7 +155,7 @@ export default function GuestbookWall({
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="truncate text-sm font-semibold text-[var(--sf-ink)]">{msg.nickname}</span>
-                <time dateTime={msg.created} className="shrink-0 font-mono text-[11px] text-[var(--sf-ink-3)]">
+                <time dateTime={msg.created} className="shrink-0 font-mono text-caption text-[var(--sf-ink-3)]">
                   {relativeTime(msg.created)}
                 </time>
               </div>
@@ -180,7 +180,7 @@ export default function GuestbookWall({
             type="button"
             onClick={onLoadMore}
             disabled={loadingMore}
-            className="focus-ring mt-3 inline-flex min-h-11 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
+            className="focus-ring mt-3 inline-flex min-h-11 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
           >
             重试加载更多
           </button>
@@ -193,7 +193,7 @@ export default function GuestbookWall({
             // 刷新进行中也不接受懒加载，避免两个请求互相覆盖分页状态。
             disabled={loadingMore || loading}
             aria-busy={loadingMore}
-            className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-[3px] border border-[var(--sf-line-control)] px-5 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
+            className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-[3px] border border-[var(--sf-line-control)] px-5 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
           >
             {loadingMore && <span className="h-3 w-3 animate-spin rounded-[1px] border border-[var(--sf-line-strong)] border-t-[var(--sf-accent)]" aria-hidden="true" />}
             {loadingMore ? '加载中…' : '加载更多'}

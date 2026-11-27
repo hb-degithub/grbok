@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import { motion, AnimatePresence, type Variants } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { useAdminPosts } from '../../hooks/domains/useAdminPosts';
 import { useAiAssist } from '../../hooks/domains/useAiAssist';
 import { cn } from '../../lib/utils';
@@ -11,6 +11,37 @@ import MarkdownPreview from './MarkdownPreview';
 import { mediaService } from '../../lib/services/mediaService';
 import { adminPostService, type Post } from '../../lib/services/adminPostService';
 import type { AssistMetaResult } from '../../lib/services/aiAssistService';
+import {
+  BTN_BASE,
+  BTN_PRIMARY,
+  BTN_QUIET,
+  BTN_SM,
+  FIELD_CLS,
+  FILTER_OFF,
+  FILTER_ON,
+  LABEL_CLS,
+  filterLabels,
+} from './post-manager/postStyles';
+import {
+  EDITOR_TABS,
+  MOD_SHORTCUTS,
+  buildMarkdownInsertion,
+  clampIndex,
+  draftHasSubstance,
+  imageAltFromUrl,
+  type EditorTab,
+  type MarkdownAction,
+  type PostFilter,
+  type TextRange,
+} from './post-manager/postMarkdownHelpers';
+import {
+  resolveModalKeyboardOwner,
+  trapTabKey,
+  useModalBehavior,
+} from './post-manager/useAdminModalBehavior';
+import PostListSection from './post-manager/PostListSection';
+import PostAiSuggestionsPanel from './post-manager/PostAiSuggestionsPanel';
+import PostMarkdownToolbar from './post-manager/PostMarkdownToolbar';
 
 /*
  * 文章管理（后台）
@@ -20,504 +51,6 @@ import type { AssistMetaResult } from '../../lib/services/aiAssistService';
  * - 弹窗为实底表面 + 细线，输入与 ui/Input 一致（控制线 + 强调色 focus 环）；
  * - 筛选/搜索/分页/编辑/保存/删除/AI 辅助与媒体库选择逻辑与改造前完全一致。
  */
-
-type PostDraft = Omit<Post, 'id' | 'created' | 'updated' | 'author' | 'published_at' | 'views'> & { id?: string };
-type PostFilter = 'all' | 'published' | 'draft' | 'archived';
-
-/* 状态徽标细线 chip：已发布 emerald、草稿 amber、已归档中性 ink-3。 */
-const statusColors: Record<string, string> = {
-  published: 'border-emerald-600/45 text-emerald-700 dark:border-emerald-400/45 dark:text-emerald-300',
-  draft: 'border-amber-600/45 text-amber-700 dark:border-amber-400/45 dark:text-amber-300',
-  archived: 'border-[var(--sf-line)] text-[var(--sf-ink-3)]',
-};
-
-const statusLabels: Record<string, string> = {
-  published: '已发布',
-  draft: '草稿',
-  archived: '已归档',
-};
-
-const filterLabels: Record<PostFilter, string> = {
-  all: '全部',
-  published: '已发布',
-  draft: '草稿',
-  archived: '已归档',
-};
-
-const CHIP_BASE =
-  'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
-
-const BTN_BASE =
-  'inline-flex items-center justify-center gap-1.5 rounded-[3px] border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50';
-const BTN_PRIMARY =
-  'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)] hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)]';
-const BTN_QUIET =
-  'border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]';
-const BTN_SM = 'min-h-10 px-3 text-[12px]';
-
-const FILTER_ON = 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)]';
-const FILTER_OFF =
-  'border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]';
-
-const FIELD_CLS =
-  'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2.5 text-sm text-[var(--sf-ink)] placeholder:text-[var(--sf-ink-3)] outline-none transition-colors focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50';
-
-const LABEL_CLS = 'mb-1.5 block font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]';
-
-const listVariants = {
-  hidden: { opacity: 1 },
-  visible: { transition: { staggerChildren: 0.04 } }
-};
-const itemVariants: Variants = {
-  hidden: { opacity: 0, y: 8 },
-  visible: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] } }
-};
-
-function formatDate(value?: string) {
-  if (!value) return '未发布';
-  return new Date(value).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
-}
-
-// ---------- Markdown 写作台：工具条 / 快捷键插入 ----------
-
-type EditorTab = 'edit' | 'preview';
-
-type MarkdownAction =
-  | 'bold'
-  | 'italic'
-  | 'inlineCode'
-  | 'codeBlock'
-  | 'link'
-  | 'table'
-  | 'quote'
-  | 'orderedList'
-  | 'unorderedList'
-  | 'heading';
-
-/** 正文里的一段字符区间（内容坐标） */
-interface TextRange {
-  start: number;
-  end: number;
-}
-
-/** 一次 Markdown 插入：替换原文 [start,end)，写入 text，并在插入文本内恢复选区 */
-interface MarkdownInsertion {
-  start: number;
-  end: number;
-  text: string;
-  /** 相对插入文本起点的选区（最终内容坐标 = start + selection.start） */
-  selection: TextRange;
-}
-
-const EDITOR_TABS: EditorTab[] = ['edit', 'preview'];
-
-/** Cmd/Ctrl + 字母 → 格式化动作；输入法组合期间不生效（见 onKeyDown 守卫） */
-const MOD_SHORTCUTS: Record<string, MarkdownAction> = {
-  b: 'bold',
-  i: 'italic',
-  k: 'link',
-  e: 'inlineCode',
-};
-
-/** 代码块语言：默认 text（纯文本围栏），其余与前台高亮语言对齐 */
-const CODE_LANGUAGES: Array<{ value: string; label: string }> = [
-  { value: 'text', label: 'text' },
-  { value: 'javascript', label: 'javascript' },
-  { value: 'typescript', label: 'typescript' },
-  { value: 'tsx', label: 'tsx' },
-  { value: 'jsx', label: 'jsx' },
-  { value: 'python', label: 'python' },
-  { value: 'bash', label: 'bash' },
-  { value: 'json', label: 'json' },
-  { value: 'html', label: 'html' },
-  { value: 'css', label: 'css' },
-  { value: 'sql', label: 'sql' },
-  { value: 'go', label: 'go' },
-  { value: 'rust', label: 'rust' },
-  { value: 'java', label: 'java' },
-  { value: 'yaml', label: 'yaml' },
-  { value: 'markdown', label: 'markdown' },
-  { value: 'diff', label: 'diff' },
-];
-
-// 正文渲染只放行 h2–h4（见 lib/markdown.ts 的净化白名单），H1 会退化成普通段落
-const HEADING_LEVELS = [2, 3, 4] as const;
-
-const TABLE_SNIPPET = '| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |';
-
-function clampIndex(value: number, max: number): number {
-  if (!Number.isFinite(value)) return max;
-  return Math.max(0, Math.min(value, max));
-}
-
-/** 行内包裹：有选区就包住选区，没有选区就插入占位文本并选中它（直接打字即可替换）。 */
-function wrapInsertion(
-  content: string,
-  range: TextRange,
-  before: string,
-  after: string,
-  placeholder: string,
-): MarkdownInsertion {
-  const selected = content.slice(range.start, range.end);
-  const inner = selected || placeholder;
-  return {
-    start: range.start,
-    end: range.end,
-    text: before + inner + after,
-    selection: { start: before.length, end: before.length + inner.length },
-  };
-}
-
-/** 按行插入前缀（引用 / 列表 / 标题）：选区跨行时逐行处理。 */
-function lineInsertion(
-  content: string,
-  range: TextRange,
-  prefix: (lineIndex: number) => string,
-): MarkdownInsertion {
-  // 选区可能落在行中间：先扩到整行，避免把前缀插进句子中间
-  const lineStart = content.lastIndexOf('\n', Math.max(0, range.start - 1)) + 1;
-  const newlineIndex = content.indexOf('\n', range.end);
-  const lineEnd = newlineIndex === -1 ? content.length : newlineIndex;
-  const text = content
-    .slice(lineStart, lineEnd)
-    .split('\n')
-    .map((line, index) => prefix(index) + line)
-    .join('\n');
-  return {
-    start: lineStart,
-    end: lineEnd,
-    text,
-    selection: { start: 0, end: text.length },
-  };
-}
-
-/**
- * 块级插入（围栏代码块 / 表格）：前后按需补空行，
- * 保证围栏与表格不会被上一段文字吞掉、无法解析成独立块。
- */
-function blockInsertion(
-  content: string,
-  range: TextRange,
-  block: string,
-  caret: number = block.length,
-): MarkdownInsertion {
-  const head = content.slice(0, range.start);
-  const tail = content.slice(range.end);
-  const leading =
-    head.length > 0 && !head.endsWith('\n\n') ? (head.endsWith('\n') ? '\n' : '\n\n') : '';
-  const trailing =
-    tail.length > 0 && !tail.startsWith('\n\n') ? (tail.startsWith('\n') ? '\n' : '\n\n') : '';
-  const offset = leading.length + caret;
-  return {
-    start: range.start,
-    end: range.end,
-    text: leading + block + trailing,
-    selection: { start: offset, end: offset },
-  };
-}
-
-function codeBlockInsertion(content: string, range: TextRange, language: string): MarkdownInsertion {
-  const fence = '```' + language;
-  const selected = content.slice(range.start, range.end);
-  // 有选区：把选区整段变成代码；无选区：插入空围栏并把光标停在中间空行
-  const block = selected ? fence + '\n' + selected + '\n```' : fence + '\n\n```';
-  const caret = selected ? block.length : fence.length + 1;
-  return blockInsertion(content, range, block, caret);
-}
-
-function linkInsertion(content: string, range: TextRange): MarkdownInsertion {
-  const selected = content.slice(range.start, range.end);
-  const label = selected || '链接文字';
-  const url = 'https://';
-  return {
-    start: range.start,
-    end: range.end,
-    text: `[${label}](${url})`,
-    // 选中协议占位符：直接粘贴或输入地址即可覆盖
-    selection: { start: label.length + 3, end: label.length + 3 + url.length },
-  };
-}
-
-/** 按动作生成插入片段；返回 null 表示该动作不写正文（例如图片走媒体库） */
-function buildMarkdownInsertion(
-  action: MarkdownAction,
-  content: string,
-  range: TextRange,
-  options: { language: string; headingLevel: number },
-): MarkdownInsertion | null {
-  switch (action) {
-    case 'bold':
-      return wrapInsertion(content, range, '**', '**', '加粗文本');
-    case 'italic':
-      return wrapInsertion(content, range, '*', '*', '斜体文本');
-    case 'inlineCode':
-      return wrapInsertion(content, range, '`', '`', '代码');
-    case 'codeBlock':
-      return codeBlockInsertion(content, range, options.language || 'text');
-    case 'link':
-      return linkInsertion(content, range);
-    case 'table':
-      return blockInsertion(content, range, TABLE_SNIPPET);
-    case 'quote':
-      return lineInsertion(content, range, () => '> ');
-    case 'unorderedList':
-      return lineInsertion(content, range, () => '- ');
-    case 'orderedList':
-      return lineInsertion(content, range, (index) => `${index + 1}. `);
-    case 'heading': {
-      const level = Math.max(1, Math.min(6, options.headingLevel));
-      return lineInsertion(content, range, () => '#'.repeat(level) + ' ');
-    }
-    default:
-      return null;
-  }
-}
-
-/** 媒体库只回传 URL：alt 用文件名兜底，与拖拽上传的 alt 回退保持一致 */
-function imageAltFromUrl(url: string): string {
-  try {
-    const path = url.split('?')[0].split('#')[0];
-    const name = decodeURIComponent(path.split('/').pop() || '');
-    return name.replace(/\.[a-z0-9]+$/i, '') || '图片';
-  } catch {
-    return '图片';
-  }
-}
-
-const FORMAT_BTN_CLS =
-  'inline-flex h-8 min-w-8 items-center justify-center rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-2 font-mono text-[11px] leading-none text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50';
-
-interface FormatButtonProps {
-  action: MarkdownAction;
-  /** 无障碍名称（工具条按钮全部用 aria-label 暴露动作名） */
-  label: string;
-  /** 快捷键提示，写进 title */
-  shortcut?: string;
-  visible?: React.ReactNode;
-  onAction: (action: MarkdownAction) => void;
-}
-
-/** 工具条按钮：mousedown 不抢焦点，保证 textarea 的选区在点击时仍然有效 */
-function FormatButton({ action, label, shortcut, visible, onAction }: FormatButtonProps) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={shortcut ? `${label}（${shortcut}）` : label}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => onAction(action)}
-      className={FORMAT_BTN_CLS}
-    >
-      {visible ?? label}
-    </button>
-  );
-}
-
-// ---------- 弹窗焦点 / 滚动锁 ----------
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'textarea:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (element) =>
-      // 隐藏的 tabpanel（编辑 / 预览）里的控件不参与 Tab 循环
-      !element.closest('[hidden]') &&
-      !element.hasAttribute('hidden') &&
-      !element.classList.contains('hidden') &&
-      element.getAttribute('aria-hidden') !== 'true',
-  );
-}
-
-/** Tab / Shift+Tab 在弹窗内首尾循环；焦点逃逸时拉回弹窗内。 */
-function trapTabKey(container: HTMLElement, event: KeyboardEvent) {
-  const focusables = getFocusableElements(container);
-  if (focusables.length === 0) {
-    event.preventDefault();
-    container.focus();
-    return;
-  }
-  const first = focusables[0];
-  const last = focusables[focusables.length - 1];
-  const active = document.activeElement as HTMLElement | null;
-
-  if (!active || !container.contains(active)) {
-    event.preventDefault();
-    (event.shiftKey ? last : first).focus();
-    return;
-  }
-
-  if (event.shiftKey) {
-    if (active === first) {
-      event.preventDefault();
-      last.focus();
-    }
-  } else if (active === last) {
-    event.preventDefault();
-    first.focus();
-  }
-}
-
-/** 元素是否仍参与可见布局（display:none / visibility:hidden / 完全透明 / hidden 属性都算不可见）。 */
-function isElementVisible(element: HTMLElement): boolean {
-  if (element.hasAttribute('hidden')) return false;
-  const view = element.ownerDocument.defaultView;
-  const style = view ? view.getComputedStyle(element) : null;
-  if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) {
-    return false;
-  }
-  return true;
-}
-
-/** 有效层级：行内 z-index 优先，其次计算样式；无法解析按 0 处理。 */
-function effectiveZIndex(element: HTMLElement | null): number {
-  if (!element) return 0;
-  const inline = Number.parseInt(element.style.zIndex, 10);
-  if (Number.isFinite(inline)) return inline;
-  const view = element.ownerDocument.defaultView;
-  const computed = view ? Number.parseInt(view.getComputedStyle(element).zIndex, 10) : Number.NaN;
-  return Number.isFinite(computed) ? computed : 0;
-}
-
-/**
- * 元素所在的层叠高度：取自身与祖先里最大的 z-index。
- * dialog 的层级往往挂在外层遮罩上（例如 step-up 的 `z-[80]` 在 role=dialog 的父层），
- * 只看 dialog 自身会得到 0，误判成「比编辑器低」。
- */
-function stackingZIndex(element: HTMLElement | null): number {
-  let max = 0;
-  let node: HTMLElement | null = element;
-  while (node) {
-    const z = effectiveZIndex(node);
-    if (z > max) max = z;
-    node = node.parentElement;
-  }
-  return max;
-}
-
-type ModalKeyboardOwner = 'self' | 'confirm' | 'other';
-
-/**
- * 判断键盘事件该由谁处理，只有 PostManager 的弹窗在最顶层时才抢 Esc/Tab：
- * - 'confirm'：自己的 ConfirmDialog 打开中，由它处理（关闭、Tab 循环）；
- * - 'other'：另一层 aria-modal dialog 位于编辑器之上（如 StepUpRecoveryModal），
- *   必须让行——不 preventDefault、不抢焦点、不关闭编辑器；
- * - 'self'：编辑弹窗/媒体库是当前最顶层，由 PostManager 处理。
- *
- * 不能只看 `[role="alertdialog"]` 是否在 DOM 里：ConfirmDialog 关闭后
- * AnimatePresence 的退出动画仍会保留节点，那段时间必须重新由 PostManager 接管，
- * 否则退出动画期间按下的 Esc 会被「吞掉」。外部弹窗则按焦点归属 + 层级判断。
- */
-function resolveModalKeyboardOwner(params: {
-  ownPanels: HTMLElement[];
-  topPanel: HTMLElement | null;
-  confirmOpen: boolean;
-}): ModalKeyboardOwner {
-  if (params.confirmOpen) return 'confirm';
-  const { ownPanels } = params;
-  if (ownPanels.length === 0) return 'self';
-  const topPanel = params.topPanel ?? ownPanels[ownPanels.length - 1];
-  const topOverlay = topPanel.parentElement ?? topPanel;
-  const ownZ = stackingZIndex(topPanel);
-  const active = document.activeElement as HTMLElement | null;
-
-  const externalDialogs = Array.from(
-    document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
-  ).filter(
-    (element) =>
-      !ownPanels.some(
-        (panel) => element === panel || element.contains(panel) || panel.contains(element),
-      ) && isElementVisible(element),
-  );
-
-  for (const element of externalDialogs) {
-    // 焦点已经进入外部 dialog：用户正在操作那一层，无条件让行
-    if (active && element.contains(active)) return 'other';
-    const externalZ = stackingZIndex(element);
-    if (externalZ > ownZ) return 'other';
-    // 层级相同或都无法解析时按文档顺序：后挂载的弹窗视为上层
-    if (
-      externalZ === ownZ &&
-      (topOverlay.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    ) {
-      return 'other';
-    }
-  }
-
-  return 'self';
-}
-
-// 背景滚动锁：编辑弹窗与媒体库弹窗可能叠加，按引用计数恢复原 overflow
-let bodyScrollLocks = 0;let bodyOverflowBeforeLock = '';
-
-function lockBodyScroll(): () => void {
-  if (typeof document === 'undefined') return () => {};
-  if (bodyScrollLocks === 0) {
-    bodyOverflowBeforeLock = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-  }
-  bodyScrollLocks += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    bodyScrollLocks = Math.max(0, bodyScrollLocks - 1);
-    if (bodyScrollLocks === 0) document.body.style.overflow = bodyOverflowBeforeLock;
-  };
-}
-
-/** 打开时把焦点送进弹窗并锁滚动，关闭时归还焦点并恢复滚动。 */
-function useModalBehavior(open: boolean, getContainer: () => HTMLElement | null) {
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
-    const unlock = lockBodyScroll();
-
-    const container = getContainer();
-    if (container) {
-      const target =
-        container.querySelector<HTMLElement>('[data-dialog-autofocus]') ??
-        getFocusableElements(container)[0] ??
-        container;
-      target.focus();
-    }
-
-    return () => {
-      unlock();
-      const previous = previouslyFocusedRef.current;
-      previouslyFocusedRef.current = null;
-      if (previous && document.contains(previous)) previous.focus();
-    };
-  }, [open, getContainer]);
-}
-
-// 判断草稿是否已有「实质内容」：决定关闭时要不要弹确认
-const SUBSTANTIVE_FIELDS = [
-  'title',
-  'slug',
-  'excerpt',
-  'content',
-  'cover',
-  'seo_title',
-  'seo_description',
-  'seo_keywords',
-] as const;
-
-function draftHasSubstance(draft: Post | PostDraft): boolean {
-  const record = draft as unknown as Record<string, unknown>;
-  if (SUBSTANTIVE_FIELDS.some((field) => String(record[field] ?? '').trim() !== '')) return true;
-  if (draft.status && draft.status !== 'draft') return true;
-  if (draft.is_pinned || draft.is_featured) return true;
-  return false;
-}
 
 type ConfirmState = {
   open: boolean;
@@ -1050,7 +583,7 @@ export default function PostManager() {
                 onClick={() => setFilter(f)}
                 aria-pressed={filter === f}
                 className={cn(
-                  'min-h-10 rounded-[3px] border px-2.5 font-mono text-[11px] tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]',
+                  'min-h-10 rounded-[3px] border px-2.5 font-mono text-caption tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]',
                   filter === f ? FILTER_ON : FILTER_OFF
                 )}
               >
@@ -1081,165 +614,19 @@ export default function PostManager() {
         </div>
       </div>
 
-      {/* 列表错误：显式展示 + 可重试，绝不把请求失败伪装成「暂无文章」 */}
-      {error && (
-        <div
-          role="alert"
-          className="flex flex-col gap-2 rounded-[3px] border border-[var(--sf-danger)] bg-[var(--sf-surface)] px-3 py-3 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <p className="break-words text-[13px] leading-relaxed text-[var(--sf-danger)] [overflow-wrap:anywhere]">
-            文章列表加载失败：{error}
-          </p>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {/* 翻页失败的安全出口：旧页数据已清空时，一键回到第 1 页重新取数 */}
-              {page > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setPage(1)}
-                  disabled={loading}
-                  className={cn(BTN_BASE, BTN_QUIET, BTN_SM)}
-                >
-                  返回第 1 页
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => { void fetchPosts(); }}
-                disabled={loading}
-                className={cn(BTN_BASE, BTN_QUIET, BTN_SM)}
-              >
-                重试
-              </button>
-            </div>
-          </div>
-      )}
-
-      {/* 文章列表 */}
-      {loading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="h-20 animate-pulse rounded-[3px] border border-[var(--sf-line-soft)] bg-[var(--sf-canvas)]" />
-          ))}
-        </div>
-      ) : filteredPosts.length === 0 ? (
-        error ? null : (
-          <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-            <p className="text-[13px] text-[var(--sf-ink-2)]">暂无文章</p>
-          </div>
-        )
-      ) : (
-        <div className="min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">
-            <span>Post / 文章</span>
-            <span className="tabular-nums">共 {filteredPosts.length} 条</span>
-          </div>
-          <motion.div
-            variants={listVariants}
-            initial="hidden"
-            animate="visible"
-          >
-            {filteredPosts.map((post) => (
-              <motion.div
-                key={post.id}
-                variants={itemVariants}
-                className="min-w-0 border-b border-[var(--sf-line-soft)] px-3 py-3 transition-colors last:border-b-0 hover:bg-[var(--sf-canvas)]"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={CHIP_BASE + ' ' + (statusColors[post.status] || 'border-[var(--sf-line)] text-[var(--sf-ink-3)]')}>
-                        {statusLabels[post.status]}
-                      </span>
-                      {post.is_pinned && (
-                        <span className={CHIP_BASE + ' border-[var(--sf-accent)] text-[var(--sf-accent-ink)]'}>
-                          置顶
-                        </span>
-                      )}
-                      {post.is_featured && (
-                        <span className={CHIP_BASE + ' border-amber-600/45 text-amber-700 dark:border-amber-400/45 dark:text-amber-300'}>
-                          精选
-                        </span>
-                      )}
-                      {post.is_ai && (
-                        <span
-                          className={CHIP_BASE + ' border-[var(--sf-accent)] text-[var(--sf-accent-ink)]'}
-                          title="本文由 AI 一键成文创建"
-                        >
-                          AI 生成
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="mt-1.5 break-words text-[13px] font-semibold leading-snug text-[var(--sf-ink)] [overflow-wrap:anywhere]">{post.title}</h3>
-                    <p className="mt-1 line-clamp-2 break-words text-[13px] leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{post.excerpt}</p>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] tracking-[0.06em] text-[var(--sf-ink-3)]">
-                      <span className="tabular-nums">{formatDate(post.published_at || post.updated)}</span>
-                      <span className="tabular-nums">{post.views || 0} 浏览</span>
-                      <span className="break-all">/{post.slug}</span>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      onClick={() => handleAiOptimize(post)}
-                      disabled={assisting !== null}
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:cursor-not-allowed disabled:opacity-50"
-                      title="AI 优化（生成标题/摘要/标签建议）"
-                      aria-label="AI 优化"
-                    >
-                      <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
-                      </svg>
-                    </button>
-                    <button
-                      onClick={() => handleEdit(post)}
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]"
-                      title="编辑"
-                      aria-label="编辑"
-                    >
-                      <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                      </svg>
-                    </button>
-                    <button
-                      onClick={() => handleDelete(post.id)}
-                      className="inline-flex h-10 w-10 items-center justify-center rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-danger)] hover:text-[var(--sf-danger)]"
-                      title="删除"
-                      aria-label="删除"
-                    >
-                      <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
-            ))}
-          </motion.div>
-        </div>
-      )}
-
-      {/* 分页 */}
-      {totalPages > 1 && (
-        <nav className="flex flex-wrap items-center gap-2" aria-label="文章分页">
-          <span className="mr-auto font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
-            PAGE / {page} / {totalPages}
-          </span>
-          <button
-            onClick={() => setPage(page - 1)}
-            disabled={page <= 1}
-            className={cn(BTN_BASE, BTN_QUIET, BTN_SM)}
-          >
-            上一页
-          </button>
-          <button
-            onClick={() => setPage(page + 1)}
-            disabled={page >= totalPages}
-            className={cn(BTN_BASE, BTN_QUIET, BTN_SM)}
-          >
-            下一页
-          </button>
-        </nav>
-      )}
+      <PostListSection
+        posts={filteredPosts}
+        loading={loading}
+        error={error}
+        page={page}
+        totalPages={totalPages}
+        assisting={assisting}
+        onSetPage={setPage}
+        onRetry={() => { void fetchPosts(); }}
+        onAiOptimize={handleAiOptimize}
+        onEdit={handleEdit}
+        onDelete={handleDelete}
+      />
 
       {/* 编辑弹窗 */}
       <AnimatePresence>
@@ -1269,13 +656,13 @@ export default function PostManager() {
 
               {/* AI 工具条：三个动作共用 assisting 状态防重入 */}
               <div className="mb-3 flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">AI</span>
+                <span className="mr-1 font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">AI</span>
                 <button
                   type="button"
                   onClick={handleAiMeta}
                   disabled={assisting !== null}
                   aria-busy={assisting === 'meta'}
-                  className={cn(BTN_BASE, BTN_QUIET, 'min-h-8 px-2.5 text-[12px]')}
+                  className={cn(BTN_BASE, BTN_QUIET, 'min-h-8 px-2.5 text-caption')}
                 >
                   {assisting === 'meta' ? '生成中…' : 'AI 标题/摘要/标签'}
                 </button>
@@ -1284,7 +671,7 @@ export default function PostManager() {
                   onClick={handleAiPolish}
                   disabled={assisting !== null}
                   aria-busy={assisting === 'polish'}
-                  className={cn(BTN_BASE, BTN_QUIET, 'min-h-8 px-2.5 text-[12px]')}
+                  className={cn(BTN_BASE, BTN_QUIET, 'min-h-8 px-2.5 text-caption')}
                 >
                   {assisting === 'polish' ? '生成中…' : 'AI 润色'}
                 </button>
@@ -1293,89 +680,21 @@ export default function PostManager() {
                   onClick={handleAiContinue}
                   disabled={assisting !== null}
                   aria-busy={assisting === 'continue'}
-                  className={cn(BTN_BASE, BTN_QUIET, 'min-h-8 px-2.5 text-[12px]')}
+                  className={cn(BTN_BASE, BTN_QUIET, 'min-h-8 px-2.5 text-caption')}
                 >
                   {assisting === 'continue' ? '生成中…' : 'AI 续写'}
                 </button>
               </div>
 
               {metaResult && (
-                <div className="mb-4 space-y-3 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-3 sm:p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-accent-ink)]">AI 建议</span>
-                    <button
-                      onClick={() => setMetaResult(null)}
-                      className="min-h-8 rounded-[3px] border border-[var(--sf-line)] px-2 font-mono text-[11px] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]"
-                    >
-                      收起
-                    </button>
-                  </div>
-
-                  {metaResult.titles.length > 0 && (
-                    <div>
-                      <div className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">候选标题（点击回填）</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {metaResult.titles.map((title, i) => (
-                          <button
-                            key={`${i}-${title}`}
-                            onClick={() => handleApplyTitle(title)}
-                            className="max-w-full break-words rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-2.5 py-1.5 text-left text-[12px] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] [overflow-wrap:anywhere]"
-                          >
-                            {title}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {metaResult.excerpt && (
-                    <div>
-                      <div className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">摘要</div>
-                      <p className="break-words text-[12px] leading-relaxed text-[var(--sf-ink)] [overflow-wrap:anywhere]">{metaResult.excerpt}</p>
-                      <button
-                        onClick={handleApplyExcerpt}
-                        className={cn(BTN_BASE, BTN_QUIET, 'mt-2 min-h-8 px-2.5 text-[12px]')}
-                      >
-                        回填摘要
-                      </button>
-                    </div>
-                  )}
-
-                  {metaResult.tag_names.length > 0 && (
-                    <div>
-                      <div className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">建议标签</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {metaResult.tag_names.map((name, i) => (
-                          <span
-                            key={`${i}-${name}`}
-                            className={CHIP_BASE + ' border-[var(--sf-line)] text-[var(--sf-ink-3)]'}
-                          >
-                            {name}
-                          </span>
-                        ))}
-                      </div>
-                      <button
-                        onClick={handleApplyTags}
-                        className={cn(BTN_BASE, BTN_QUIET, 'mt-2 min-h-8 px-2.5 text-[12px]')}
-                      >
-                        并入已选标签
-                      </button>
-                    </div>
-                  )}
-
-                  {metaResult.seo_description && (
-                    <div>
-                      <div className="mb-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">SEO 描述</div>
-                      <p className="break-words text-[12px] leading-relaxed text-[var(--sf-ink)] [overflow-wrap:anywhere]">{metaResult.seo_description}</p>
-                      <button
-                        onClick={handleApplySeoDescription}
-                        className={cn(BTN_BASE, BTN_QUIET, 'mt-2 min-h-8 px-2.5 text-[12px]')}
-                      >
-                        回填 SEO 描述
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <PostAiSuggestionsPanel
+                  metaResult={metaResult}
+                  onDismiss={() => setMetaResult(null)}
+                  onApplyTitle={handleApplyTitle}
+                  onApplyExcerpt={handleApplyExcerpt}
+                  onApplyTags={handleApplyTags}
+                  onApplySeoDescription={handleApplySeoDescription}
+                />
               )}
               
               <div className="grid gap-3 md:grid-cols-2 md:gap-4">
@@ -1424,7 +743,7 @@ export default function PostManager() {
                       />
                       <button
                         onClick={() => openMediaPicker('cover')}
-                        className={cn(BTN_BASE, BTN_QUIET, 'min-h-[40px] shrink-0 px-3 text-[12px]')}
+                        className={cn(BTN_BASE, BTN_QUIET, 'min-h-[40px] shrink-0 px-3 text-caption')}
                       >
                         选择
                       </button>
@@ -1454,7 +773,7 @@ export default function PostManager() {
                         onChange={(e) => { setEditing({ ...editing, is_pinned: e.target.checked } as any); setDirty(true); }}
                         className="h-4 w-4 rounded-[2px] border-[var(--sf-line-control)] accent-[var(--sf-accent)]"
                       />
-                      <span className="text-[13px] text-[var(--sf-ink)]">置顶</span>
+                      <span className="text-label text-[var(--sf-ink)]">置顶</span>
                     </label>
                     <label className="flex items-center gap-2">
                       <input
@@ -1463,7 +782,7 @@ export default function PostManager() {
                         onChange={(e) => { setEditing({ ...editing, is_featured: e.target.checked } as any); setDirty(true); }}
                         className="h-4 w-4 rounded-[2px] border-[var(--sf-line-control)] accent-[var(--sf-accent)]"
                       />
-                      <span className="text-[13px] text-[var(--sf-ink)]">精选</span>
+                      <span className="text-label text-[var(--sf-ink)]">精选</span>
                     </label>
                   </div>
                   <div>
@@ -1481,7 +800,7 @@ export default function PostManager() {
                           }}
                           aria-pressed={selectedTagIds.includes(tag.id)}
                           className={cn(
-                            'break-words rounded-[3px] border px-2 py-0.5 font-mono text-[11px] tracking-[0.04em] transition-colors [overflow-wrap:anywhere]',
+                            'break-words rounded-[3px] border px-2 py-0.5 font-mono text-caption tracking-[0.04em] transition-colors [overflow-wrap:anywhere]',
                             selectedTagIds.includes(tag.id)
                               ? 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)]'
                               : 'border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]'
@@ -1518,7 +837,7 @@ export default function PostManager() {
                           onClick={() => setEditorTab(tab)}
                           onKeyDown={handleEditorTabKeyDown}
                           className={cn(
-                            'min-h-8 px-2.5 font-mono text-[11px] tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]',
+                            'min-h-8 px-2.5 font-mono text-caption tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]',
                             selected
                               ? 'bg-[var(--sf-accent)] text-[var(--sf-on-accent)]'
                               : 'bg-[var(--sf-surface)] text-[var(--sf-ink-2)] hover:text-[var(--sf-ink)]',
@@ -1538,83 +857,14 @@ export default function PostManager() {
                   hidden={editorTab !== 'edit'}
                   className="min-w-0"
                 >
-                  {/* Markdown 格式化工具条：按钮统一用 aria-label 暴露动作名 */}
-                  <div role="toolbar" aria-label="Markdown 格式工具" className="mb-2 flex flex-wrap items-center gap-1">
-                    <FormatButton
-                      action="bold"
-                      label="加粗"
-                      shortcut="Ctrl/Cmd+B"
-                      visible={<strong>B</strong>}
-                      onAction={applyMarkdownAction}
-                    />
-                    <FormatButton
-                      action="italic"
-                      label="斜体"
-                      shortcut="Ctrl/Cmd+I"
-                      visible={<em>I</em>}
-                      onAction={applyMarkdownAction}
-                    />
-                    <FormatButton
-                      action="inlineCode"
-                      label="行内代码"
-                      shortcut="Ctrl/Cmd+E"
-                      visible="code"
-                      onAction={applyMarkdownAction}
-                    />
-                    <FormatButton
-                      action="codeBlock"
-                      label="代码块"
-                      shortcut="Shift+Enter"
-                      visible="```"
-                      onAction={applyMarkdownAction}
-                    />
-                    <select
-                      aria-label="代码块语言"
-                      title="代码块语言"
-                      value={codeLanguage}
-                      onChange={(event) => setCodeLanguage(event.target.value)}
-                      className="h-8 rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-1 font-mono text-[11px] text-[var(--sf-ink-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
-                    >
-                      {CODE_LANGUAGES.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                    <FormatButton
-                      action="link"
-                      label="链接"
-                      shortcut="Ctrl/Cmd+K"
-                      visible="link"
-                      onAction={applyMarkdownAction}
-                    />
-                    <button
-                      type="button"
-                      aria-label="图片"
-                      title="图片（复用媒体库）"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => openMediaPicker('content')}
-                      className={FORMAT_BTN_CLS}
-                    >
-                      img
-                    </button>
-                    <FormatButton action="table" label="表格" visible="table" onAction={applyMarkdownAction} />
-                    <FormatButton action="quote" label="引用" visible="quote" onAction={applyMarkdownAction} />
-                    <FormatButton action="unorderedList" label="无序列表" visible="ul" onAction={applyMarkdownAction} />
-                    <FormatButton action="orderedList" label="有序列表" visible="ol" onAction={applyMarkdownAction} />
-                    {/* aria-label 用「插入标题」而不是「标题」：后者会与文章标题输入框的
-                        label 撞名，令 getByLabelText('标题') 出现歧义（无障碍名称也更容易区分） */}
-                    <FormatButton action="heading" label="插入标题" visible="h" onAction={applyMarkdownAction} />
-                    <select
-                      aria-label="标题级别"
-                      title="标题级别"
-                      value={headingLevel}
-                      onChange={(event) => setHeadingLevel(Number(event.target.value) || 2)}
-                      className="h-8 rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-1 font-mono text-[11px] text-[var(--sf-ink-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
-                    >
-                      {HEADING_LEVELS.map((level) => (
-                        <option key={level} value={level}>H{level}</option>
-                      ))}
-                    </select>
-                  </div>
+                  <PostMarkdownToolbar
+                    codeLanguage={codeLanguage}
+                    onCodeLanguageChange={setCodeLanguage}
+                    headingLevel={headingLevel}
+                    onHeadingLevelChange={setHeadingLevel}
+                    onAction={applyMarkdownAction}
+                    onOpenImagePicker={() => openMediaPicker('content')}
+                  />
 
                   <textarea
                     id="post-manager-content"
@@ -1640,7 +890,7 @@ export default function PostManager() {
                     }}
                     placeholder={imageUploading ? '图片上传中…' : '支持 Markdown；可直接粘贴或拖拽图片到此处上传'}
                     rows={12}
-                    className={cn(FIELD_CLS, 'min-h-[240px] resize-y font-mono text-[12px] leading-relaxed')}
+                    className={cn(FIELD_CLS, 'min-h-[240px] resize-y font-mono text-caption leading-relaxed')}
                   />
                 </div>
 

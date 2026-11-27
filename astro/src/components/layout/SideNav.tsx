@@ -183,7 +183,7 @@ export default function SideNav({ id, isOpen, onClose, currentPath }: SideNavPro
             transition={DRAWER_TRANSITION}
             onClick={handleDrawerClick}
             onKeyDown={handleDrawerKeyDown}
-            className="fixed inset-y-0 left-0 z-50 flex h-auto max-h-none w-[min(288px,88dvw)] max-w-[calc(100dvw-env(safe-area-inset-right))] flex-col overflow-hidden border-r border-[var(--sf-line)] bg-[var(--sf-canvas)] outline-none"
+            className="fixed inset-y-0 left-0 z-50 flex h-auto max-h-none w-[min(288px,88dvw)] max-w-[calc(100dvw-env(safe-area-inset-right))] flex-col overflow-hidden border-r border-[var(--sf-line)] bg-[var(--sf-canvas)] focus-ring"
           >
             <div className="flex min-h-[56px] shrink-0 items-center justify-between gap-3 border-b border-[var(--sf-line)] px-3 py-2 pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-5">
               <a href="/" className="flex min-h-[40px] min-w-0 items-center gap-2.5">

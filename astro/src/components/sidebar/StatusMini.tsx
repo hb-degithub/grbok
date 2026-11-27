@@ -75,27 +75,27 @@ export default function StatusMini() {
         <div className="rounded-[2px] border border-[var(--sf-line-soft)] px-1 py-2">
           <p className="font-mono text-sm font-bold tabular-nums text-[var(--sf-ink)]">
             {latencyText}
-            <span className="text-[10px] font-normal text-[var(--sf-ink-3)]">ms</span>
+            <span className="text-caption font-normal text-[var(--sf-ink-3)]">ms</span>
           </p>
-          <p className="mt-0.5 text-[10px] text-[var(--sf-ink-3)]">24h 延迟</p>
+          <p className="mt-0.5 text-caption text-[var(--sf-ink-3)]">24h 延迟</p>
         </div>
         <div className="rounded-[2px] border border-[var(--sf-line-soft)] px-1 py-2">
           <p className="font-mono text-sm font-bold tabular-nums text-[var(--sf-ink)]">
             {uptimeText}
-            <span className="text-[10px] font-normal text-[var(--sf-ink-3)]">%</span>
+            <span className="text-caption font-normal text-[var(--sf-ink-3)]">%</span>
           </p>
-          <p className="mt-0.5 text-[10px] text-[var(--sf-ink-3)]">24h 可用率</p>
+          <p className="mt-0.5 text-caption text-[var(--sf-ink-3)]">24h 可用率</p>
         </div>
         <div className="rounded-[2px] border border-[var(--sf-line-soft)] px-1 py-2">
           <p className="font-mono text-sm font-bold tabular-nums text-[var(--sf-accent)]">
             {pingText}
-            <span className="text-[10px] font-normal text-[var(--sf-ink-3)]">ms</span>
+            <span className="text-caption font-normal text-[var(--sf-ink-3)]">ms</span>
           </p>
-          <p className="mt-0.5 text-[10px] text-[var(--sf-ink-3)]">你的延迟</p>
+          <p className="mt-0.5 text-caption text-[var(--sf-ink-3)]">你的延迟</p>
         </div>
       </div>
       {blocked24h !== null && (
-        <p className="mt-3 flex items-center justify-between rounded-[2px] border border-[var(--sf-line-soft)] px-3 py-2 text-[11px] text-[var(--sf-ink-2)]">
+        <p className="mt-3 flex items-center justify-between rounded-[2px] border border-[var(--sf-line-soft)] px-3 py-2 text-caption text-[var(--sf-ink-2)]">
           <span>24h 攻击拦截</span>
           <span className="font-mono font-bold tabular-nums text-[var(--sf-danger)]">{blocked24h} 次</span>
         </p>

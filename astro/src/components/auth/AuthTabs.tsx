@@ -99,7 +99,7 @@ export default function AuthTabs<T extends string>({
             tabIndex={selected ? 0 : -1}
             onClick={() => onChange(item.id)}
             onKeyDown={(event) => handleKeyDown(event, index)}
-            className={`focus-ring relative flex min-h-[44px] items-center justify-center border-b-2 px-1.5 py-2 text-center text-[13px] font-medium leading-tight transition-colors duration-150 sm:px-2 sm:text-sm ${
+            className={`focus-ring relative flex min-h-[44px] items-center justify-center border-b-2 px-1.5 py-2 text-center text-label font-medium leading-tight transition-colors duration-150 sm:px-2 sm:text-sm ${
               selected
                 ? 'border-b-[var(--sf-accent)] text-[var(--sf-ink)]'
                 : 'border-b-transparent text-[var(--sf-ink-3)] hover:text-[var(--sf-ink-2)]'

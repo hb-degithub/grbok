@@ -67,9 +67,9 @@ function SkeletonBar({ width }: { width: string }) {
  */
 function VerticalLink() {
   return (
-    <span aria-hidden="true" className="relative mx-auto block h-[11px] w-px shrink-0">
-      <span className="absolute left-1/2 top-0 h-[7px] w-px -translate-x-1/2 bg-[var(--sf-line-strong)]" />
-      <span className="absolute left-1/2 top-[7px] h-1 w-1 -translate-x-1/2 rotate-45 border-b border-r border-[var(--sf-line-strong)]" />
+    <span aria-hidden="true" className="relative mx-auto block h-[12px] w-px shrink-0">
+      <span className="absolute left-1/2 top-0 h-[8px] w-px -translate-x-1/2 bg-[var(--sf-line-control)]" />
+      <span className="absolute left-1/2 top-[7px] h-1.5 w-1.5 -translate-x-1/2 rotate-45 border-b border-r border-[var(--sf-line-control)]" />
     </span>
   );
 }
@@ -163,7 +163,9 @@ export default function RequestPath() {
       notes:
         statusPhase === 'failed'
           ? [{ label: '状态接口失败', value: UNKNOWN }]
-          : [{ label: '无逐跳探测', value: statusLoading ? null : UNKNOWN }],
+          : statusLoading
+            ? [{ label: '无逐跳探测', value: null }]
+            : [{ label: '无逐跳探测' }],
       branch: false,
     },
     {
@@ -229,11 +231,11 @@ export default function RequestPath() {
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--sf-line-soft)] pb-3">
         <div className="flex min-w-0 items-baseline gap-2">
-          <span className="font-mono text-[0.625rem] uppercase leading-none tracking-[0.2em] text-[var(--sf-ink-3)]">
+          <span className="font-mono text-caption uppercase leading-none tracking-[0.12em] text-[var(--sf-ink-3)]">
             REQUEST PATH / 01
           </span>
           <span aria-hidden="true" className="h-px w-4 shrink-0 bg-[var(--sf-orbit)]" />
-          <span className="font-mono text-[0.625rem] uppercase leading-none tracking-[0.14em] text-[var(--sf-ink-3)]">
+          <span className="font-mono text-caption uppercase leading-none tracking-[0.1em] text-[var(--sf-ink-3)]">
             真实链路
           </span>
         </div>
@@ -243,7 +245,7 @@ export default function RequestPath() {
           className="inline-flex items-center gap-1.5 rounded-[3px] border border-[var(--sf-line-soft)] px-2 py-1"
         >
           <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full', overallDot)} />
-          <span className="font-mono text-[0.625rem] leading-none tracking-[0.06em] text-[var(--sf-ink)]">
+          <span className="font-mono text-caption leading-none tracking-[0.04em] text-[var(--sf-ink)]">
             {OVERALL_TEXT[overallKey]}
           </span>
         </span>
@@ -321,16 +323,16 @@ export default function RequestPath() {
               )}
 
               {afterCaddy ? (
-                /* 分叉终点：半宽卡片改成「序号 + 名称 + 指标」上下排，detail 在半宽时隐藏。 */
-                <div className="ml-4 flex min-h-[48px] flex-1 flex-col justify-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2.5 py-2 min-[380px]:ml-0">
-                  <p className="flex min-w-0 items-baseline gap-1.5">
-                    <span className="font-mono text-[0.625rem] leading-none tabular-nums text-[var(--sf-accent)]">
+                /* 分叉终点：半宽卡片改成「序号 + 名称 + 指标」顶部基线对齐，detail 在半宽时隐藏。 */
+                <div className="ml-4 flex min-h-[48px] flex-1 flex-col justify-start gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2.5 py-2.5 min-[380px]:ml-0">
+                  <p className="flex min-h-[1.25rem] min-w-0 items-baseline gap-1.5">
+                    <span className="font-mono text-caption leading-none tabular-nums text-[var(--sf-accent)]">
                       {hop.index}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium leading-tight text-[var(--sf-ink)]">
                       {hop.name}
                     </span>
-                    <span className="flex shrink-0 items-baseline gap-1 font-mono text-[0.75rem] font-medium leading-none tabular-nums text-[var(--sf-ink)]">
+                    <span className="flex shrink-0 items-baseline gap-1 font-mono text-caption font-medium leading-none tabular-nums text-[var(--sf-ink)]">
                       {hop.value === null ? (
                         <>
                           <SkeletonBar width="2.5rem" />
@@ -341,14 +343,14 @@ export default function RequestPath() {
                       )}
                     </span>
                   </p>
-                  <p className="truncate font-mono text-[0.625rem] leading-none tracking-[0.04em] text-[var(--sf-ink-3)] min-[380px]:hidden">
+                  <p className="truncate font-mono text-caption leading-none tracking-[0.02em] text-[var(--sf-ink-3)] min-[380px]:hidden">
                     {hop.detail}
                   </p>
                   <div className="flex flex-col gap-1">
                     {hop.notes.map((note) => (
                       <p
                         key={note.label}
-                        className="flex items-baseline gap-1.5 font-mono text-[0.625rem] leading-none tracking-[0.02em] text-[var(--sf-ink-3)]"
+                        className="flex items-baseline gap-1.5 font-mono text-caption leading-snug tracking-[0.01em] text-[var(--sf-ink-3)]"
                       >
                         <span className="whitespace-nowrap">{note.label}</span>
                         {note.value === undefined ? null : note.value === null ? (
@@ -367,7 +369,7 @@ export default function RequestPath() {
                 <div className="grid min-h-[52px] grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2.5 py-2">
                   <span
                     aria-hidden="true"
-                    className="font-mono text-[0.625rem] leading-none tabular-nums tracking-[0.08em] text-[var(--sf-accent)]"
+                    className="font-mono text-caption leading-none tabular-nums tracking-[0.06em] text-[var(--sf-accent)]"
                   >
                     {hop.index}
                   </span>
@@ -375,13 +377,13 @@ export default function RequestPath() {
                     <p className="truncate text-[0.8125rem] font-medium leading-tight text-[var(--sf-ink)]">
                       {hop.name}
                     </p>
-                    <p className="mt-1 truncate font-mono text-[0.625rem] leading-none tracking-[0.04em] text-[var(--sf-ink-3)]">
+                    <p className="mt-1 truncate font-mono text-caption leading-none tracking-[0.02em] text-[var(--sf-ink-3)]">
                       {hop.detail}
                     </p>
                   </div>
 
                   <div className="min-w-0 text-right">
-                    <p className="flex min-h-[1rem] items-center justify-end gap-1 font-mono text-[0.75rem] font-medium leading-none tabular-nums text-[var(--sf-ink)]">
+                    <p className="flex min-h-[1rem] items-center justify-end gap-1 font-mono text-caption font-medium leading-none tabular-nums text-[var(--sf-ink)]">
                       {hop.prefix && (
                         <span className="whitespace-nowrap font-normal text-[var(--sf-ink-3)]">{hop.prefix}</span>
                       )}
@@ -397,7 +399,7 @@ export default function RequestPath() {
                     {hop.notes.map((note) => (
                       <p
                         key={note.label}
-                        className="mt-1 flex items-baseline justify-end gap-1 font-mono text-[0.625rem] leading-none tracking-[0.02em] text-[var(--sf-ink-3)]"
+                        className="mt-1 flex items-baseline justify-end gap-1 font-mono text-caption leading-none tracking-[0.01em] text-[var(--sf-ink-3)]"
                       >
                         <span className="whitespace-nowrap">{note.label}</span>
                         {note.value === undefined ? null : note.value === null ? (
@@ -430,7 +432,7 @@ export default function RequestPath() {
       */}
       {gatewayService && (
         <div className="mt-3 border-t border-[var(--sf-line-soft)] pt-2.5" data-request-sidecar="gateway">
-          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-[0.625rem] leading-none tracking-[0.02em] text-[var(--sf-ink-3)]">
+          <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 font-mono text-caption leading-snug tracking-[0.01em] text-[var(--sf-ink-3)]">
             <span className="whitespace-nowrap">认证与邮件网关</span>
             <span aria-hidden="true" className="text-[var(--sf-line-strong)]">
               ·
@@ -444,7 +446,7 @@ export default function RequestPath() {
               <span className="whitespace-nowrap font-medium text-[var(--sf-danger)]">采集异常</span>
             )}
           </p>
-          <p className="mt-1 font-mono text-[0.625rem] leading-none tracking-[0.04em] text-[var(--sf-ink-3)]">
+          <p className="mt-1 font-mono text-caption leading-snug tracking-[0.02em] text-[var(--sf-ink-3)]">
             独立采集 · 不在页面请求链路内
           </p>
         </div>

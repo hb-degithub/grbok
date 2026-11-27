@@ -33,13 +33,13 @@ export default function MediaScopeNote({ kind }: { kind: MediaScopeKind }) {
       className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2"
     >
       <span className="mt-[0.45rem] h-1 w-1 shrink-0 bg-[var(--sf-accent)]" aria-hidden="true" />
-      <p className="min-w-0 flex-1 break-words text-[12px] leading-5 text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
+      <p className="min-w-0 flex-1 break-words text-caption leading-5 text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
         <span className="font-semibold text-[var(--sf-ink)]">{scope.label}：</span>
         {scope.text}
       </p>
       <a
         href={scope.linkHref}
-        className="shrink-0 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-accent-ink)] underline-offset-2 transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+        className="shrink-0 font-mono text-caption tracking-[0.04em] text-[var(--sf-accent-ink)] underline-offset-2 transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
       >
         {scope.linkLabel} →
       </a>
