@@ -29,8 +29,10 @@ import {
   MAX_ANALYTICS_LIMIT,
   MAX_ANALYTICS_PAGE,
   PUBLIC_OVERVIEW_FILTERS,
+  dimensionFilterConflicts,
   isAnalyticsCancellation,
   isCountryRegionConsistent,
+  normalizeAnalyticsCompareValue,
   normalizeAnalyticsFilterValue,
   type AnalyticsDimension,
   type AnalyticsDrilldown,
@@ -72,6 +74,8 @@ export interface UseAnalyticsResult {
   setDimension: (dimension: AnalyticsDimension) => void;
   setPage: (page: number) => void;
   setLimit: (limit: number) => void;
+  /** 环比开关：默认 true；只有显式关闭才写 `compare=0` 到 URL。 */
+  setCompare: (enabled: boolean) => void;
   retryOverview: () => void;
   retryDrilldown: () => void;
   retry: () => void;
@@ -187,6 +191,16 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
     delete filters.region;
   }
 
+  // compare 默认开启：只有显式 0/false 才关闭；未知写法丢弃并记录 issue，
+  // 绝不把「看起来像布尔」的任意字符串当成 true。
+  let compare = DEFAULT_ANALYTICS_COMPARE;
+  const rawCompare = params.get('compare');
+  if (rawCompare !== null && rawCompare !== '') {
+    const normalized = normalizeAnalyticsCompareValue(rawCompare);
+    if (normalized === null) issues.push({ param: 'compare', value: rawCompare, code: 'INVALID_FILTER' });
+    else compare = normalized;
+  }
+
   let dimension: AnalyticsDimension | undefined;
   let explicitDimension = false;
   let page = DEFAULT_ANALYTICS_PAGE;
@@ -231,17 +245,16 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
   //   这样初始链接与 setFilter 的规则一致，不会一进来就发一个必然 400 的请求。
   // 清除筛选不反向切维度（清掉 path 后仍可按 path 下钻）。
   if (scope === 'admin') {
-    if (filters.path !== undefined && dimension === 'post' && explicitDimension) {
-      issues.push({ param: 'path', value: filters.path, code: 'DIMENSION_FILTER_CONFLICT' });
-      delete filters.path;
-    }
-    if (filters.postId !== undefined && dimension === 'path' && explicitDimension) {
-      issues.push({ param: 'postId', value: filters.postId, code: 'DIMENSION_FILTER_CONFLICT' });
-      delete filters.postId;
-    }
-    if (!explicitDimension) {
-      if (filters.path !== undefined) dimension = 'path';
-      else if (filters.postId !== undefined) dimension = 'post';
+    if (explicitDimension) {
+      // 与 setDimension 共用 DIMENSION_FILTER_CONFLICTS，规则不可能漂移。
+      for (const name of dimensionFilterConflicts(dimension, filters)) {
+        issues.push({ param: name, value: String(filters[name]), code: 'DIMENSION_FILTER_CONFLICT' });
+        delete filters[name];
+      }
+    } else if (filters.path !== undefined) {
+      dimension = 'path';
+    } else if (filters.postId !== undefined) {
+      dimension = 'post';
     }
   }
 
@@ -252,7 +265,7 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
       dimension,
       page,
       limit,
-      compare: DEFAULT_ANALYTICS_COMPARE,
+      compare,
     },
     issues,
   };
@@ -262,6 +275,9 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
 export function buildAnalyticsSearch(query: AnalyticsQueryState, scope: AnalyticsScope): string {
   const params = new URLSearchParams();
   if (query.range !== DEFAULT_ANALYTICS_RANGE) params.set('range', query.range);
+  // compare 默认开启（与 DEFAULT_ANALYTICS_COMPARE 一致）：开启时不写 URL，
+  // 只有显式关闭才写 `compare=0`；显式 `compare=1` 仍可被解析成同一个开启态。
+  if (query.compare === false) params.set('compare', '0');
   for (const name of ANALYTICS_FILTER_NAMES) {
     if (scope === 'public' && !isPublicOverviewFilter(name)) continue;
     const value = query.filters[name];
@@ -351,8 +367,47 @@ function dimensionForFilter(name: AnalyticsFilterName): AnalyticsDimension | nul
   return null;
 }
 
+/**
+ * country / region 自洽化（region 汇总键是 `country|code`，不一致服务端必 400
+ * COUNTRY_REGION_MISMATCH）。
+ *
+ * 新设置的一侧优先：设置 country 丢弃前缀不符的 region；设置 region 丢弃前缀
+ * 不符的 country（region 自带国家前缀，是更具体的那一侧）。其它筛选变化若发现
+ * 历史不自洽，按 URL 解析规则丢弃 region。返回被丢弃值的 issue，绝不静默消失。
+ */
+export function reconcileCountryRegionFilters(
+  filters: AnalyticsFilters,
+  changed: AnalyticsFilterName,
+): AnalyticsUrlIssue[] {
+  if (filters.country === undefined || filters.region === undefined) return [];
+  if (isCountryRegionConsistent(filters)) return [];
+  const issues: AnalyticsUrlIssue[] = [];
+  if (changed === 'region') {
+    issues.push({ param: 'country', value: filters.country, code: 'INVALID_FILTER' });
+    delete filters.country;
+  } else {
+    issues.push({ param: 'region', value: filters.region, code: 'INVALID_FILTER' });
+    delete filters.region;
+  }
+  return issues;
+}
+
 /** 公开页筛选防抖：文本输入逐字变化不应逐字发请求。立即动作（范围/清除）不受影响。 */
 const PUBLIC_FILTER_DEBOUNCE_MS = 250;
+
+/**
+ * 数据分区：把「哪个 scope 产生的数据」和状态绑在一起。
+ *
+ * scope 切换的那一帧渲染里，hook 不能把上一个 scope 的 overview/drilldown
+ * 交给 UI——admin 的 topDevices 数组与精确 geo 对 public 是越权数据。
+ * 派生值按 scope 过滤，effect 之后再物理清空，双保险。
+ */
+interface AnalyticsSectionState<T> {
+  scope: AnalyticsScope;
+  status: AnalyticsSectionStatus;
+  data: T | null;
+  error: AnalyticsError | null;
+}
 
 export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult {
   // SSR 与客户端首次渲染必须产出同一份状态：渲染期读 window.location 会让服务端
@@ -369,14 +424,23 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
    */
   const [parsedScope, setParsedScope] = useState<AnalyticsScope | null>(null);
 
-  const [overview, setOverview] = useState<AnalyticsOverview | null>(null);
-  const [drilldown, setDrilldown] = useState<AnalyticsDrilldown | null>(null);
-  const [overviewStatus, setOverviewStatus] = useState<AnalyticsSectionStatus>('loading');
-  const [drilldownStatus, setDrilldownStatus] = useState<AnalyticsSectionStatus>(() =>
-    scope === 'admin' && initial.query.dimension ? 'loading' : 'idle',
-  );
-  const [overviewError, setOverviewError] = useState<AnalyticsError | null>(null);
-  const [drilldownError, setDrilldownError] = useState<AnalyticsError | null>(null);
+  const [overviewSection, setOverviewSection] = useState<AnalyticsSectionState<AnalyticsOverview>>(() => ({
+    scope,
+    status: 'loading',
+    data: null,
+    error: null,
+  }));
+  const [drilldownSection, setDrilldownSection] = useState<AnalyticsSectionState<AnalyticsDrilldown>>(() => ({
+    scope,
+    status: scope === 'admin' && initial.query.dimension ? 'loading' : 'idle',
+    data: null,
+    error: null,
+  }));
+  /**
+   * 已经为哪个 scope 初始化过数据分区。scope 变化时同步重置分区，
+   * 保证切回旧 scope 也不会先闪出一份旧数据。
+   */
+  const sectionScopeRef = useRef<AnalyticsScope>(scope);
 
   const [overviewToken, setOverviewToken] = useState(0);
   const [drilldownToken, setDrilldownToken] = useState(0);
@@ -384,6 +448,8 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const drilldownRequestId = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingFiltersRef = useRef<AnalyticsFilters | null>(null);
+  /** 待生效筛选里被拒绝值的 issue：防抖定时器触发时必须合并，不能被清空。 */
+  const pendingIssuesRef = useRef<AnalyticsUrlIssue[]>([]);
 
   const applyQuery = useCallback(
     (patch: Partial<AnalyticsQueryState>, mode: 'push' | 'replace' = 'push', issues: AnalyticsUrlIssue[] = []) => {
@@ -402,15 +468,24 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     [scope],
   );
 
-  /** 取消并取出待生效的公开筛选（立即动作合并；popstate 丢弃，URL 才是事实来源）。 */
-  const takePendingFilters = useCallback((): AnalyticsFilters | null => {
+  /**
+   * 取消并取出待生效的公开筛选 + 其中被拒绝值的 issue。
+   * 立即动作合并筛选时一并合并 issue（否则用户看到的「条件无效」提示会莫名消失）；
+   * popstate 丢弃（URL 是事实来源）。
+   */
+  const takePendingFilters = useCallback((): {
+    filters: AnalyticsFilters | null;
+    issues: AnalyticsUrlIssue[];
+  } => {
     if (debounceTimerRef.current !== null) {
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    const pending = pendingFiltersRef.current;
+    const filters = pendingFiltersRef.current;
+    const issues = pendingIssuesRef.current;
     pendingFiltersRef.current = null;
-    return pending;
+    pendingIssuesRef.current = [];
+    return { filters, issues };
   }, []);
 
   // 卸载时取消未触发的防抖，避免定时器在组件消失后改状态。
@@ -438,6 +513,19 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     setUrlIssues(parsed.issues);
     writeAnalyticsUrl(parsed.query, scope, 'replace');
     setParsedScope(scope);
+    // scope 变化：立即把数据分区切到新 scope（清空旧数据 + 回到 loading/idle），
+    // 过渡帧不会再把 admin 的 topDevices / 精确 geo 交给 public UI；
+    // 同时 parsedScope 生效后数据 effect 会重新取数，不会卡在 loading。
+    if (sectionScopeRef.current !== scope) {
+      sectionScopeRef.current = scope;
+      setOverviewSection({ scope, status: 'loading', data: null, error: null });
+      setDrilldownSection({
+        scope,
+        status: scope === 'admin' && parsed.query.dimension !== undefined ? 'loading' : 'idle',
+        data: null,
+        error: null,
+      });
+    }
   }, [scope, takePendingFilters]);
 
   // 前进/后退：URL 是唯一事实来源，恢复后不重复写回。
@@ -457,7 +545,7 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   }, [scope, takePendingFilters]);
 
   const overviewFilters = useMemo(() => pickOverviewFilters(query.filters), [query.filters]);
-  const overviewKey = `${query.range}|${JSON.stringify(overviewFilters)}`;
+  const overviewKey = `${query.range}|${query.compare ? '1' : '0'}|${JSON.stringify(overviewFilters)}`;
 
   useEffect(() => {
     // 首屏 URL 解析完成前、以及 scope 切换的过渡渲染，不拿旧筛选取数。
@@ -465,14 +553,20 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     const controller = new AbortController();
     const requestId = overviewRequestId.current + 1;
     overviewRequestId.current = requestId;
-    setOverviewStatus('loading');
-    setOverviewError(null);
+    // 同一 scope 内重新取数保留上一次成功数据（局部失败不整块清空）；
+    // 跨 scope 时绝不沿用（那可能是越权数据）。
+    setOverviewSection((prev) => ({
+      scope,
+      status: 'loading',
+      data: prev.scope === scope ? prev.data : null,
+      error: null,
+    }));
 
     const state = queryRef.current;
     const request: AnalyticsQuery = {
       range: state.range,
       filters: pickOverviewFilters(state.filters),
-      compare: DEFAULT_ANALYTICS_COMPARE,
+      compare: state.compare,
     };
 
     analyticsService
@@ -480,8 +574,7 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       .then((data) => {
         // 卸载/取消后绝不 setState：requestId 变更或 signal 已中止都直接丢弃。
         if (requestId !== overviewRequestId.current || controller.signal.aborted) return;
-        setOverview(data);
-        setOverviewStatus('ready');
+        setOverviewSection({ scope, status: 'ready', data, error: null });
       })
       .catch((err: unknown) => {
         if (
@@ -491,8 +584,13 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         ) {
           return;
         }
-        setOverviewError(toSectionError(err));
-        setOverviewStatus('error');
+        const error = toSectionError(err);
+        setOverviewSection((prev) => ({
+          scope,
+          status: 'error',
+          data: prev.scope === scope ? prev.data : null,
+          error,
+        }));
         if (scope === 'admin') notifyStepUpExpired(err);
       });
 
@@ -501,23 +599,31 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
 
   const drilldownEnabled = scope === 'admin' && query.dimension !== undefined;
   const drilldownKey = drilldownEnabled
-    ? `${query.range}|${JSON.stringify(query.filters)}|${query.dimension}|${query.page}|${query.limit}`
+    ? `${query.range}|${query.compare ? '1' : '0'}|${JSON.stringify(query.filters)}|${query.dimension}|${query.page}|${query.limit}`
     : 'disabled';
 
   useEffect(() => {
     if (drilldownKey === 'disabled') {
-      // 维度被清空：让仍在路上的旧响应失效，状态回到 idle。
+      // 维度被清空 / 切到 public：让仍在路上的旧响应失效，状态回到 idle。
       drilldownRequestId.current += 1;
-      setDrilldownStatus('idle');
-      setDrilldownError(null);
+      setDrilldownSection((prev) => ({
+        scope,
+        status: 'idle',
+        data: prev.scope === scope ? prev.data : null,
+        error: null,
+      }));
       return;
     }
     if (parsedScope !== scope) return;
     const controller = new AbortController();
     const requestId = drilldownRequestId.current + 1;
     drilldownRequestId.current = requestId;
-    setDrilldownStatus('loading');
-    setDrilldownError(null);
+    setDrilldownSection((prev) => ({
+      scope,
+      status: 'loading',
+      data: prev.scope === scope ? prev.data : null,
+      error: null,
+    }));
 
     const state = queryRef.current;
     const request: AnalyticsQuery = {
@@ -526,15 +632,14 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       dimension: state.dimension,
       page: state.page,
       limit: state.limit,
-      compare: DEFAULT_ANALYTICS_COMPARE,
+      compare: state.compare,
     };
 
     analyticsService
       .drilldown(request, { signal: controller.signal })
       .then((data) => {
         if (requestId !== drilldownRequestId.current || controller.signal.aborted) return;
-        setDrilldown(data);
-        setDrilldownStatus('ready');
+        setDrilldownSection({ scope, status: 'ready', data, error: null });
       })
       .catch((err: unknown) => {
         if (
@@ -544,13 +649,34 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         ) {
           return;
         }
-        setDrilldownError(toSectionError(err));
-        setDrilldownStatus('error');
+        const error = toSectionError(err);
+        setDrilldownSection((prev) => ({
+          scope,
+          status: 'error',
+          data: prev.scope === scope ? prev.data : null,
+          error,
+        }));
         notifyStepUpExpired(err);
       });
 
     return () => controller.abort();
   }, [drilldownKey, drilldownToken, scope, parsedScope]);
+
+  /**
+   * 分区派生值：section 里记录的 scope 与当前 scope 不一致时一律不暴露
+   * （过渡帧安全），并把状态投影成「马上会取数」的 loading / idle，避免卡住。
+   */
+  const overviewScopeMatches = overviewSection.scope === scope;
+  const overview = overviewScopeMatches ? overviewSection.data : null;
+  const overviewStatus: AnalyticsSectionStatus = overviewScopeMatches ? overviewSection.status : 'loading';
+  const overviewError = overviewScopeMatches ? overviewSection.error : null;
+
+  const drilldownScopeMatches = drilldownSection.scope === scope;
+  const drilldown = drilldownScopeMatches ? drilldownSection.data : null;
+  const drilldownError = drilldownScopeMatches ? drilldownSection.error : null;
+  const drilldownStatus: AnalyticsSectionStatus = drilldownScopeMatches
+    ? drilldownSection.status
+    : (scope === 'admin' && query.dimension !== undefined ? 'loading' : 'idle');
 
   const setRange = useCallback(
     (range: AnalyticsRange) => {
@@ -558,13 +684,17 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         setUrlIssues([{ param: 'range', value: String(range), code: 'INVALID_RANGE' }]);
         return;
       }
-      // 立即动作不丢用户刚输入、尚在防抖中的筛选。
+      // 立即动作不丢用户刚输入、尚在防抖中的筛选，以及其中被拒绝值的 issue。
       const pending = takePendingFilters();
-      applyQuery({
-        range,
-        page: DEFAULT_ANALYTICS_PAGE,
-        ...(pending ? { filters: orderAnalyticsFilters(pending) } : {}),
-      });
+      applyQuery(
+        {
+          range,
+          page: DEFAULT_ANALYTICS_PAGE,
+          ...(pending.filters ? { filters: orderAnalyticsFilters(pending.filters) } : {}),
+        },
+        'push',
+        pending.issues,
+      );
     },
     [applyQuery, takePendingFilters],
   );
@@ -577,19 +707,29 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       const base = pendingFiltersRef.current ?? queryRef.current.filters;
       const nextFilters: AnalyticsFilters = { ...base };
       const trimmed = value === null ? '' : String(value).trim();
+      const issues: AnalyticsUrlIssue[] = [];
       if (!trimmed) {
         delete nextFilters[name];
       } else {
         const normalized = validFilterValue(name, trimmed);
         if (normalized === null) {
           // 非法筛选值不静默丢弃：记录 issue，让 UI 能解释「条件没有生效」。
-          setUrlIssues([{ param: name, value: trimmed, code: 'INVALID_FILTER' }]);
+          const issue: AnalyticsUrlIssue = { param: name, value: trimmed, code: 'INVALID_FILTER' };
+          setUrlIssues([issue]);
+          if (scope === 'public') {
+            // 挂起的防抖定时器稍后会整体重写 urlIssues：把这条新 issue 带过去合并，
+            // 否则用户在 pending 期间输入的非法值会被 250ms 后的旧快照静默吞掉。
+            pendingIssuesRef.current = [issue];
+          }
           return;
         }
         nextFilters[name] = normalized;
         // postId 与 path 互斥（服务端 400），设置一侧时清掉另一侧。
         if (name === 'postId') delete nextFilters.path;
         if (name === 'path') delete nextFilters.postId;
+        // country 与 region 必须一致：新设置的一侧优先，另一侧丢弃并记录 issue。
+        // 这里绝不允许把不一致的一对交给 service（那是必然 400 COUNTRY_REGION_MISMATCH）。
+        issues.push(...reconcileCountryRegionFilters(nextFilters, name));
       }
 
       const patch: Partial<AnalyticsQueryState> = {
@@ -607,17 +747,21 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         // 公开页的筛选来自文本输入：约 250ms 内只保留最后一次，避免逐字请求。
         // overview 请求不带 dimension（public scope 下 dimension 永远 undefined）。
         pendingFiltersRef.current = nextFilters;
+        // 合法输入会覆盖掉之前待合并的非法 issue（用户已经改对了）。
+        pendingIssuesRef.current = issues;
         if (debounceTimerRef.current !== null) clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = setTimeout(() => {
           debounceTimerRef.current = null;
           const filters = pendingFiltersRef.current;
+          const pendingIssues = pendingIssuesRef.current;
           pendingFiltersRef.current = null;
-          if (filters) applyQuery({ filters, page: DEFAULT_ANALYTICS_PAGE });
+          pendingIssuesRef.current = [];
+          if (filters) applyQuery({ filters, page: DEFAULT_ANALYTICS_PAGE }, 'push', pendingIssues);
         }, PUBLIC_FILTER_DEBOUNCE_MS);
         return;
       }
 
-      applyQuery(patch);
+      applyQuery(patch, 'push', issues);
     },
     [applyQuery, scope],
   );
@@ -635,7 +779,16 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         setUrlIssues([{ param: 'dimension', value: String(dimension), code: 'INVALID_FILTER' }]);
         return;
       }
-      applyQuery({ dimension, page: DEFAULT_ANALYTICS_PAGE });
+      // 与 parseAnalyticsUrl 共用同一张冲突表（服务端 DIMENSION_FILTER_CONFLICTS）：
+      // 新维度决定对象分区，另一分区残留的筛选会直接 400，必须一起丢掉并告知用户。
+      // 只清理「另一侧」——不反过来覆盖 setFilter 已实现的 postId→post / path→path 联动。
+      const filters: AnalyticsFilters = { ...queryRef.current.filters };
+      const issues: AnalyticsUrlIssue[] = [];
+      for (const name of dimensionFilterConflicts(dimension, filters)) {
+        issues.push({ param: name, value: String(filters[name]), code: 'DIMENSION_FILTER_CONFLICT' });
+        delete filters[name];
+      }
+      applyQuery({ dimension, filters, page: DEFAULT_ANALYTICS_PAGE }, 'push', issues);
     },
     [applyQuery, scope],
   );
@@ -665,6 +818,18 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       applyQuery({ limit: Math.min(limit, MAX_ANALYTICS_LIMIT), page: DEFAULT_ANALYTICS_PAGE });
     },
     [applyQuery, scope],
+  );
+
+  const setCompare = useCallback(
+    (enabled: boolean) => {
+      if (typeof enabled !== 'boolean') {
+        setUrlIssues([{ param: 'compare', value: String(enabled), code: 'INVALID_FILTER' }]);
+        return;
+      }
+      // 环比只影响「是否多算上一周期」的展示口径，与分页无关，因此不复位 page。
+      applyQuery({ compare: enabled });
+    },
+    [applyQuery],
   );
 
   const retryOverview = useCallback(() => setOverviewToken((token) => token + 1), []);
@@ -698,6 +863,7 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     setDimension,
     setPage,
     setLimit,
+    setCompare,
     retryOverview,
     retryDrilldown,
     retry,

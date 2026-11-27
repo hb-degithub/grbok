@@ -860,3 +860,446 @@ describe('useAnalytics · 取消与非法 setter', () => {
     consoleError.mockRestore();
   });
 });
+
+describe('useAnalytics · setter 冲突规则（维度 / 国家-地区）', () => {
+  it('setDimension("post") 丢弃 path 筛选并记录 DIMENSION_FILTER_CONFLICT', async () => {
+    window.history.replaceState(null, '', '/admin/insights?path=%2Fabout');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(result.current.query.dimension).toBe('path');
+
+    await act(async () => {
+      result.current.setDimension('post');
+    });
+    await waitFor(() => expect(result.current.query.dimension).toBe('post'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.filters).toEqual({});
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'path',
+      value: '/about',
+      code: 'DIMENSION_FILTER_CONFLICT',
+    });
+    // 请求里不能再出现「post 维度 + path 筛选」这种服务端必然 400 的组合
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dimension: 'post', filters: {} }),
+      signalMatcher,
+    );
+    expect(result.current.drilldownError).toBeNull();
+    // 默认维度 post 不落 URL，冲突的 path 已被清掉
+    expect(window.location.search).toBe('');
+  });
+
+  it('setDimension("path") 丢弃 postId 筛选，与解析规则一致', async () => {
+    window.history.replaceState(null, '', '/admin/insights?postId=p1');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(result.current.query.dimension).toBe('post');
+
+    await act(async () => {
+      result.current.setDimension('path');
+    });
+    await waitFor(() => expect(result.current.query.dimension).toBe('path'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.filters).toEqual({});
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'postId',
+      value: 'p1',
+      code: 'DIMENSION_FILTER_CONFLICT',
+    });
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dimension: 'path', filters: {} }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?dimension=path');
+  });
+
+  it('setDimension("country") 保留对象筛选（合法交叉下钻，不误删 postId/path）', async () => {
+    window.history.replaceState(null, '', '/admin/insights?postId=p1');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    await act(async () => {
+      result.current.setDimension('country');
+    });
+    await waitFor(() => expect(result.current.query.dimension).toBe('country'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    // 「某篇文章按国家下钻」是合法交叉筛选：服务端允许，这里不能为了「非 post」删掉 postId。
+    expect(result.current.query.filters).toEqual({ postId: 'p1' });
+    expect(result.current.urlIssues).toHaveLength(0);
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dimension: 'country', filters: { postId: 'p1' } }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?postId=p1&dimension=country');
+  });
+
+  it('setFilter("path") 仍自动切 path 维度（新增冲突清理不覆盖既有联动）', async () => {
+    window.history.replaceState(null, '', '/admin/insights?dimension=country&postId=p1');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    await act(async () => {
+      result.current.setFilter('path', '/about');
+    });
+    await waitFor(() => expect(result.current.query.dimension).toBe('path'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.filters).toEqual({ path: '/about' });
+    expect(window.location.search).toBe('?path=%2Fabout&dimension=path');
+  });
+
+  it('setFilter("country") 与现有 region 前缀不一致：丢弃 region、记 INVALID_FILTER，不发 COUNTRY_REGION_MISMATCH', async () => {
+    window.history.replaceState(null, '', '/admin/insights?region=CN%7Cbeijing');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(result.current.query.filters).toEqual({ region: 'CN|beijing' });
+
+    await act(async () => {
+      result.current.setFilter('country', 'US');
+    });
+    await waitFor(() => expect(result.current.query.filters).toEqual({ country: 'US' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'region',
+      value: 'CN|beijing',
+      code: 'INVALID_FILTER',
+    });
+    // 交给 service 的一对必须自洽：整个流程都不应出现 COUNTRY_REGION_MISMATCH 错误态
+    expect(result.current.overviewError).toBeNull();
+    expect(result.current.drilldownError).toBeNull();
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filters: { country: 'US' } }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?country=US');
+  });
+
+  it('setFilter("region") 与现有 country 冲突：丢弃 country（region 自带国家前缀）', async () => {
+    window.history.replaceState(null, '', '/admin/insights?country=US');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(result.current.query.filters).toEqual({ country: 'US' });
+
+    await act(async () => {
+      result.current.setFilter('region', 'CN|beijing');
+    });
+    await waitFor(() => expect(result.current.query.filters).toEqual({ region: 'CN|beijing' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'country',
+      value: 'US',
+      code: 'INVALID_FILTER',
+    });
+    expect(result.current.drilldownError).toBeNull();
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ filters: { region: 'CN|beijing' } }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?region=CN%7Cbeijing');
+  });
+
+  it('country 与 region 自洽时同时保留', async () => {
+    window.history.replaceState(null, '', '/admin/insights?country=CN');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    await act(async () => {
+      result.current.setFilter('region', 'CN|beijing');
+    });
+    await waitFor(() => expect(result.current.query.filters.region).toBe('CN|beijing'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.filters).toEqual({ country: 'CN', region: 'CN|beijing' });
+    expect(result.current.urlIssues).toHaveLength(0);
+    expect(window.location.search).toBe('?country=CN&region=CN%7Cbeijing');
+  });
+});
+
+describe('useAnalytics · scope 数据隔离（过渡帧不泄露 admin 数据）', () => {
+  it('admin → public：旧 overview/drilldown 立即不可见，且不卡 loading', async () => {
+    window.history.replaceState(null, '', '/admin/insights?country=CN');
+    const adminOverview = overviewFixture({
+      topDevices: [{ key: 'mobile', views: 900, visitorDays: 800 }],
+      geo: { status: 'ready' },
+      countries: [{ key: 'CN', level: 'high' }],
+    });
+    const publicPending = deferred<AnalyticsOverview>();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    service.overview.mockResolvedValueOnce(adminOverview).mockReturnValueOnce(publicPending.promise);
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result, rerender } = renderHook(
+      ({ scope }: { scope: AnalyticsScope }) => useAnalytics({ scope }),
+      { initialProps: { scope: 'admin' as AnalyticsScope } },
+    );
+    await waitFor(() =>
+      expect(result.current.overview?.topDevices).toEqual([{ key: 'mobile', views: 900, visitorDays: 800 }]),
+    );
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    rerender({ scope: 'public' });
+
+    // 过渡帧：admin 的 topDevices / 精确 geo 不能交给 public UI
+    expect(result.current.overview).toBeNull();
+    expect(result.current.drilldown).toBeNull();
+    expect(result.current.overviewStatus).toBe('loading');
+    expect(result.current.drilldownStatus).toBe('idle');
+    expect(result.current.loading).toBe(true);
+
+    await waitFor(() => expect(service.overview).toHaveBeenCalledTimes(2));
+    // 新请求还没回来：仍然不暴露旧数据
+    expect(result.current.overview).toBeNull();
+    expect(result.current.loading).toBe(true);
+
+    await act(async () => {
+      publicPending.resolve(overviewFixture());
+      await publicPending.promise;
+    });
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(result.current.overview?.topDevices).toBeNull();
+    expect(result.current.loading).toBe(false);
+
+    const actWarnings = consoleError.mock.calls.filter((call) =>
+      String(call[0]).includes('not wrapped in act'),
+    );
+    expect(actWarnings).toHaveLength(0);
+    consoleError.mockRestore();
+  });
+
+  it('切到 public 后请求失败也不会回退展示 admin 数据', async () => {
+    window.history.replaceState(null, '', '/admin/insights');
+    service.overview
+      .mockResolvedValueOnce(overviewFixture({ topDevices: [{ key: 'mobile', views: 1, visitorDays: 1 }] }))
+      .mockRejectedValueOnce(serverError('QUERY_FAILED', 500));
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result, rerender } = renderHook(
+      ({ scope }: { scope: AnalyticsScope }) => useAnalytics({ scope }),
+      { initialProps: { scope: 'admin' as AnalyticsScope } },
+    );
+    await waitFor(() => expect(result.current.overview?.topDevices).toHaveLength(1));
+
+    rerender({ scope: 'public' });
+    await waitFor(() => expect(result.current.overviewStatus).toBe('error'));
+
+    expect(result.current.overview).toBeNull();
+    expect(result.current.overviewError?.code).toBe('QUERY_FAILED');
+    expect(result.current.drilldown).toBeNull();
+    expect(result.current.drilldownStatus).toBe('idle');
+  });
+});
+
+describe('useAnalytics · 公开 setFilter 防抖与 issue 合并', () => {
+  it('pending 期间输入非法值：计时器触发应用旧合法快照但不得清掉新 issue', async () => {
+    window.history.replaceState(null, '', '/stats');
+    service.overview.mockResolvedValue(overviewFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(service.overview).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.setFilter('path', '/a'); // 合法 → 进入 pending
+      result.current.setFilter('path', 'bad'); // 非法 → 立即 issue
+    });
+
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'path',
+      value: 'bad',
+      code: 'INVALID_FILTER',
+    });
+    // pending 尚未应用：查询条件还是空的
+    expect(result.current.query.filters).toEqual({});
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 320));
+    });
+
+    expect(result.current.query.filters).toEqual({ path: '/a' });
+    expect(service.overview).toHaveBeenLastCalledWith(
+      { range: '30d', filters: { path: '/a' }, compare: true },
+      signalMatcher,
+    );
+    // 计时器把 urlIssues 重写成 pending 快照时必须合并新 issue，不能清空
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'path',
+      value: 'bad',
+      code: 'INVALID_FILTER',
+    });
+  });
+
+  it('非法之后改成合法值：pending 触发时旧 issue 清空', async () => {
+    window.history.replaceState(null, '', '/stats');
+    service.overview.mockResolvedValue(overviewFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    act(() => {
+      result.current.setFilter('path', 'bad');
+    });
+    expect(result.current.urlIssues).toHaveLength(1);
+
+    act(() => {
+      result.current.setFilter('path', '/ok');
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 320));
+    });
+
+    expect(result.current.query.filters).toEqual({ path: '/ok' });
+    expect(result.current.urlIssues).toHaveLength(0);
+    expect(window.location.search).toBe('?path=%2Fok');
+  });
+});
+
+describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
+  it('默认开启：不写 URL，请求 compare=true', async () => {
+    window.history.replaceState(null, '', '/admin/insights');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.compare).toBe(true);
+    expect(service.overview).toHaveBeenCalledWith(
+      { range: '30d', filters: {}, compare: true },
+      signalMatcher,
+    );
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ compare: true }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('');
+  });
+
+  it('显式 compare=0 关闭环比：请求 compare=false，URL 保留 compare=0', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=0');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.compare).toBe(false);
+    expect(service.overview).toHaveBeenCalledWith(
+      { range: '30d', filters: {}, compare: false },
+      signalMatcher,
+    );
+    expect(service.drilldown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ compare: false }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?compare=0');
+    expect(result.current.urlIssues).toHaveLength(0);
+  });
+
+  it.each(['1', 'true', 'on'])('compare=%s 解析为开启且规范化后不写 URL', async (value) => {
+    window.history.replaceState(null, '', `/admin/insights?compare=${value}`);
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    expect(result.current.query.compare).toBe(true);
+    expect(window.location.search).toBe('');
+  });
+
+  it('未知 compare 值丢弃并记 INVALID_FILTER，回落到默认开启', async () => {
+    window.history.replaceState(null, '', '/stats?compare=maybe');
+    service.overview.mockResolvedValue(overviewFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    expect(result.current.query.compare).toBe(true);
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'compare',
+      value: 'maybe',
+      code: 'INVALID_FILTER',
+    });
+    expect(window.location.search).toBe('');
+  });
+
+  it('setCompare 写回/清除 URL 并同步请求', async () => {
+    window.history.replaceState(null, '', '/admin/insights');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    await act(async () => {
+      result.current.setCompare(false);
+    });
+    await waitFor(() => expect(result.current.query.compare).toBe(false));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(window.location.search).toBe('?compare=0');
+    expect(service.overview).toHaveBeenLastCalledWith(
+      { range: '30d', filters: {}, compare: false },
+      signalMatcher,
+    );
+
+    await act(async () => {
+      result.current.setCompare(true);
+    });
+    await waitFor(() => expect(result.current.query.compare).toBe(true));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(window.location.search).toBe('');
+    expect(service.overview).toHaveBeenLastCalledWith(
+      { range: '30d', filters: {}, compare: true },
+      signalMatcher,
+    );
+  });
+
+  it('setCompare 非布尔入参记录 issue 且不改状态', async () => {
+    window.history.replaceState(null, '', '/admin/insights');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    const calls = service.overview.mock.calls.length;
+
+    act(() => {
+      (result.current.setCompare as unknown as (value: unknown) => void)('yes');
+    });
+
+    expect(result.current.query.compare).toBe(true);
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'compare',
+      value: 'yes',
+      code: 'INVALID_FILTER',
+    });
+    expect(service.overview.mock.calls.length).toBe(calls);
+  });
+});
