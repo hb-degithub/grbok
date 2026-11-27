@@ -64,7 +64,9 @@ const BANNED_PATTERNS: Array<[string, RegExp]> = [
 /**
  * 侧栏导航契约：既有 16 项（顺序、文案、分组、门槛不变）+ 5 个此前有页面
  * 却没进侧栏的真实后台页（features / insights / versions / gallery /
- * guestbook）。role 必须与对应页面 AdminLayout 的 requiredRole 一致。
+ * guestbook），减去 Task 9 合并掉的 `/admin/stats`（旧入口 308 跳到
+ * `/admin/insights`，侧栏不再保留两套数据入口）。
+ * role 必须与对应页面 AdminLayout 的 requiredRole 一致。
  */
 type AdminNavEntry = {
   href: string;
@@ -76,8 +78,9 @@ type AdminNavEntry = {
 
 const ADMIN_NAV: AdminNavEntry[] = [
   { href: '/admin', label: '仪表盘', hint: '概览', section: '主控台', role: 'author' },
-  { href: '/admin/stats', label: '统计', hint: '访问', section: '主控台', role: 'author' },
-  { href: '/admin/insights', label: '数据洞察', hint: '洞察', section: '主控台', role: 'admin' },
+  // Task 9：数据洞察合并了原「统计」入口；页面 requiredRole 降为 author（总览可见），
+  // 管理筛选 / 下钻 / 导出在组件内按 admin / super_admin 渲染。
+  { href: '/admin/insights', label: '数据洞察', hint: '洞察', section: '主控台', role: 'author' },
   { href: '/admin/monitor', label: '监控', hint: '运行状态', section: '主控台', role: 'admin' },
   { href: '/admin/posts', label: '文章', hint: '撰写', section: '内容', role: 'author' },
   { href: '/admin/comments', label: '评论', hint: '审核', section: '内容', role: 'admin' },
@@ -122,14 +125,14 @@ describe('科幻简约 · 后台组件与登录页设计契约', () => {
     }
   });
 
-  it('AdminSidebar 覆盖 21 个导航项、分组与文案（原 16 项全部保留）', () => {
-    expect(ADMIN_NAV).toHaveLength(21);
+  it('AdminSidebar 覆盖 20 个导航项、分组与文案（Task 9 合并统计入口）', () => {
+    expect(ADMIN_NAV).toHaveLength(20);
 
     const src = files['AdminSidebar.tsx'];
     // navItems 每项都是单行对象字面量：先锁总数，再逐项锁字段，避免
     // `toContain('href')` 这种跨项误判（同一 href 出现在别处也能通过）。
     const itemLines = src.split('\n').filter((line) => /^\s*\{ href: '\/admin/.test(line));
-    expect(itemLines, '导航项数量必须与契约一致（原 16 项 + 新增 5 项）').toHaveLength(21);
+    expect(itemLines, '导航项数量必须与契约一致（原 16 项 + 新增 5 项 − 合并的统计入口）').toHaveLength(20);
 
     for (const { href, label, hint, section, role } of ADMIN_NAV) {
       const line = itemLines.find((item) => item.includes(`href: '${href}'`));
@@ -144,12 +147,16 @@ describe('科幻简约 · 后台组件与登录页设计契约', () => {
     expect(src).toContain('素材仓库：文章封面、正文插图');
     expect(src).toContain('对外展示的照片墙');
 
-    // 权限门槛分布：author 6 项、admin 5 项、super_admin 10 项
-    // （原 5/2/9，仅新增页面各自带来 +1/+3/+1）。
+    // 权限门槛分布：author 6 项、admin 4 项、super_admin 10 项
+    // （Task 9 之后：/admin/stats 入口删除、数据洞察降为 author → admin 由 5 降为 4）。
     const count = (re: RegExp) => (src.match(re) ?? []).length;
     expect(count(/requiredRole: 'author'/g)).toBe(6);
-    expect(count(/requiredRole: 'admin'/g)).toBe(5);
+    expect(count(/requiredRole: 'admin'/g)).toBe(4);
     expect(count(/requiredRole: 'super_admin'/g)).toBe(10);
+
+    // 合并后不能再出现重复的数据入口。
+    expect(itemLines.filter((line) => line.includes("href: '/admin/stats'"))).toHaveLength(0);
+    expect(itemLines.filter((line) => line.includes("href: '/admin/insights'"))).toHaveLength(1);
 
     // 角色标签与权限过滤保留。
     for (const roleLabel of ['普通用户', '作者', '管理员', '超级管理员']) {

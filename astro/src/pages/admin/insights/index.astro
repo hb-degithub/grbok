@@ -2,6 +2,6 @@
 import AdminLayout from '../../../layouts/AdminLayout.astro';
 import InsightsDashboard from '../../../components/admin/InsightsDashboard';
 ---
-<AdminLayout title="数据洞察" requiredRole="admin">
+<AdminLayout title="数据洞察" requiredRole="author">
   <InsightsDashboard client:only="react" />
 </AdminLayout>

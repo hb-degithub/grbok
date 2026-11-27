@@ -1,8 +1,13 @@
 ---
-import AdminLayout from '../../../layouts/AdminLayout.astro';
-import StatsDashboard from '../../../components/stats/StatsDashboard';
----
+import { canonicalInsightsUrl } from '../../../components/admin/analytics/AnalyticsFilters';
 
-<AdminLayout title="访问统计" requiredRole="author">
-  <StatsDashboard client:only="react" variant="admin" />
-</AdminLayout>
+// Task 9：`/admin/stats` 与 `/admin/insights` 合并为唯一的数据洞察工作台
+// （设计 §3.2「保留旧入口并跳转，不保留两套独立取数看板」）。
+//
+// 这是服务端重定向，不是前端跳转：
+// - 308 永久重定向，GET 语义不变；
+// - query 原样带走（range / postId / path / referrerOrigin / country / region /
+//   device / dimension / page / limit / compare），旧书签和分享链接不会掉筛选；
+// - 目标页的 AdminGuard 照旧逐次鉴权：分享链接不会绕过管理员认证。
+return Astro.redirect(canonicalInsightsUrl(Astro.url.search), 308);
+---
