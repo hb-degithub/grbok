@@ -69,7 +69,7 @@ fi
 case "$SSR_HOST" in ''|0.0.0.0|::|'*') SSR_HOST=127.0.0.1 ;; esac
 echo "SSR 监听地址: ${SSR_HOST}:4321"
 curl -s -o /dev/null -w 'SSR 首页: %{http_code}\n' "http://${SSR_HOST}:4321/"
-curl -s "http://${SSR_HOST}:4321/" | grep -o 'PostActions\.[A-Za-z0-9_-]*\.js' | head -1
+curl -s "http://${SSR_HOST}:4321/" | grep -o 'PostActions\.[A-Za-z0-9_-]*\.js' | head -1 || true
 
 echo ""
 echo "=== 6. 冒烟：静态资产（经 Caddy）==="
