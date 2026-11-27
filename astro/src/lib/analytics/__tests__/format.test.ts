@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   analyticsErrorText,
+  COMPARE_DISABLED_TEXT,
   compareText,
   countryLevelLabel,
   coverageText,
@@ -91,6 +92,30 @@ describe('环比文案 · 不可比时不伪造数字', () => {
     expect(text).toContain('较上一完整周期');
     expect(text).toContain('+1.3');
     expect(text).toContain('基线 5.0');
+  });
+
+  it('用户/URL 主动关闭（enabled=false）显示「环比已关闭」，不得误报「暂无可比历史」', () => {
+    // 关闭环比时服务端返回 reason=null、available=false：单看 DTO 无法与「数据不足」区分，
+    // 因此调用方必须把开关状态传进来，否则公开页会把用户主动关闭说成没有历史数据。
+    expect(COMPARE_DISABLED_TEXT).toBe('环比已关闭');
+    const unavailable = { available: false, baseline: null, delta: null, reason: null } as const;
+    expect(compareText(unavailable, { enabled: false })).toBe(COMPARE_DISABLED_TEXT);
+    expect(compareText(unavailable, { enabled: false })).not.toBe('暂无可比历史');
+    // 其它不可比原因也不能盖过「关闭」语义。
+    expect(compareText({ ...unavailable, reason: 'RANGE_90D_NOT_COMPARABLE' }, { enabled: false })).toBe(
+      COMPARE_DISABLED_TEXT,
+    );
+    // 过期响应里若仍带 available=true，也以用户选择为准（不发 compare 的请求不会给出真环比）。
+    expect(
+      compareText({ available: true, baseline: 5, delta: 1.25, reason: null }, { enabled: false }),
+    ).toBe(COMPARE_DISABLED_TEXT);
+  });
+
+  it('enabled=true / 未提供时保持原有不可比文案（不改变旧调用点行为）', () => {
+    const unavailable = { available: false, baseline: null, delta: null, reason: null } as const;
+    expect(compareText(unavailable, { enabled: true })).toBe('暂无可比历史');
+    expect(compareText(unavailable)).toBe('暂无可比历史');
+    expect(compareText(null, { enabled: true })).toBe('暂无可比历史');
   });
 });
 

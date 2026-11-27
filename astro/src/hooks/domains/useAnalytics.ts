@@ -74,7 +74,10 @@ export interface UseAnalyticsResult {
   setDimension: (dimension: AnalyticsDimension) => void;
   setPage: (page: number) => void;
   setLimit: (limit: number) => void;
-  /** 环比开关：默认 true；只有显式关闭才写 `compare=0` 到 URL。 */
+  /**
+   * 环比开关（后台工作台）：admin canonical URL 显式写 `compare=1` / `compare=0`；
+   * 公开页没有这个开关，调用会被拒绝并记录 `ADMIN_ONLY_PARAM` issue。
+   */
   setCompare: (enabled: boolean) => void;
   retryOverview: () => void;
   retryDrilldown: () => void;
@@ -275,9 +278,17 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
 export function buildAnalyticsSearch(query: AnalyticsQueryState, scope: AnalyticsScope): string {
   const params = new URLSearchParams();
   if (query.range !== DEFAULT_ANALYTICS_RANGE) params.set('range', query.range);
-  // compare 默认开启（与 DEFAULT_ANALYTICS_COMPARE 一致）：开启时不写 URL，
-  // 只有显式关闭才写 `compare=0`；显式 `compare=1` 仍可被解析成同一个开启态。
-  if (query.compare === false) params.set('compare', '0');
+  // 环比是「显式状态」而不是「缺省值」：
+  // - 后台 canonical 永远写 `compare=1`（开启）/ `compare=0`（关闭）——
+  //   Task 9 canonical 链接要求地址栏能直接看出环比是否开启，刷新/后退/复制
+  //   链接都不允许被 normalize 静默删掉 `compare=1`；
+  // - 公开页允许省略开启态（服务端 overview 缺省不比较，产品上公开页默认开启），
+  //   但关闭态必须保留 `compare=0`：否则用户主动关闭会被地址栏抹掉，
+  //   UI 只能把「已关闭」误报成「暂无可比历史」。
+  // 两种 scope 的 `compare=0` 语义完全一致，canonical 解析 accept 1/0（含
+  // true/false/on/off/previous 别名），写回统一收敛到 1 / 0 / 省略。
+  if (scope === 'admin') params.set('compare', query.compare ? '1' : '0');
+  else if (query.compare === false) params.set('compare', '0');
   for (const name of ANALYTICS_FILTER_NAMES) {
     if (scope === 'public' && !isPublicOverviewFilter(name)) continue;
     const value = query.filters[name];
@@ -822,14 +833,23 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
 
   const setCompare = useCallback(
     (enabled: boolean) => {
+      // 与 setPage / setLimit 同一条 scope 守卫：公开页不提供环比开关，绝不改状态、
+      // 不写 URL、不发请求（公开 URL 的 compare=0 来自 canonical 链接，由 parse 处理）。
+      // 与它们不同的是这里记录 issue 而不是静默 no-op：UI 能解释「该操作仅后台生效」，
+      // 且 issue 只含参数名/入参，不携带任何管理筛选值。
+      if (scope !== 'admin') {
+        setUrlIssues([{ param: 'compare', value: String(enabled), code: 'ADMIN_ONLY_PARAM' }]);
+        return;
+      }
       if (typeof enabled !== 'boolean') {
         setUrlIssues([{ param: 'compare', value: String(enabled), code: 'INVALID_FILTER' }]);
         return;
       }
       // 环比只影响「是否多算上一周期」的展示口径，与分页无关，因此不复位 page。
+      // admin canonical 会显式写回 compare=1 / compare=0。
       applyQuery({ compare: enabled });
     },
-    [applyQuery],
+    [applyQuery, scope],
   );
 
   const retryOverview = useCallback(() => setOverviewToken((token) => token + 1), []);

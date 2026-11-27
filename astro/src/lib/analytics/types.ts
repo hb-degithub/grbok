@@ -418,9 +418,16 @@ export function dimensionFilterConflicts(
 }
 
 /**
- * `compare` 的 URL 口径：默认开启（`DEFAULT_ANALYTICS_COMPARE`），
- * 只有显式 `0` / `false` 才是关闭；`1` / `true` 也是合法写法（Task 9 canonical
- * `/admin/insights?...&compare=1`）。未知值返回 `null`，由调用方丢弃并记录 issue。
+ * `compare` 的 URL 口径 —— 显式状态，不是可以静默丢掉的缺省值：
+ *
+ * - 解析：缺省 = `DEFAULT_ANALYTICS_COMPARE`（开启）；`1` / `true` / `on` /
+ *   `previous` 视为开启；`0` / `false` / `off` 视为关闭；未知写法丢弃并记录
+ *   `INVALID_FILTER`，绝不错当布尔值。
+ * - 写回：admin canonical 永远显式 `compare=1` / `compare=0`（Task 9
+ *   `/admin/insights?...&compare=1`），刷新/后退/scope 切换都保留；
+ *   public 允许省略开启态，但关闭态必须保留 `compare=0`，否则用户主动关闭会被
+ *   地址栏抹掉、UI 只能误报「暂无可比历史」。
+ * - 请求：overview / drilldown 真实发送 `compare` 布尔；export 缺省关闭。
  */
 export const ANALYTICS_COMPARE_ON_VALUES = ['1', 'true', 'on', 'previous'] as const;
 export const ANALYTICS_COMPARE_OFF_VALUES = ['0', 'false', 'off'] as const;
