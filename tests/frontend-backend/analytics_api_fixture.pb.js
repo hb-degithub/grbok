@@ -574,6 +574,100 @@ routerAdd('POST', '/api/test/analytics-api/restore-day', function (e) {
   return e.json(200, { ok: true, result: result });
 });
 
+// 2026-11-27 独立审查修复：清空分析查询的进程内缓存（查询结果 / 已发布文章索引 /
+// 匿名限流桶 / 缓存统计），让「索引只构建一次」与「第 31 次 429」可确定断言。
+// 只清进程内状态，不动任何数据库行。
+routerAdd('POST', '/api/test/analytics-api/reset-caches', function (e) {
+  var analyticsQuery = require(__hooks + '/lib/analytics_query.js');
+  analyticsQuery._resetAnalyticsCaches();
+  return e.json(200, { ok: true, stats: analyticsQuery._cacheStats() });
+});
+
+routerAdd('GET', '/api/test/analytics-api/cache-stats', function (e) {
+  return e.json(200, require(__hooks + '/lib/analytics_query.js')._cacheStats());
+});
+
+// 模拟 analytics_meta 不可读：mode=missing 删掉单例行；mode=table 把表改名，
+// 让 analytics_rollup.readMeta 真实抛错。range=all 必须 503 META_UNAVAILABLE，
+// 绝不能静默退化成「今天 1 天」。
+routerAdd('POST', '/api/test/analytics-api/break-meta', function (e) {
+  var mode = String(e.queryParam('mode') || 'missing');
+  var dao = $app.dao();
+  if (mode === 'table') {
+    var renamed = false;
+    try {
+      dao.db().newQuery('ALTER TABLE analytics_meta RENAME TO analytics_meta_broken').execute();
+      renamed = true;
+    } catch (_) {
+      renamed = false;
+    }
+    return e.json(200, { ok: true, mode: mode, renamed: renamed });
+  }
+  dao.db().newQuery('DELETE FROM analytics_meta').execute();
+  return e.json(200, { ok: true, mode: 'missing' });
+});
+
+routerAdd('POST', '/api/test/analytics-api/restore-meta', function (e) {
+  var dao = $app.dao();
+  var time = require(__hooks + '/lib/analytics_time.js');
+  // 表被改名时先恢复（表不存在时 SQLite 会报错，忽略即可）。
+  try {
+    dao.db().newQuery('ALTER TABLE analytics_meta_broken RENAME TO analytics_meta').execute();
+  } catch (_) { /* 未改名 */ }
+  var today = time.localDay(new Date());
+  var yesterday = time.shiftDay(today, -1);
+  var sourceMinDay = time.shiftDay(today, -150);
+  var now = new Date().toISOString();
+  var count = arrayOf(new DynamicModel({ c: 0 }));
+  dao.db().newQuery("SELECT COUNT(*) AS c FROM analytics_meta WHERE key = 'analytics'").all(count);
+  if (!count.length || Number(count[0].c) === 0) {
+    dao.db().newQuery(
+      'INSERT INTO analytics_meta (id, created, updated, key, timezone, source_min_day,'
+      + ' last_finalized_day, updated_at) VALUES ({:id}, {:now}, {:now}, {:key}, {:tz},'
+      + ' {:src}, {:last}, {:now})',
+    ).bind({
+      id: $security.randomStringWithAlphabet(15, 'abcdefghijklmnopqrstuvwxyz0123456789'),
+      now: now,
+      key: 'analytics',
+      tz: 'Asia/Shanghai',
+      src: sourceMinDay,
+      last: yesterday,
+    }).execute();
+  } else {
+    dao.db().newQuery(
+      "UPDATE analytics_meta SET source_min_day = {:src}, last_finalized_day = {:last},"
+      + ' updated_at = {:now} WHERE key = {:key}',
+    ).bind({ src: sourceMinDay, last: yesterday, now: now, key: 'analytics' }).execute();
+  }
+  return e.json(200, {
+    ok: true,
+    sourceMinDay: sourceMinDay,
+    lastFinalizedDay: yesterday,
+    meta: require(__hooks + '/lib/analytics_rollup.js').readMeta(),
+  });
+});
+
+// 模拟「排行查询失败」：只允许把 posts 表临时改名（导出后必须 500 QUERY_FAILED，
+// 不能伪装成 0 行 CSV），随后恢复。白名单写死，避免测试夹具变成通用 SQL 执行器。
+routerAdd('POST', '/api/test/analytics-api/break-table', function (e) {
+  var table = String(e.queryParam('table') || '');
+  var mode = String(e.queryParam('mode') || 'rename');
+  if (table !== 'posts') {
+    return e.json(400, { ok: false, code: 'INVALID_TABLE' });
+  }
+  var dao = $app.dao();
+  if (mode === 'restore') {
+    try {
+      dao.db().newQuery('ALTER TABLE posts_broken RENAME TO posts').execute();
+    } catch (_) { /* 未改名 */ }
+    return e.json(200, { ok: true, table: table, mode: mode });
+  }
+  try {
+    dao.db().newQuery('ALTER TABLE posts RENAME TO posts_broken').execute();
+  } catch (_) { /* 已改名 */ }
+  return e.json(200, { ok: true, table: table, mode: mode });
+});
+
 // 追加 N 个不同的非文章 path（每个 1 次浏览），用于验证 CSV 10000 行上限。
 // 该日必须落在被测窗口内，且只在截断测试之前调用（会改变当日总量）。
 routerAdd('POST', '/api/test/analytics-api/seed-export-paths', function (e) {

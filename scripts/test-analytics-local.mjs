@@ -1570,10 +1570,15 @@ async function runAnalyticsApiFlow(pb) {
 
   // ---------------------------------------------------------------- 30d 无筛选
   log('[api] 30d overview: rollup full days + today raw, no double count');
-  const overview30 = apiJson(
-    await apiCall(pb, '/api/analytics/overview?range=30d'),
-    '30d overview',
-  );
+  const overview30Res = await apiCall(pb, '/api/analytics/overview?range=30d');
+  const overview30 = apiJson(overview30Res, '30d overview');
+  // 2026-11-27 独立审查修复：分析响应一律 private,no-store，并按鉴权头区分缓存。
+  const overviewCacheControl = String(overview30Res.headers.get('cache-control') || '');
+  assert(overviewCacheControl.indexOf('no-store') !== -1, `overview cache-control=${overviewCacheControl} (must be no-store)`);
+  assert(overviewCacheControl.indexOf('private') !== -1, `overview cache-control=${overviewCacheControl} (must be private)`);
+  const overviewVary = String(overview30Res.headers.get('vary') || '');
+  assert(overviewVary.indexOf('Authorization') !== -1, `overview Vary=${overviewVary} (must include Authorization)`);
+  assert(overviewVary.indexOf('X-Admin-Step-Up') !== -1, `overview Vary=${overviewVary} (must include X-Admin-Step-Up)`);
   const e30 = expected.range30d;
   assert(overview30.meta.range === '30d', `30d meta.range=${overview30.meta.range}`);
   assert(overview30.coverage.mode === 'mixed-daily', `30d coverage.mode=${overview30.coverage.mode}`);
@@ -1653,6 +1658,19 @@ async function runAnalyticsApiFlow(pb) {
   apiError(await apiCall(pb, '/api/analytics/overview?range=30d&dimension=region'), 400, 'INVALID_FILTER', 'overview dimension');
   apiError(await apiCall(pb, '/api/analytics/overview?range=30d&visitor_hash=abc'), 400, 'INVALID_FILTER', 'unknown filter key');
   apiError(await apiCall(pb, '/api/analytics/overview?range=30d&postId=p1&path=%2Fabout'), 400, 'INVALID_FILTER', 'postId+path conflict');
+  // post 与 path 是互斥分区：维度 + 对方的筛选永远查不到行 → 规划层 400，而不是 0 行。
+  apiError(
+    await apiCall(pb, `/api/analytics/drilldown?range=30d&dimension=path&postId=${encodeURIComponent(posts.p1)}`, { token: auth.admin, stepUp: adminStepUp }),
+    400,
+    'INVALID_FILTER',
+    'path dimension with a postId filter',
+  );
+  apiError(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=post&path=%2Fabout', { token: auth.admin, stepUp: adminStepUp }),
+    400,
+    'INVALID_FILTER',
+    'post dimension with a path filter',
+  );
 
   // ---------------------------------------------------------------- 90d / 1y / all
   log('[api] 90d overview: compare requested but unavailable, geo levels');
@@ -1888,6 +1906,59 @@ async function runAnalyticsApiFlow(pb) {
   assert(limited.metrics.pageViews === e1y.pageViews, `1y drilldown summary pageViews=${limited.metrics.pageViews}, expected ${e1y.pageViews}`);
   assert(limited.topDevices !== null, 'an admin drilldown response may expose the device distribution');
 
+  // ---------------------------------------------------------------- 1y/all + filter
+  log('[api] 1y/all with filters must require raw, never answer with unfiltered totals');
+  const filteredLimited = apiJson(
+    await apiCall(pb, `/api/analytics/drilldown?range=1y&dimension=country&postId=${encodeURIComponent(posts.p1)}`, { token: auth.admin, stepUp: adminStepUp }),
+    '1y filtered drilldown',
+  );
+  assert(filteredLimited.coverage.detail === 'CROSS_FILTER_REQUIRES_RAW', `1y filtered drilldown detail=${filteredLimited.coverage.detail}`);
+  assert(filteredLimited.coverage.mode === 'rollup', `1y filtered drilldown mode=${filteredLimited.coverage.mode}`);
+  assert(filteredLimited.metrics.pageViews === null, `1y filtered drilldown pageViews=${JSON.stringify(filteredLimited.metrics.pageViews)} (must be null)`);
+  assert(filteredLimited.metrics.visitorDays === null, '1y filtered drilldown visitorDays must be null');
+  assert(filteredLimited.metrics.interactions === null, '1y filtered drilldown interactions must not be the unfiltered total');
+  assert(filteredLimited.items.length === 0, '1y filtered drilldown must not return rows');
+  assert(filteredLimited.pagination.total === 0, '1y filtered drilldown pagination.total must be 0');
+
+  const filteredLimitedExport = await apiCall(
+    pb,
+    `/api/analytics/export?range=all&dimension=country&postId=${encodeURIComponent(posts.p1)}`,
+    { token: auth.admin, stepUp: adminStepUp },
+  );
+  assert(filteredLimitedExport.status === 200, `all filtered export returned ${brief(filteredLimitedExport)}`);
+  assert(String(filteredLimitedExport.headers.get('x-exported-rows')) === '0', `all filtered export X-Exported-Rows=${filteredLimitedExport.headers.get('x-exported-rows')}`);
+  const filteredLimitedCsv = String(filteredLimitedExport.rawText || '');
+  assert(filteredLimitedCsv.indexOf('detail=CROSS_FILTER_REQUIRES_RAW') !== -1, 'the filtered 1y/all export header must state CROSS_FILTER_REQUIRES_RAW');
+  assert(
+    filteredLimitedCsv.split(/\r?\n/).filter((line) => /^country,/.test(line)).length === 0,
+    'the filtered 1y/all export must not emit rows',
+  );
+
+  // ---------------------------------------------------------------- 互动筛选口径
+  log('[api] interactions are withheld for non-post filters instead of leaking the site total');
+  const interactionsPath = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=30d&path=%2Fabout'),
+    '30d path-filtered overview',
+  );
+  assert(interactionsPath.metrics.interactions === null, `path-filtered interactions=${JSON.stringify(interactionsPath.metrics.interactions)} (must be null)`);
+  assert(interactionsPath.availability.interactions === false, 'path-filtered availability.interactions must be false');
+  assert(
+    typeof interactionsPath.metrics.pageViews === 'number' && interactionsPath.metrics.pageViews > 0,
+    `path-filtered pageViews=${interactionsPath.metrics.pageViews} must stay a real filtered number`,
+  );
+  const interactionsReferrer = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=30d&referrerOrigin=https%3A%2F%2Fref-a.example'),
+    '30d referrer-filtered overview',
+  );
+  assert(interactionsReferrer.metrics.interactions === null, 'referrer-filtered interactions must be null');
+  assert(interactionsReferrer.availability.interactions === false, 'referrer-filtered availability.interactions must be false');
+  const interactionsPost = apiJson(
+    await apiCall(pb, `/api/analytics/overview?range=30d&postId=${encodeURIComponent(posts.p1)}`),
+    '30d post-filtered overview',
+  );
+  assert(interactionsPost.metrics.interactions === e30.interactions, `post-filtered interactions=${interactionsPost.metrics.interactions}, expected ${e30.interactions}`);
+  assert(interactionsPost.availability.interactions === true, 'a postId filter keeps interactions available');
+
   // ---------------------------------------------------------------- 缺失日
   log('[api] failed finalization day is reported as missingDays and never zero-filled');
   const dropped = apiJson(
@@ -2002,6 +2073,39 @@ async function runAnalyticsApiFlow(pb) {
     'the 1y export must not emit drilldown rows',
   );
 
+  log('[api] export ranking failures are 500 QUERY_FAILED, never a fake 0-row CSV');
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/break-table?table=posts&mode=rename'), 'break posts');
+  try {
+    const brokenExport = await apiCall(pb, '/api/analytics/export?range=7d&dimension=post', {
+      token: auth.admin,
+      stepUp: adminStepUp,
+    });
+    apiError(brokenExport, 500, 'QUERY_FAILED', 'export with a failed ranking');
+    assert(
+      String(brokenExport.rawText || '').indexOf('dimension,key,label') === -1,
+      'a failed export must not return a header-only CSV that looks like zero rows',
+    );
+  } finally {
+    apiJson(await request(pb, 'POST', '/api/test/analytics-api/break-table?table=posts&mode=restore'), 'restore posts');
+  }
+  const recoveredExport = await apiCall(pb, '/api/analytics/export?range=7d&dimension=post', {
+    token: auth.admin,
+    stepUp: adminStepUp,
+  });
+  assert(recoveredExport.status === 200, `export after restore returned ${brief(recoveredExport)}`);
+  assert(Number(recoveredExport.headers.get('x-exported-rows')) > 0, 'the export must work again once the ranking query recovers');
+
+  log('[api] range=all without readable meta fails closed instead of a one-day window');
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/break-meta?mode=missing'), 'drop the analytics_meta row');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=all'), 503, 'META_UNAVAILABLE', 'all overview without meta');
+  const withoutMeta30 = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d'), '30d overview without meta');
+  assert(withoutMeta30.metrics.pageViews === e30.pageViews, `30d without meta pageViews=${withoutMeta30.metrics.pageViews}, expected ${e30.pageViews}`);
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/break-meta?mode=table'), 'rename the analytics_meta table');
+  apiError(await apiCall(pb, '/api/analytics/overview?range=all'), 503, 'META_UNAVAILABLE', 'all overview with an unreadable meta table');
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/restore-meta'), 'restore the analytics meta');
+  const restoredAll = apiJson(await apiCall(pb, '/api/analytics/overview?range=all'), 'all overview after meta restore');
+  assert(restoredAll.metrics.pageViews === e1y.pageViews, `all after meta restore pageViews=${restoredAll.metrics.pageViews}, expected ${e1y.pageViews}`);
+
   log('[api] CSV export truncates at 10000 aggregate rows');
   const seeded = apiJson(
     await request(pb, 'POST', `/api/test/analytics-api/seed-export-paths?day=${encodeURIComponent(seed.d10)}&count=10001`),
@@ -2026,6 +2130,31 @@ async function runAnalyticsApiFlow(pb) {
   const adminAgain = apiJson(await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin }), '7d admin overview');
   assert(publicAgain.topDevices === null, 'the public 7d cache entry leaked the admin device distribution');
   assert(Array.isArray(adminAgain.topDevices), 'the admin 7d cache entry lost the device distribution');
+
+  // ---------------------------------------------------------------- posts 索引缓存
+  log('[api] published post index is built once per TTL and never per request');
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/reset-caches'), 'reset analytics caches');
+  apiJson(await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.admin }), '30d admin overview (cold post index)');
+  apiJson(await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin }), '7d admin overview (warm post index)');
+  const cacheStats = apiJson(await request(pb, 'GET', '/api/test/analytics-api/cache-stats'), 'analytics cache stats');
+  assert(cacheStats.postIndexBuilds === 1, `post index builds=${cacheStats.postIndexBuilds}, expected exactly 1 for two requests`);
+  assert(cacheStats.postIndexHits >= 1, `post index hits=${cacheStats.postIndexHits}, expected at least 1 cache hit`);
+  assert(cacheStats.postIndexEntries >= 3, `post index entries=${cacheStats.postIndexEntries}, expected the published posts`);
+  assert(cacheStats.postIndexComplete === true, 'the published post index must be built completely, not truncated at 5000');
+
+  // ---------------------------------------------------------------- 匿名 overview 限流
+  log('[api] anonymous overview is rate limited per client IP (30/min)');
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/reset-caches'), 'reset the anonymous rate bucket');
+  for (let i = 1; i <= 30; i++) {
+    const allowedRes = await apiCall(pb, '/api/analytics/overview?range=7d');
+    assert(allowedRes.status === 200, `anonymous overview #${i} returned ${brief(allowedRes)} (must stay within 30/min)`);
+  }
+  const limitedRes = await apiCall(pb, '/api/analytics/overview?range=7d');
+  apiError(limitedRes, 429, 'RATE_LIMITED', 'anonymous overview #31');
+  assert(Number(limitedRes.headers.get('retry-after')) >= 1, `429 Retry-After=${limitedRes.headers.get('retry-after')} must be a positive number of seconds`);
+  // 限流只针对匿名公开查询：带 admin token 的 overview 不受影响。
+  const adminAfterLimit = await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin });
+  assert(adminAfterLimit.status === 200, `authenticated overview returned ${brief(adminAfterLimit)} after the anonymous bucket was exhausted`);
 
   log('[api] PASS');
 }
