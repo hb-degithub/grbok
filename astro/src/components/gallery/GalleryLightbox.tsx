@@ -174,7 +174,7 @@ export default function GalleryLightbox({ items, urls, index, onClose, onNavigat
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 p-4"
+          className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/85 p-4"
           onClick={onClose}
           role="dialog"
           aria-modal="true"
@@ -243,7 +243,7 @@ export default function GalleryLightbox({ items, urls, index, onClose, onNavigat
                 {items[index].description && <span className="mt-0.5 block truncate text-xs text-white/70">{items[index].description}</span>}
               </span>
               <span
-                className="shrink-0 font-mono text-[11px] uppercase tracking-[0.14em] text-white/60"
+                className="shrink-0 font-mono text-caption uppercase tracking-[0.14em] text-white/60"
                 aria-live="polite"
               >
                 {index + 1} / {items.length}

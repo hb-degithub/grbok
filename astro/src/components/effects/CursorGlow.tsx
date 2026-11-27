@@ -24,7 +24,7 @@ export default function CursorGlow({
   color = 'rgba(120, 113, 108, 0.06)',
   className = '',
 }: CursorGlowProps) {
-  const { isMobile, prefersReducedMotion } = useBreakpoint();
+  const { isMobile, isCoarsePointer, prefersReducedMotion } = useBreakpoint();
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [visible, setVisible] = useState(false);
 
@@ -32,7 +32,7 @@ export default function CursorGlow({
   const pendingRef = useRef({ x: 0, y: 0, visible: false });
 
   useEffect(() => {
-    if (isMobile || prefersReducedMotion) return;
+    if (isMobile || isCoarsePointer || prefersReducedMotion) return;
     const scene = document.querySelector<HTMLElement>('.orbital-hero');
     if (!scene) return;
 
@@ -70,9 +70,9 @@ export default function CursorGlow({
       window.removeEventListener('blur', hide);
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
-  }, [isMobile, prefersReducedMotion]);
+  }, [isMobile, isCoarsePointer, prefersReducedMotion]);
 
-  if (isMobile || prefersReducedMotion) return null;
+  if (isMobile || isCoarsePointer || prefersReducedMotion) return null;
 
   return (
     <div

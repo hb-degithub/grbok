@@ -133,8 +133,8 @@ export default function AdminSidebar() {
           <div key={section} className="mb-4">
             {!isCollapsed && (
               <div className="mb-2 flex items-center gap-2 px-2">
-                <span className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">{String(sectionIndex + 1).padStart(2, '0')}</span>
-                <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">{section}</span>
+                <span className="font-mono text-caption tracking-[0.2em] text-[var(--sf-ink-3)]">{String(sectionIndex + 1).padStart(2, '0')}</span>
+                <span className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">{section}</span>
                 <span className="ml-1 h-px flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
               </div>
             )}
@@ -161,12 +161,12 @@ export default function AdminSidebar() {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate">{item.label}</span>
                           {item.description && (
-                            <span className="mt-0.5 block truncate font-mono text-[10px] leading-tight tracking-[0.02em] text-[var(--sf-ink-3)]">
+                            <span className="mt-0.5 block truncate font-mono text-caption leading-tight tracking-[0.02em] text-[var(--sf-ink-3)]">
                               {item.description}
                             </span>
                           )}
                         </span>
-                        <span className={cn('shrink-0 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-wide', active ? 'border-[var(--sf-accent)] text-[var(--sf-accent)]' : 'border-[var(--sf-line)] text-[var(--sf-ink-3)]')}>{item.hint}</span>
+                        <span className={cn('shrink-0 rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-wide', active ? 'border-[var(--sf-accent)] text-[var(--sf-accent)]' : 'border-[var(--sf-line)] text-[var(--sf-ink-3)]')}>{item.hint}</span>
                       </>
                     )}
                   </a>
@@ -193,12 +193,12 @@ export default function AdminSidebar() {
             {!isCollapsed && (
               <div className="min-w-0 flex-1">
                 <div className="truncate text-xs font-semibold text-[var(--sf-ink)]">{user?.name || '后台用户'}</div>
-                <div className="truncate font-mono text-[10px] tracking-wide text-[var(--sf-ink-3)]">{user?.email || '已登录'}</div>
+                <div className="truncate font-mono text-caption tracking-wide text-[var(--sf-ink-3)]">{user?.email || '已登录'}</div>
               </div>
             )}
           </div>
           {!isCollapsed && role && (
-            <div className="mt-2 inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--sf-accent)] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-accent)]">
+            <div className="mt-2 inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--sf-accent)] px-2 py-0.5 font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-accent)]">
               <span className="h-1 w-1 rounded-full bg-[var(--sf-accent)]" aria-hidden="true" />
               {roleLabels[role]}
             </div>
@@ -245,8 +245,8 @@ export default function AdminSidebar() {
               <div className="flex items-center gap-2.5">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] bg-[var(--sf-accent)] font-mono text-sm font-bold text-[var(--sf-canvas)]">B</span>
                 <div className="min-w-0">
-                  <div className="truncate text-[13px] font-bold leading-tight tracking-tight">博客后台</div>
-                  <div className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Operate / Publish</div>
+                  <div className="truncate text-label font-bold leading-tight tracking-tight">博客后台</div>
+                  <div className="mt-0.5 font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Operate / Publish</div>
                 </div>
               </div>
             </a>
@@ -285,7 +285,7 @@ export default function AdminSidebar() {
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={{ type: 'spring', damping: 28, stiffness: 260 }}
-              className="fixed inset-y-0 left-0 z-50 flex h-auto max-h-none w-[min(20rem,88dvw)] max-w-[calc(100dvw-env(safe-area-inset-right))] flex-col border-r border-[var(--sf-line)] bg-[var(--sf-surface)] outline-none lg:hidden"
+              className="fixed inset-y-0 left-0 z-50 flex h-auto max-h-none w-[min(20rem,88dvw)] max-w-[calc(100dvw-env(safe-area-inset-right))] flex-col border-r border-[var(--sf-line)] bg-[var(--sf-surface)] focus-ring lg:hidden"
               onClick={(event) => event.stopPropagation()}
             >
               <div
@@ -296,8 +296,8 @@ export default function AdminSidebar() {
                   <div className="flex items-center gap-2.5">
                     <span className="flex h-9 w-9 items-center justify-center rounded-[2px] bg-[var(--sf-accent)] font-mono text-sm font-bold text-[var(--sf-canvas)]">B</span>
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-bold leading-tight tracking-tight">博客后台</div>
-                      <div className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Mobile Console</div>
+                      <div className="truncate text-label font-bold leading-tight tracking-tight">博客后台</div>
+                      <div className="mt-0.5 font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Mobile Console</div>
                     </div>
                   </div>
                 </a>

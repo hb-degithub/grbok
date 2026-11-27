@@ -25,7 +25,7 @@ const BTN_BASE =
   'inline-flex items-center justify-center gap-1.5 rounded-[3px] border font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50';
 const BTN_PRIMARY =
   'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)] hover:bg-[var(--sf-accent-ink)] hover:border-[var(--sf-accent-ink)]';
-const BTN_SM = 'min-h-10 px-3 text-[12px]';
+const BTN_SM = 'min-h-10 px-3 text-caption';
 
 const listVariants = {
   hidden: { opacity: 1 },
@@ -92,7 +92,7 @@ export default function MediaLibrary({ onSelect, onClose }: MediaLibraryProps) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="break-words text-sm font-bold tracking-tight text-[var(--sf-ink)]">媒体库</h3>
-            <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">共 {assets.length} 个文件</p>
+            <p className="mt-0.5 font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">共 {assets.length} 个文件</p>
           </div>
           <div className="flex items-center gap-2">
             <input
@@ -132,8 +132,8 @@ export default function MediaLibrary({ onSelect, onClose }: MediaLibraryProps) {
         </div>
       ) : assets.length === 0 ? (
         <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-          <p className="text-[13px] text-[var(--sf-ink-2)]">暂无媒体文件</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+          <p className="text-label text-[var(--sf-ink-2)]">暂无媒体文件</p>
         </div>
       ) : (
         <motion.div
@@ -177,8 +177,8 @@ export default function MediaLibrary({ onSelect, onClose }: MediaLibraryProps) {
                   )}
                 </div>
                 <div className="min-w-0 self-stretch border-t border-[var(--sf-line)] bg-[var(--sf-surface)] px-1.5 py-1">
-                  <p className="truncate text-[11px] font-medium text-[var(--sf-ink)]">{asset.alt || '未命名'}</p>
-                  <p className="truncate font-mono text-[10px] tracking-[0.06em] text-[var(--sf-ink-3)]">{formatSize(asset.size)}</p>
+                  <p className="truncate text-caption font-medium text-[var(--sf-ink)]">{asset.alt || '未命名'}</p>
+                  <p className="truncate font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">{formatSize(asset.size)}</p>
                 </div>
               </div>
             </motion.div>

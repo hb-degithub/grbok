@@ -9,9 +9,13 @@ import { commentService } from '../../lib/services/commentService';
 import { isAuthRequiredError, isRateLimitedError } from '../../lib/services/actionRequest';
 import { getPocketBase } from '../../lib/pocketbase';
 import LevelBadge from '../ui/LevelBadge';
-import AltchaField from '../auth/AltchaField';
 import { useAltchaGate } from '../../hooks/useAltchaGate';
 import { captchaErrorMessage, isCaptchaError } from '../../lib/captcha';
+import CommentActionDialogs from './CommentActionDialogs';
+import {
+  formatCommentTime as formatTime,
+  getCommentAvatarLetter as getAvatarLetter,
+} from './commentFormat';
 
 interface CommentItemProps {
   /** 评论数据（含嵌套子评论） */
@@ -45,7 +49,7 @@ const itemVariants: Variants = {
 
 /** 小号次操作按钮：细线 + 小圆角，颜色全部走 --sf-* 令牌 */
 const actionButtonClass =
-  'focus-ring inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[2px] border border-transparent px-2 py-1 font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--sf-ink-3)] transition-colors hover:border-[var(--sf-line)] hover:text-[var(--sf-ink-2)] sm:min-h-9 sm:min-w-0';
+  'focus-ring inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[2px] border border-transparent px-2 py-1 font-mono text-caption uppercase tracking-[0.08em] text-[var(--sf-ink-3)] transition-colors hover:border-[var(--sf-line)] hover:text-[var(--sf-ink-2)] sm:min-h-9 sm:min-w-0';
 
 /** 小号输入框：细线 + 聚焦强调色 */
 const inputClass =
@@ -53,7 +57,7 @@ const inputClass =
 
 /** 小号次按钮：取消/发送验证码 */
 const secondarySmallButtonClass =
-  'focus-ring inline-flex min-h-9 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50';
+  'focus-ring inline-flex min-h-9 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-caption uppercase tracking-[0.08em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50';
 
 /**
  * 单条评论组件
@@ -111,23 +115,6 @@ export default function CommentItem({
   const isEdited = comment.edited;
 
   /** 相对时间格式化 */
-  const formatTime = (dateStr: string) => {
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diff = now.getTime() - date.getTime();
-    const minutes = Math.floor(diff / 60000);
-    const hours = Math.floor(diff / 3600000);
-    const days = Math.floor(diff / 86400000);
-
-    if (minutes < 1) return '刚刚';
-    if (minutes < 60) return `${minutes} 分钟前`;
-    if (hours < 24) return `${hours} 小时前`;
-    if (days < 7) return `${days} 天前`;
-    return date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
-  };
-
-  const getAvatarLetter = (name: string) => name.charAt(0).toUpperCase();
-
   const canReply = depth < maxDepth;
 
   // SSR 安全：仅在浏览器端水合后读取登录态（点赞必须登录，见 2026-10-14 加固）
@@ -244,7 +231,7 @@ export default function CommentItem({
     setIsSendingCode(true);
     setEditError('');
     try {
-      await commentService.sendVerificationCode(editEmail.trim(), editCaptcha.payload ?? undefined);
+      await commentService.sendVerificationCode(editEmail.trim(), editCaptcha.payload ?? undefined, comment.id);
       setCodeSent(true);
     } catch (err) {
       console.error('发送验证码失败:', err);
@@ -269,7 +256,7 @@ export default function CommentItem({
     setIsSendingDeleteCode(true);
     setDeleteError('');
     try {
-      await commentService.sendVerificationCode(deleteEmail.trim(), deleteCaptcha.payload ?? undefined);
+      await commentService.sendVerificationCode(deleteEmail.trim(), deleteCaptcha.payload ?? undefined, comment.id);
       setDeleteCodeSent(true);
     } catch (err) {
       console.error('发送验证码失败:', err);
@@ -311,7 +298,7 @@ export default function CommentItem({
                 <p className="break-words font-medium text-[var(--sf-ink)]">{comment.author_name}</p>
                 {comment.is_ai && (
                   <span
-                    className="inline-flex shrink-0 items-center rounded-[2px] border border-[var(--sf-line)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--sf-accent-ink)]"
+                    className="inline-flex shrink-0 items-center rounded-[2px] border border-[var(--sf-line)] px-1.5 py-0.5 font-mono text-caption uppercase tracking-[0.08em] text-[var(--sf-accent-ink)]"
                     title="该回复由 AI 生成"
                   >
                     AI
@@ -319,12 +306,12 @@ export default function CommentItem({
                 )}
                 {comment.author_level && <LevelBadge level={comment.author_level} size="sm" />}
                 {isNew && (
-                  <span className="inline-flex shrink-0 items-center rounded-[2px] border border-[var(--sf-accent)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--sf-accent-ink)]">
+                  <span className="inline-flex shrink-0 items-center rounded-[2px] border border-[var(--sf-accent)] px-1.5 py-0.5 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)]">
                     NEW
                   </span>
                 )}
               </div>
-              <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--sf-ink-3)]">
+              <p className="mt-1 font-mono text-caption uppercase tracking-[0.08em] text-[var(--sf-ink-3)]">
                 <time dateTime={comment.created}>{formatTime(comment.created)}</time>
               </p>
             </div>
@@ -334,7 +321,7 @@ export default function CommentItem({
           <div className="mb-3 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
             {sanitizeText(comment.content)}
             {isEdited && (
-              <span className="ml-2 font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--sf-ink-3)]" title={comment.edited_at ? `编辑于 ${new Date(comment.edited_at).toLocaleString('zh-CN')}` : '已编辑'}>
+              <span className="ml-2 font-mono text-caption uppercase tracking-[0.06em] text-[var(--sf-ink-3)]" title={comment.edited_at ? `编辑于 ${new Date(comment.edited_at).toLocaleString('zh-CN')}` : '已编辑'}>
                 （已编辑）
               </span>
             )}
@@ -348,7 +335,7 @@ export default function CommentItem({
               onClick={handleLike}
               disabled={isLiking}
               className={cn(
-                'focus-ring inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[2px] border px-2.5 py-1 font-mono text-[11px] uppercase tracking-[0.08em] transition-colors sm:min-h-9 sm:min-w-0',
+                'focus-ring inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[2px] border px-2.5 py-1 font-mono text-caption uppercase tracking-[0.08em] transition-colors sm:min-h-9 sm:min-w-0',
                 isLiked
                   ? 'border-[var(--sf-accent)] text-[var(--sf-accent-ink)]'
                   : 'border-transparent text-[var(--sf-ink-3)] hover:border-[var(--sf-line)] hover:text-[var(--sf-ink-2)]'
@@ -417,7 +404,7 @@ export default function CommentItem({
             {isOwner && (
               <button
                 onClick={() => setShowDeleteConfirm(true)}
-                className="focus-ring inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[2px] border border-transparent px-2 py-1 font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--sf-danger)] transition-colors hover:border-[var(--sf-line)] sm:min-h-9 sm:min-w-0"
+                className="focus-ring inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[2px] border border-transparent px-2 py-1 font-mono text-caption uppercase tracking-[0.08em] text-[var(--sf-danger)] transition-colors hover:border-[var(--sf-line)] sm:min-h-9 sm:min-w-0"
                 aria-label="删除"
               >
                 <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
@@ -440,184 +427,59 @@ export default function CommentItem({
           triggerRef={replyButtonRef}
         />
 
-        {/* 举报表单 */}
-        {showReportForm && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="mt-3 rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-3"
-          >
-            <textarea
-              value={reportReason}
-              onChange={(e) => setReportReason(e.target.value)}
-              placeholder="请说明举报原因..."
-              rows={2}
-              maxLength={500}
-              className={inputClass}
-            />
-            <div className="mt-2 flex flex-wrap gap-2">
-              <button
-                onClick={handleReport}
-                disabled={!reportReason.trim() || isReporting}
-                className="focus-ring inline-flex min-h-9 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--sf-danger)] transition-colors hover:border-[var(--sf-line-strong)] disabled:opacity-50"
-              >
-                {isReporting ? '提交中...' : '提交举报'}
-              </button>
-              <button
-                onClick={() => setShowReportForm(false)}
-                className={secondarySmallButtonClass}
-              >
-                取消
-              </button>
-            </div>
-          </motion.div>
-        )}
-
-        {/* 举报成功提示 */}
-        {reportSubmitted && (
-          <motion.p
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            role="status"
-            className="mt-2 text-xs text-emerald-600 dark:text-emerald-400"
-          >
-            举报已提交，感谢反馈
-          </motion.p>
-        )}
-
-        {/* 举报失败提示：就近可读，不再只留在控制台 */}
-        {reportError && (
-          <p role="alert" className="mt-2 text-xs text-[var(--sf-danger)]">
-            {reportError}
-          </p>
-        )}
-
-        {/* 编辑表单 */}
-        {isEditing && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="mt-3 rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-3"
-          >
-            <textarea
-              value={editContent}
-              onChange={(e) => setEditContent(e.target.value)}
-              rows={3}
-              maxLength={2000}
-              className={inputClass}
-            />
-            <div className="mt-2 space-y-2">
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="email"
-                  value={editEmail}
-                  onChange={(e) => setEditEmail(e.target.value)}
-                  placeholder="你的邮箱"
-                  className={cn(inputClass, 'min-w-0 flex-1')}
-                />
-                <button
-                  onClick={handleSendEditCode}
-                  disabled={!editEmail.trim() || isSendingCode || codeSent || editCaptcha.blocked}
-                  className={secondarySmallButtonClass}
-                >
-                  {isSendingCode ? '发送中...' : codeSent ? '已发送' : '发送验证码'}
-                </button>
-              </div>
-              <AltchaField
-                ref={editCaptcha.ref}
-                id="comment-edit-altcha"
-                onVerified={editCaptcha.onVerified}
-                onStatusChange={editCaptcha.onStatusChange}
-              />
-              <input
-                type="text"
-                value={verificationCode}
-                onChange={(e) => setVerificationCode(e.target.value)}
-                placeholder="6 位验证码"
-                maxLength={6}
-                className={inputClass}
-              />
-              {editError && <p role="alert" className="text-xs text-[var(--sf-danger)]">{editError}</p>}
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={handleEdit}
-                  disabled={!editContent.trim() || !verificationCode.trim() || isSaving}
-                  className="focus-ring inline-flex min-h-9 items-center justify-center rounded-[2px] border border-[var(--sf-accent)] bg-[var(--sf-accent)] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--sf-on-accent)] transition-colors hover:bg-[var(--sf-accent-ink)] disabled:opacity-50"
-                >
-                  {isSaving ? '保存中...' : '保存'}
-                </button>
-                <button
-                  onClick={() => { setIsEditing(false); setEditContent(comment.content); setEditEmail(''); setVerificationCode(''); setCodeSent(false); setEditError(''); }}
-                  className={secondarySmallButtonClass}
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-
-        {/* 删除确认 */}
-        {showDeleteConfirm && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            className="mt-3 rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-3"
-          >
-            <p className="text-sm text-[var(--sf-danger)]">确定删除这条评论吗？此操作不可撤销。</p>
-            <div className="mt-2 space-y-2">
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="email"
-                  value={deleteEmail}
-                  onChange={(e) => setDeleteEmail(e.target.value)}
-                  placeholder="你的邮箱"
-                  className={cn(inputClass, 'min-w-0 flex-1')}
-                />
-                <button
-                  onClick={handleSendDeleteCode}
-                  disabled={!deleteEmail.trim() || isSendingDeleteCode || deleteCodeSent || deleteCaptcha.blocked}
-                  className={secondarySmallButtonClass}
-                >
-                  {isSendingDeleteCode ? '发送中...' : deleteCodeSent ? '已发送' : '发送验证码'}
-                </button>
-              </div>
-              <AltchaField
-                ref={deleteCaptcha.ref}
-                id="comment-delete-altcha"
-                onVerified={deleteCaptcha.onVerified}
-                onStatusChange={deleteCaptcha.onStatusChange}
-              />
-              <input
-                type="text"
-                value={deleteVerificationCode}
-                onChange={(e) => setDeleteVerificationCode(e.target.value)}
-                placeholder="6 位验证码"
-                maxLength={6}
-                className={inputClass}
-              />
-              {deleteError && <p role="alert" className="text-xs text-[var(--sf-danger)]">{deleteError}</p>}
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={handleDelete}
-                  disabled={!deleteVerificationCode.trim() || isDeleting}
-                  className="focus-ring inline-flex min-h-9 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.08em] text-[var(--sf-danger)] transition-colors hover:border-[var(--sf-line-strong)] disabled:opacity-50"
-                >
-                  {isDeleting ? '删除中...' : '确认删除'}
-                </button>
-                <button
-                  onClick={() => { setShowDeleteConfirm(false); setDeleteEmail(''); setDeleteVerificationCode(''); setDeleteCodeSent(false); setDeleteError(''); }}
-                  className={secondarySmallButtonClass}
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
+        <CommentActionDialogs
+          inputClass={inputClass}
+          secondarySmallButtonClass={secondarySmallButtonClass}
+          showReportForm={showReportForm}
+          reportReason={reportReason}
+          setReportReason={setReportReason}
+          isReporting={isReporting}
+          onReport={handleReport}
+          onCloseReport={() => setShowReportForm(false)}
+          reportSubmitted={reportSubmitted}
+          reportError={reportError}
+          isEditing={isEditing}
+          editContent={editContent}
+          setEditContent={setEditContent}
+          editEmail={editEmail}
+          setEditEmail={setEditEmail}
+          verificationCode={verificationCode}
+          setVerificationCode={setVerificationCode}
+          isSendingCode={isSendingCode}
+          codeSent={codeSent}
+          isSaving={isSaving}
+          editError={editError}
+          editCaptcha={editCaptcha}
+          onSendEditCode={handleSendEditCode}
+          onEdit={handleEdit}
+          onCancelEdit={() => {
+            setIsEditing(false);
+            setEditContent(comment.content);
+            setEditEmail('');
+            setVerificationCode('');
+            setCodeSent(false);
+            setEditError('');
+          }}
+          showDeleteConfirm={showDeleteConfirm}
+          deleteEmail={deleteEmail}
+          setDeleteEmail={setDeleteEmail}
+          deleteVerificationCode={deleteVerificationCode}
+          setDeleteVerificationCode={setDeleteVerificationCode}
+          isSendingDeleteCode={isSendingDeleteCode}
+          deleteCodeSent={deleteCodeSent}
+          isDeleting={isDeleting}
+          deleteError={deleteError}
+          deleteCaptcha={deleteCaptcha}
+          onSendDeleteCode={handleSendDeleteCode}
+          onDelete={handleDelete}
+          onCancelDelete={() => {
+            setShowDeleteConfirm(false);
+            setDeleteEmail('');
+            setDeleteVerificationCode('');
+            setDeleteCodeSent(false);
+            setDeleteError('');
+          }}
+        />
       </div>
 
       {/* 子评论（递归渲染） - 细线竖线引导嵌套关系 */}

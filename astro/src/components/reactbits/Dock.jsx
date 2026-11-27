@@ -21,7 +21,7 @@ function DockItem({ children, className = '', href, onClick, mouseX, spring, dis
   const handleKeyDown = e => {
     if (!href && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
-      onClick?.();
+      onClick?.(ref.current);
     }
   };
 
@@ -41,7 +41,7 @@ function DockItem({ children, className = '', href, onClick, mouseX, spring, dis
       onHoverEnd={() => isHovered.set(0)}
       onFocus={() => isHovered.set(1)}
       onBlur={() => isHovered.set(0)}
-      onClick={onClick}
+      onClick={onClick ? () => onClick(ref.current) : undefined}
       className={`dock-item ${active ? 'dock-item--active' : ''} ${className}`}
       aria-label={label}
       aria-current={active ? 'page' : undefined}

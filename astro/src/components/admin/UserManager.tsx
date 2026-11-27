@@ -28,10 +28,10 @@ const itemVariants: Variants = {
 type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
 
 const CHIP =
-  'inline-flex shrink-0 items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+  'inline-flex shrink-0 items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 /** 角色徽标略大一号，单独定义避免与 CHIP 的 padding 类互相覆盖。 */
 const ROLE_CHIP =
-  'inline-flex shrink-0 items-center rounded-[2px] border px-2.5 py-1 font-mono text-[10px] leading-none tracking-[0.08em]';
+  'inline-flex shrink-0 items-center rounded-[2px] border px-2.5 py-1 font-mono text-caption leading-none tracking-[0.08em]';
 const TONE_CHIP: Record<Tone, string> = {
   neutral: 'border-[var(--sf-line)] text-[var(--sf-ink-3)]',
   accent: 'border-[var(--sf-accent)] text-[var(--sf-accent)]',
@@ -59,9 +59,9 @@ const SEARCH_INPUT =
   'h-10 w-full rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] pl-9 pr-3 text-[16px] text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] sm:text-sm';
 const ROLE_SELECT =
   'min-h-10 min-w-0 flex-1 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-2 py-1 text-xs text-[var(--sf-ink)] outline-none transition-colors hover:border-[var(--sf-line-strong)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-60 min-[390px]:flex-none';
-const COUNT = 'font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+const COUNT = 'font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 const PAGE_BUTTON =
-  'inline-flex min-h-9 items-center justify-center rounded-[3px] border border-[var(--sf-line-control)] px-2.5 font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-line-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-40';
+  'inline-flex min-h-9 items-center justify-center rounded-[3px] border border-[var(--sf-line-control)] px-2.5 font-mono text-caption tracking-[0.08em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-line-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-40';
 const RETRY_BUTTON = PAGE_BUTTON + ' border-[var(--sf-danger)] text-[var(--sf-danger)] hover:border-[var(--sf-danger)] hover:bg-[var(--sf-line-soft)]';
 
 /** 错误 banner：始终渲染在列表容器顶部，空列表与搜索无匹配时也不被早返回隐藏。 */
@@ -157,12 +157,12 @@ export default function UserManager() {
     if (users.length === 0) {
       return error ? (
         <div className="flex flex-col items-center gap-1.5 px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">LOAD FAILED</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">LOAD FAILED</p>
           <p className="text-sm text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">用户列表未能加载，请重试。</p>
         </div>
       ) : (
         <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
           <p className="text-sm text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">没有找到用户。</p>
         </div>
       );
@@ -171,7 +171,7 @@ export default function UserManager() {
     if (filteredUsers.length === 0) {
       return (
         <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">MATCH / 0</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">MATCH / 0</p>
           <p className="text-sm text-[var(--sf-ink-2)]">没有匹配的用户。</p>
         </div>
       );
@@ -179,7 +179,7 @@ export default function UserManager() {
 
     return (
       <>
-        <div className="hidden grid-cols-[minmax(0,1fr)_minmax(9rem,auto)_auto] gap-4 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-4 py-2.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)] sm:grid">
+        <div className="hidden grid-cols-[minmax(0,1fr)_minmax(9rem,auto)_auto] gap-4 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-4 py-2.5 font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)] sm:grid">
           <span>用户</span>
           <span>角色分配</span>
           <span className="hidden w-24 text-right sm:block">加入时间</span>
@@ -220,7 +220,7 @@ export default function UserManager() {
                         <span className={CHIP + ' ' + TONE_CHIP.warning} title="邮箱未验证">未验证</span>
                       )}
                     </div>
-                    <p className="break-all font-mono text-[10px] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">{user.email || '无邮箱'}</p>
+                    <p className="break-all font-mono text-caption text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">{user.email || '无邮箱'}</p>
                   </div>
                 </div>
 
@@ -255,7 +255,7 @@ export default function UserManager() {
                   </button>
                 </div>
 
-                <span className="hidden text-right font-mono text-[11px] text-[var(--sf-ink-3)] sm:block">{new Date(user.created).toLocaleDateString('zh-CN')}</span>
+                <span className="hidden text-right font-mono text-caption text-[var(--sf-ink-3)] sm:block">{new Date(user.created).toLocaleDateString('zh-CN')}</span>
               </motion.div>
             );
           })}

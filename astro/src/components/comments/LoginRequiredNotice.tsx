@@ -36,7 +36,7 @@ export default function LoginRequiredNotice({
       <p className="max-w-sm text-sm leading-relaxed text-[var(--sf-ink-3)]">{description}</p>
       <a
         href="/login"
-        className="focus-ring inline-flex min-h-11 items-center justify-center rounded-[3px] border border-[var(--sf-accent)] bg-[var(--sf-accent)] px-5 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-on-accent)] no-underline transition-colors hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)]"
+        className="focus-ring inline-flex min-h-11 items-center justify-center rounded-[3px] border border-[var(--sf-accent)] bg-[var(--sf-accent)] px-5 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-on-accent)] no-underline transition-colors hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)]"
       >
         去登录
       </a>

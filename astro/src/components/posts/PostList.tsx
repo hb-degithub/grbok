@@ -127,7 +127,7 @@ export default function PostList({ initialPage = 1, perPage = 6, tagSlug, syncPa
         role="alert"
         className="flex flex-col items-start gap-4 border-y border-[var(--sf-line)] px-1 py-12"
       >
-        <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">ERR / 取数失败</p>
+        <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">ERR / 取数失败</p>
         <p className="text-sm text-[var(--sf-ink-2)]">加载失败，请稍后重试</p>
         <button
           type="button"
@@ -148,7 +148,7 @@ export default function PostList({ initialPage = 1, perPage = 6, tagSlug, syncPa
         animate={{ opacity: 1, y: 0 }}
         className="border-y border-[var(--sf-line)] px-1 py-16 text-center"
       >
-        <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+        <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
         <p className="mt-3 text-sm text-[var(--sf-ink-2)]">暂无文章</p>
       </motion.div>
     );
@@ -184,7 +184,7 @@ export default function PostList({ initialPage = 1, perPage = 6, tagSlug, syncPa
             aria-label="文章分页"
             className="mt-8 flex flex-wrap items-center gap-2"
           >
-            <span className="mr-auto font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+            <span className="mr-auto font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
               PAGE / {currentPage} / {totalPages}
             </span>
             {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (

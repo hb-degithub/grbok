@@ -19,7 +19,7 @@ import { moderateComment, replyComment } from '../../lib/services/aiAssistServic
  */
 
 const CHIP_BASE =
-  'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+  'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 
 /* 状态徽标细线 chip：通过 emerald、待审 amber、垃圾 --sf-danger。 */
 const statusColors: Record<string, string> = {
@@ -277,15 +277,15 @@ export default function CommentModerator() {
     <div className="min-w-0 space-y-3">
       {role === 'super_admin' && aiSettings && (
         <section className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-2 sm:px-4">
-          <span className="text-[12px] font-semibold text-[var(--sf-ink)]">AI 管家</span>
-          <span className={aiSettings.enabled && aiSettings.has_key ? 'font-mono text-[11px] text-emerald-700 dark:text-emerald-300' : 'font-mono text-[11px] text-[var(--sf-ink-3)]'}>
+          <span className="text-caption font-semibold text-[var(--sf-ink)]">AI 管家</span>
+          <span className={aiSettings.enabled && aiSettings.has_key ? 'font-mono text-caption text-emerald-700 dark:text-emerald-300' : 'font-mono text-caption text-[var(--sf-ink-3)]'}>
             {aiSettings.enabled && aiSettings.has_key ? '已启用' : '未启用'}
           </span>
-          <span className="break-words font-mono text-[11px] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">模式：{commentModeLabels[aiSettings.comment_mode] || aiSettings.comment_mode}</span>
-          <span className="break-words font-mono text-[11px] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
+          <span className="break-words font-mono text-caption text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">模式：{commentModeLabels[aiSettings.comment_mode] || aiSettings.comment_mode}</span>
+          <span className="break-words font-mono text-caption text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
             违禁词：{aiSettings.banned_words_enabled ? `拦截中（${aiSettings.banned_words.length} 词）` : '关闭'}
           </span>
-          <a href="/admin/ai" className="font-mono text-[11px] text-[var(--sf-accent-ink)] hover:underline">AI 设置</a>
+          <a href="/admin/ai" className="font-mono text-caption text-[var(--sf-accent-ink)] hover:underline">AI 设置</a>
         </section>
       )}
       <section className="max-w-full overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-3 sm:p-4">
@@ -295,13 +295,13 @@ export default function CommentModerator() {
               key={f}
               onClick={() => setFilter(f)}
               aria-pressed={filter === f}
-              className={cn('min-h-10 flex-1 basis-[calc(50%-0.25rem)] rounded-[3px] border px-2.5 font-mono text-[11px] tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:flex-none sm:basis-auto',
+              className={cn('min-h-10 flex-1 basis-[calc(50%-0.25rem)] rounded-[3px] border px-2.5 font-mono text-caption tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:flex-none sm:basis-auto',
                 filter === f ? FILTER_ON : FILTER_OFF)}
             >
               <span className="break-words [overflow-wrap:anywhere]">{filterLabels[f]}</span>
             </button>
           ))}
-          <span className="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)] sm:ml-1 sm:inline">{pageLabel}</span>
+          <span className="hidden font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)] sm:ml-1 sm:inline">{pageLabel}</span>
           <div className="hidden min-w-[120px] flex-1 sm:block" />
           <label className="relative w-full sm:w-80">
             <svg className="pointer-events-none absolute inset-y-0 left-3 my-auto h-4 w-4 text-[var(--sf-ink-3)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M21 21l-4.35-4.35M11 18a7 7 0 110-14 7 7 0 010 14z" /></svg>
@@ -311,7 +311,7 @@ export default function CommentModerator() {
             type="button"
             onClick={() => void handleAiModerateAll()}
             disabled={Boolean(aiBatch?.running) || pendingCount === 0}
-            className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 px-3 text-[12px]'}
+            className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 px-3 text-caption'}
             title="对所有待审评论逐条执行 AI 审核（不限于当前筛选页）"
             aria-label={`AI 审核全部待审（${pendingCount} 条）`}
           >
@@ -322,7 +322,7 @@ export default function CommentModerator() {
                 AI 审核全部待审
                 <span
                   data-testid="ai-pending-badge"
-                  className="inline-flex min-w-5 items-center justify-center rounded-[2px] border border-current px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums"
+                  className="inline-flex min-w-5 items-center justify-center rounded-[2px] border border-current px-1 py-0.5 font-mono text-caption leading-none tabular-nums"
                 >
                   {pendingCount}
                 </span>
@@ -334,16 +334,16 @@ export default function CommentModerator() {
 
       {/* 一键 AI 审核结果汇总：不打断列表操作 */}
       {aiBatch && !aiBatch.running && (
-        <p role="status" className="font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-2)]">
+        <p role="status" className="font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-2)]">
           AI 批量审核完成：通过 {aiBatch.ok} / 驳回 {aiBatch.spam} / 存疑 {aiBatch.unsure} / 失败 {aiBatch.failed}
         </p>
       )}
 
       {/* 取数失败必须显式可见：列表为空时也不会被空态文案盖住，且提供「重试」。 */}
       {error && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--sf-danger)] bg-[var(--sf-surface)] px-3 py-2.5 text-[13px] text-[var(--sf-danger)]">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--sf-danger)] bg-[var(--sf-surface)] px-3 py-2.5 text-label text-[var(--sf-danger)]">
           <span className="min-w-0 break-words [overflow-wrap:anywhere]">评论列表加载失败：{error}</span>
-          <button type="button" onClick={() => void retry()} className={BTN_BASE + ' ' + BTN_DANGER + ' min-h-9 px-3 text-[12px]'}>重试</button>
+          <button type="button" onClick={() => void retry()} className={BTN_BASE + ' ' + BTN_DANGER + ' min-h-9 px-3 text-caption'}>重试</button>
         </div>
       )}
 
@@ -351,18 +351,18 @@ export default function CommentModerator() {
       : comments.length === 0 ? (
         error ? (
           <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">LOAD FAILED</p>
-            <p className="text-[13px] text-[var(--sf-ink-2)]">评论列表未能加载，请重试。</p>
+            <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">LOAD FAILED</p>
+            <p className="text-label text-[var(--sf-ink-2)]">评论列表未能加载，请重试。</p>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-            <p className="text-[13px] text-[var(--sf-ink-2)]">{query ? '没有匹配的评论。' : '没有找到评论。'}</p>
+            <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+            <p className="text-label text-[var(--sf-ink-2)]">{query ? '没有匹配的评论。' : '没有找到评论。'}</p>
           </div>
         )
       )
       : <div className="min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">
             <span>Comment / 评论</span>
             <span className="tabular-nums">共 {comments.length} 条</span>
           </div>
@@ -372,14 +372,14 @@ export default function CommentModerator() {
                 <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_120px]">
                   <div className="min-w-0">
                     <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                      <span className="flex items-center gap-2"><input type="checkbox" checked={selectedIds.includes(comment.id)} onChange={() => toggleSelect(comment.id)} className="h-4 w-4 rounded-[2px] border-[var(--sf-line-control)] accent-[var(--sf-accent)]" /> <span className="break-words text-[13px] font-semibold text-[var(--sf-ink)] [overflow-wrap:anywhere]">{comment.author_name}</span></span>
-                      <span className="break-all font-mono text-[10px] tracking-[0.04em] text-[var(--sf-ink-3)]">{comment.author_email}</span>
+                      <span className="flex items-center gap-2"><input type="checkbox" checked={selectedIds.includes(comment.id)} onChange={() => toggleSelect(comment.id)} className="h-4 w-4 rounded-[2px] border-[var(--sf-line-control)] accent-[var(--sf-accent)]" /> <span className="break-words text-label font-semibold text-[var(--sf-ink)] [overflow-wrap:anywhere]">{comment.author_name}</span></span>
+                      <span className="break-all font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">{comment.author_email}</span>
                       <span className={CHIP_BASE + ' ' + (statusColors[comment.status] || 'border-[var(--sf-line)] text-[var(--sf-ink-3)]')}>{statusLabels[comment.status] || comment.status}</span>
                       {comment.is_ai && <span className={CHIP_BASE + ' border-[var(--sf-accent)] text-[var(--sf-accent-ink)]'} title="由 AI 生成的回复">AI</span>}
                       {comment.ai_verdict && verdictConfig[comment.ai_verdict] && (
                         <span className="inline-flex min-w-0 flex-col gap-0.5">
                           <span className={CHIP_BASE + ' w-fit ' + verdictConfig[comment.ai_verdict].className} title={comment.ai_reason || undefined}>{verdictConfig[comment.ai_verdict].label}</span>
-                          {comment.ai_reason && <span className="max-w-[220px] truncate font-mono text-[10px] text-[var(--sf-ink-3)]" title={comment.ai_reason}>{comment.ai_reason}</span>}
+                          {comment.ai_reason && <span className="max-w-[220px] truncate font-mono text-caption text-[var(--sf-ink-3)]" title={comment.ai_reason}>{comment.ai_reason}</span>}
                         </span>
                       )}
                       {riskHints(comment).map(hint => <span key={hint} className={CHIP_BASE + ' ml-1 border-amber-600/45 text-amber-700 dark:border-amber-400/45 dark:text-amber-300'}>{hint}</span>)}
@@ -394,14 +394,14 @@ export default function CommentModerator() {
                           className={FIELD_CLS}
                         />
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <button onClick={() => saveContent(comment.id)} disabled={!editContent.trim() || savingContent} className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-8 px-3 text-[12px]'}>{savingContent ? '保存中…' : '保存'}</button>
-                          <button onClick={cancelEditContent} disabled={savingContent} className={BTN_BASE + ' ' + BTN_SECONDARY + ' min-h-8 px-3 text-[12px]'}>取消</button>
+                          <button onClick={() => saveContent(comment.id)} disabled={!editContent.trim() || savingContent} className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-8 px-3 text-caption'}>{savingContent ? '保存中…' : '保存'}</button>
+                          <button onClick={cancelEditContent} disabled={savingContent} className={BTN_BASE + ' ' + BTN_SECONDARY + ' min-h-8 px-3 text-caption'}>取消</button>
                         </div>
                       </div>
                     ) : (
-                      <p className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{comment.content}</p>
+                      <p className="whitespace-pre-wrap break-words text-label leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{comment.content}</p>
                     )}
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--sf-line-soft)] pt-2 font-mono text-[10px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--sf-line-soft)] pt-2 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
                       <span className="break-words tabular-nums [overflow-wrap:anywhere]">{new Date(comment.created).toLocaleString('zh-CN')}</span>
                       <span className="break-words [overflow-wrap:anywhere]">文章：{getPostTitle(comment)}</span>
                     </div>
@@ -411,7 +411,7 @@ export default function CommentModerator() {
                       <button
                         onClick={() => handleAiModerate(comment)}
                         disabled={aiBusy !== null}
-                        className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 min-w-10 px-2.5 text-[12px]'}
+                        className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 min-w-10 px-2.5 text-caption'}
                         title={comment.ai_verdict ? '重新执行 AI 审核' : '立即执行 AI 审核'}
                       >
                         <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" /></svg>
@@ -422,23 +422,23 @@ export default function CommentModerator() {
                       <button
                         onClick={() => handleAiReply(comment)}
                         disabled={aiBusy !== null}
-                        className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 min-w-10 px-2.5 text-[12px]'}
+                        className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 min-w-10 px-2.5 text-caption'}
                         title="生成 AI 回复"
                       >
                         <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h8m-8 4h5m-9 6l-3 3V6a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H7z" /></svg>
                         <span className="max-lg:hidden">{aiBusy === comment.id + ':reply' ? '生成中' : 'AI 回复'}</span>
                       </button>
                     )}
-                    {comment.status !== 'approved' && <button onClick={() => updateStatus(comment.id, 'approved')} className={BTN_BASE + ' ' + BTN_SUCCESS + ' min-h-10 min-w-10 px-2.5 text-[12px]'} title="通过">
+                    {comment.status !== 'approved' && <button onClick={() => updateStatus(comment.id, 'approved')} className={BTN_BASE + ' ' + BTN_SUCCESS + ' min-h-10 min-w-10 px-2.5 text-caption'} title="通过">
                       <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg><span className="max-lg:hidden">通过</span>
                     </button>}
-                    {comment.status !== 'spam' && <button onClick={() => updateStatus(comment.id, 'spam')} className={BTN_BASE + ' ' + BTN_WARN + ' min-h-10 min-w-10 px-2.5 text-[12px]'} title="标记垃圾评论">
+                    {comment.status !== 'spam' && <button onClick={() => updateStatus(comment.id, 'spam')} className={BTN_BASE + ' ' + BTN_WARN + ' min-h-10 min-w-10 px-2.5 text-caption'} title="标记垃圾评论">
                       <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg><span className="max-lg:hidden">垃圾</span>
                     </button>}
-                    {comment.is_ai && comment.status === 'pending' && editingId !== comment.id && <button onClick={() => startEditContent(comment)} className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 min-w-10 px-2.5 text-[12px]'} title="编辑 AI 回复草稿">
+                    {comment.is_ai && comment.status === 'pending' && editingId !== comment.id && <button onClick={() => startEditContent(comment)} className={BTN_BASE + ' ' + BTN_ACCENT + ' min-h-10 min-w-10 px-2.5 text-caption'} title="编辑 AI 回复草稿">
                       <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg><span className="max-lg:hidden">编辑</span>
                     </button>}
-                    <button onClick={() => handleDeleteComment(comment.id)} className={BTN_BASE + ' ' + BTN_DANGER + ' min-h-10 min-w-10 px-2.5 text-[12px]'} title="删除">
+                    <button onClick={() => handleDeleteComment(comment.id)} className={BTN_BASE + ' ' + BTN_DANGER + ' min-h-10 min-w-10 px-2.5 text-caption'} title="删除">
                       <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg><span className="max-lg:hidden">删除</span>
                     </button>
                   </div>
@@ -451,16 +451,16 @@ export default function CommentModerator() {
 
       {totalPages > 1 && (
         <nav className="flex flex-wrap items-center justify-center gap-1.5" aria-label="评论分页">
-          <button onClick={() => void goToPage(page - 1)} disabled={page <= 1} className={BTN_BASE + ' ' + BTN_SECONDARY + ' min-h-10 px-3 text-[12px]'}>上一页</button>
+          <button onClick={() => void goToPage(page - 1)} disabled={page <= 1} className={BTN_BASE + ' ' + BTN_SECONDARY + ' min-h-10 px-3 text-caption'}>上一页</button>
           {Array.from({ length: totalPages }, (_, i) => i + 1)
             .filter((p) => p === 1 || p === totalPages || Math.abs(p - page) <= 1)
             .map((p, idx, arr) => (
               <span key={p} className="flex items-center gap-1">
-                {idx > 0 && arr[idx - 1] !== p - 1 && <span className="px-1 font-mono text-[11px] text-[var(--sf-ink-3)]">…</span>}
-                <button onClick={() => void goToPage(p)} aria-current={page === p ? 'page' : undefined} className={cn('flex h-11 min-w-11 items-center justify-center rounded-[3px] border px-3 font-mono text-[12px] tabular-nums sm:h-9 sm:min-w-9 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]', page === p ? 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)]' : 'border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]')}>{p}</button>
+                {idx > 0 && arr[idx - 1] !== p - 1 && <span className="px-1 font-mono text-caption text-[var(--sf-ink-3)]">…</span>}
+                <button onClick={() => void goToPage(p)} aria-current={page === p ? 'page' : undefined} className={cn('flex h-11 min-w-11 items-center justify-center rounded-[3px] border px-3 font-mono text-caption tabular-nums sm:h-9 sm:min-w-9 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]', page === p ? 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)]' : 'border-[var(--sf-line)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]')}>{p}</button>
               </span>
             ))}
-          <button onClick={() => void goToPage(page + 1)} disabled={page >= totalPages} className={BTN_BASE + ' ' + BTN_SECONDARY + ' min-h-10 px-3 text-[12px]'}>下一页</button>
+          <button onClick={() => void goToPage(page + 1)} disabled={page >= totalPages} className={BTN_BASE + ' ' + BTN_SECONDARY + ' min-h-10 px-3 text-caption'}>下一页</button>
         </nav>
       )}
 

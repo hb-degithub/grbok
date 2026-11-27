@@ -117,7 +117,7 @@ export default function ConfirmDialog({ open, title, message, confirmLabel, canc
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-4"
+          className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/45 p-4"
           onClick={onCancel}
         >
           <motion.div

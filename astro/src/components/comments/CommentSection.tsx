@@ -21,7 +21,7 @@ function SectionHeading({ children }: { children?: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--sf-line)] pb-3">
       <div className="min-w-0">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Comments / 01</p>
+        <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Comments / 01</p>
         <h2 className="mt-1 text-xl font-semibold tracking-tight text-[var(--sf-ink)] sm:text-2xl">评论区</h2>
       </div>
       {children}
@@ -256,7 +256,7 @@ export default function CommentSection({ postId }: CommentSectionProps) {
           <p className="mb-4 text-sm text-[var(--sf-ink-2)]">{error.message}</p>
           <button
             onClick={() => refresh()}
-            className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-[2px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+            className="focus-ring inline-flex min-h-11 items-center gap-2 rounded-[2px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
           >
             <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -273,7 +273,7 @@ export default function CommentSection({ postId }: CommentSectionProps) {
       {/* 评论区标题 */}
       <SectionHeading>
         <span
-          className="shrink-0 rounded-[2px] border border-[var(--sf-line)] px-2.5 py-1 font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-2)]"
+          className="shrink-0 rounded-[2px] border border-[var(--sf-line)] px-2.5 py-1 font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-2)]"
           aria-live="polite"
           aria-atomic="true"
         >
@@ -321,7 +321,7 @@ export default function CommentSection({ postId }: CommentSectionProps) {
                   onClick={loadMore}
                   disabled={loadingMore}
                   aria-busy={loadingMore}
-                  className="focus-ring inline-flex min-h-11 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
+                  className="focus-ring inline-flex min-h-11 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
                 >
                   {loadingMore ? '加载中...' : `加载更多（${totalItems - comments.length} 条）`}
                 </button>

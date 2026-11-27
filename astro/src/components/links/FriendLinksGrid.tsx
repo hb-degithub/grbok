@@ -79,7 +79,10 @@ export default function FriendLinksGrid() {
             <img
               src={link.avatar}
               alt=""
+              width={40}
+              height={40}
               loading="lazy"
+              decoding="async"
               className="h-10 w-10 shrink-0 rounded-[2px] border border-[var(--sf-line)] object-cover"
             />
           ) : (
@@ -94,7 +97,7 @@ export default function FriendLinksGrid() {
             {link.description && (
               <span className="mt-0.5 block truncate text-xs text-[var(--sf-ink-3)]">{link.description}</span>
             )}
-            <span className="mt-1 block truncate font-mono text-[11px] text-[var(--sf-ink-3)]">{hostname(link.url)}</span>
+            <span className="mt-1 block truncate font-mono text-caption text-[var(--sf-ink-3)]">{hostname(link.url)}</span>
           </span>
         </motion.a>
       ))}

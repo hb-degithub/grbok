@@ -140,7 +140,7 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
             <div className="font-mono text-3xl font-bold leading-none tracking-tight text-[var(--sf-ink)] tabular-nums">
               <CountUp to={readout.value} duration={1.2} />
             </div>
-            <div className="mt-2 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">{readout.label}</div>
+            <div className="mt-2 font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">{readout.label}</div>
           </motion.div>
         ))}
       </div>
@@ -164,7 +164,7 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
                   rx={2}
                   tabIndex={0}
                   aria-label={`${d.date}：${d.views} 次访问`}
-                  className="fill-[var(--sf-accent)] opacity-70 transition-opacity hover:opacity-100 focus:opacity-100 focus:outline-none"
+                  className="fill-[var(--sf-accent)] opacity-70 transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:stroke-[var(--sf-ink)] focus-visible:stroke-2 focus-visible:outline-2 focus-visible:outline-[var(--sf-accent)]"
                 >
                   <title>{`${d.date}：${d.views} 次访问`}</title>
                 </rect>
@@ -182,9 +182,9 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
             {data.topPages.length === 0 && <li className="text-[var(--sf-ink-3)]">暂无数据</li>}
             {data.topPages.map((p, i) => (
               <li key={p.path} className="flex items-baseline gap-3 py-2">
-                <span className="w-5 shrink-0 text-right font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>
+                <span className="w-5 shrink-0 text-right font-mono text-caption text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>
                 <a href={safeHref(p.path)} className="min-w-0 flex-1 truncate text-[var(--sf-ink-2)] no-underline transition-colors hover:text-[var(--sf-accent-ink)]">{p.path}</a>
-                <span className="shrink-0 font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums">{p.views}</span>
+                <span className="shrink-0 font-mono text-caption text-[var(--sf-ink-3)] tabular-nums">{p.views}</span>
               </li>
             ))}
           </ol>
@@ -197,9 +197,9 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
             {data.topReferrers.length === 0 && <li className="text-[var(--sf-ink-3)]">暂无数据</li>}
             {data.topReferrers.map((r, i) => (
               <li key={r.referrer} className="flex items-baseline gap-3 py-2">
-                <span className="w-5 shrink-0 text-right font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>
+                <span className="w-5 shrink-0 text-right font-mono text-caption text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>
                 <span className="min-w-0 flex-1 truncate text-[var(--sf-ink-2)]">{r.referrer}</span>
-                <span className="shrink-0 font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums">{r.views}</span>
+                <span className="shrink-0 font-mono text-caption text-[var(--sf-ink-3)] tabular-nums">{r.views}</span>
               </li>
             ))}
           </ol>
@@ -225,17 +225,17 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
             <div className="min-w-0 border-t border-[var(--sf-line-soft)] pt-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-2">
               <div className="mb-5 flex items-baseline justify-between gap-2">
                 <h4 className="text-xs font-semibold text-[var(--sf-ink-2)]">到访最多的地方</h4>
-                <span className="font-mono text-[9px] tracking-wider text-[var(--sf-ink-3)]">TOP 10</span>
+                <span className="font-mono text-caption tracking-wider text-[var(--sf-ink-3)]">TOP 10</span>
               </div>
               <div className="space-y-5">
                 {geoCountries.slice(0, 10).map((c, i) => (
                   <div key={`${c.country}-${i}`} className="flex items-center gap-3">
-                    <span className="w-5 shrink-0 text-right font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>
+                    <span className="w-5 shrink-0 text-right font-mono text-caption text-[var(--sf-ink-3)] tabular-nums">{i + 1}</span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between">
                         <span className="truncate text-sm font-medium text-[var(--sf-ink)]">{ALPHA2_TO_ZH_NAME[c.country] || c.country}</span>
-                        <span className="ml-2 shrink-0 font-mono text-[11px] text-[var(--sf-ink-2)] tabular-nums">
-                          {c.views.toLocaleString()} <span className="font-sans text-[10px] text-[var(--sf-ink-3)]">次</span>
+                        <span className="ml-2 shrink-0 font-mono text-caption text-[var(--sf-ink-2)] tabular-nums">
+                          {c.views.toLocaleString()} <span className="font-sans text-caption text-[var(--sf-ink-3)]">次</span>
                         </span>
                       </div>
                       <div className="mt-2 h-1 overflow-hidden bg-[var(--sf-line-soft)]">
@@ -244,7 +244,7 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
                           style={{ width: `${(c.views / maxGeoViews) * 100}%` }}
                         />
                       </div>
-                      <div className="mt-1.5 text-[10px] text-[var(--sf-ink-3)]">
+                      <div className="mt-1.5 text-caption text-[var(--sf-ink-3)]">
                         <span className="font-mono tabular-nums">{c.uniqueVisitors.toLocaleString()}</span> 位独立访客
                       </div>
                     </div>
@@ -262,7 +262,7 @@ export default function StatsDashboard({ variant = 'public' }: StatsDashboardPro
           <h3 className="mb-4 text-sm font-semibold tracking-tight text-[var(--sf-ink)]">设备分布（30 天）</h3>
           <div className="flex flex-wrap gap-2">
             {data.detail.uaCategories.map((c) => (
-              <span key={c.category} className="inline-flex items-center rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2.5 py-1 text-[11px] text-[var(--sf-ink-2)]">
+              <span key={c.category} className="inline-flex items-center rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2.5 py-1 text-caption text-[var(--sf-ink-2)]">
                 {CATEGORY_LABELS[c.category] || c.category}{' '}
                 <span className="font-mono text-[var(--sf-ink-3)] tabular-nums">· {c.views}</span>
               </span>

@@ -142,7 +142,7 @@ export default function PostActions({ postId, initialLikes = 0 }: PostActionsPro
         onClick={handleLike}
         disabled={isLiking}
         className={cn(
-          'focus-ring inline-flex min-h-11 items-center gap-2 border px-3 font-mono text-[11px] uppercase tracking-[0.12em] transition-colors duration-200 disabled:opacity-60',
+          'focus-ring inline-flex min-h-11 items-center gap-2 border px-3 font-mono text-caption uppercase tracking-[0.12em] transition-colors duration-200 disabled:opacity-60',
           isLiked
             ? 'border-[var(--sf-accent)] text-[var(--sf-accent-ink)]'
             : 'border-[var(--sf-line)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]'
@@ -163,7 +163,7 @@ export default function PostActions({ postId, initialLikes = 0 }: PostActionsPro
         onClick={handleBookmark}
         disabled={isBookmarking}
         className={cn(
-          'focus-ring inline-flex min-h-11 items-center gap-2 border px-3 font-mono text-[11px] uppercase tracking-[0.12em] transition-colors duration-200 disabled:opacity-60',
+          'focus-ring inline-flex min-h-11 items-center gap-2 border px-3 font-mono text-caption uppercase tracking-[0.12em] transition-colors duration-200 disabled:opacity-60',
           isBookmarked
             ? 'border-[var(--sf-accent)] text-[var(--sf-accent-ink)]'
             : 'border-[var(--sf-line)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]'
@@ -180,7 +180,7 @@ export default function PostActions({ postId, initialLikes = 0 }: PostActionsPro
 
       {/* 需要登录 / 操作失败的可见反馈 */}
       {needsLogin && (
-        <p role="status" className="font-mono text-[11px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+        <p role="status" className="font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
           请先
           <a href="/login" className="mx-0.5 text-[var(--sf-accent-ink)] no-underline hover:underline">
             登录
@@ -189,7 +189,7 @@ export default function PostActions({ postId, initialLikes = 0 }: PostActionsPro
         </p>
       )}
       {actionError && (
-        <p role="alert" className="border-l-2 border-[var(--sf-danger)] pl-2 font-mono text-[11px] tracking-[0.06em] text-[var(--sf-danger)]">
+        <p role="alert" className="border-l-2 border-[var(--sf-danger)] pl-2 font-mono text-caption tracking-[0.06em] text-[var(--sf-danger)]">
           {actionError}
         </p>
       )}

@@ -80,7 +80,7 @@ export default function TechCard({ tech, id }: TechCardProps) {
         className="grid transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none"
         style={{ gridTemplateRows: open ? '1fr' : '0fr' }}
       >
-        <div style={{ minHeight: 0, overflow: 'hidden' }}>
+        <div className="min-h-0 overflow-hidden">
           <div className="mt-2 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-3">
             <p className="mb-2 text-xs leading-relaxed text-[var(--sf-ink-2)]">{tech.detail}</p>
             {tech.points && tech.points.length > 0 && (
@@ -88,7 +88,7 @@ export default function TechCard({ tech, id }: TechCardProps) {
                 {tech.points.map((p) => (
                   <li
                     key={p}
-                    className="flex items-start gap-1.5 text-[11px] leading-relaxed text-[var(--sf-ink-3)]"
+                    className="flex items-start gap-1.5 text-caption leading-relaxed text-[var(--sf-ink-3)]"
                   >
                     <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[var(--sf-accent)]" />
                     {p}

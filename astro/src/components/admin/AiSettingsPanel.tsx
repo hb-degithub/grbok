@@ -16,7 +16,7 @@ import { cn } from '../../lib/utils';
    单选卡片选中用唯一强调色细线 + canvas 底；状态 chip 只走语义色（成功 emerald / 警告 amber / 中性 ink-3）。
    读取、保存、测试连接、密钥留空语义与全部文案保持不变。 */
 
-const labelCls = 'mb-1.5 block font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+const labelCls = 'mb-1.5 block font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 const inputCls =
   'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2.5 text-[16px] leading-snug text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm';
 /** 校验失败字段：细红线 + 红色焦点环，与错误横幅同色 */
@@ -27,7 +27,7 @@ const PANEL = 'max-w-full overflow-hidden rounded-[3px] border border-[var(--sf-
 const PANEL_HEAD = 'border-b border-[var(--sf-line)] px-4 py-3 sm:px-5';
 const PANEL_BODY = 'p-4 sm:p-5';
 
-const CHIP = 'inline-flex shrink-0 items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+const CHIP = 'inline-flex shrink-0 items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 const TONE = {
   neutral: 'border-[var(--sf-line)] text-[var(--sf-ink-3)]',
   success: 'border-emerald-600/45 text-emerald-700 dark:border-emerald-400/45 dark:text-emerald-300',
@@ -169,7 +169,7 @@ function DiagnosticsSummary({ diagnostics }: { diagnostics: AiDiagnostics }) {
         </ul>
       )}
 
-      <dl className="grid gap-x-4 gap-y-1 font-mono text-[11px] leading-relaxed sm:grid-cols-[7rem_minmax(0,1fr)]">
+      <dl className="grid gap-x-4 gap-y-1 font-mono text-caption leading-relaxed sm:grid-cols-[7rem_minmax(0,1fr)]">
         <dt className="text-[var(--sf-ink-3)]">base_url</dt>
         <dd className="min-w-0 break-all text-[var(--sf-ink-2)]">{effective.base_url || '（未配置）'}</dd>
         <dt className="text-[var(--sf-ink-3)]">model</dt>

@@ -85,12 +85,12 @@ export default function GalleryBoard() {
         role="alert"
         className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-8 text-center sm:p-10"
       >
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-danger)]">Gallery / error</p>
+        <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-danger)]">Gallery / error</p>
         <p className="mt-2 text-sm font-medium text-[var(--sf-ink)]">相册加载失败，请稍后再试。</p>
         <button
           type="button"
           onClick={() => void load()}
-          className="focus-ring mt-5 inline-flex min-h-11 items-center justify-center rounded-[3px] border border-[var(--sf-line-control)] px-5 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+          className="focus-ring mt-5 inline-flex min-h-11 items-center justify-center rounded-[3px] border border-[var(--sf-line-control)] px-5 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
         >
           重新加载
         </button>
@@ -128,7 +128,7 @@ export default function GalleryBoard() {
           <button
             type="button"
             onClick={() => void load()}
-            className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+            className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
           >
             重新加载
           </button>

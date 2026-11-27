@@ -83,11 +83,11 @@ export default function ProtectionPanel() {
   return (
     <section className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span aria-hidden="true" className="font-mono text-[10px] tracking-[0.16em] text-[var(--sf-ink-3)]">
+        <span aria-hidden="true" className="font-mono text-caption tracking-[0.16em] text-[var(--sf-ink-3)]">
           PROTECT / 03
         </span>
         <h2 className="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">安全防护</h2>
-        <span className="ml-auto font-mono text-[10px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+        <span className="ml-auto font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
           近 24 小时 · 每分钟汇总
         </span>
       </div>
@@ -106,16 +106,16 @@ export default function ProtectionPanel() {
                 <span className="text-xs font-semibold text-[var(--sf-ink-2)]">{s.name}</span>
                 <span
                   className={cn(
-                    'shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] tracking-[0.04em]',
+                    'shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-caption tracking-[0.04em]',
                     badge.cls,
                   )}
                 >
                   {badge.text}
                 </span>
               </div>
-              <p className="mt-1 text-[11px] leading-4 text-[var(--sf-ink-3)]">{s.desc}</p>
+              <p className="mt-1 text-caption leading-4 text-[var(--sf-ink-3)]">{s.desc}</p>
               {s.key === 'esa' && state !== 'ok' && (
-                <p className="mt-1 text-[10px] leading-4 text-[var(--sf-ink-3)]">{ESA_UNAVAILABLE_HINT}</p>
+                <p className="mt-1 text-caption leading-4 text-[var(--sf-ink-3)]">{ESA_UNAVAILABLE_HINT}</p>
               )}
             </div>
           );
@@ -135,7 +135,7 @@ export default function ProtectionPanel() {
             <button
               type="button"
               onClick={() => void load()}
-              className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+              className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
             >
               重试防护统计
             </button>
@@ -144,7 +144,7 @@ export default function ProtectionPanel() {
         {!error && data === null && loading && (
           <p
             data-state="loading"
-            className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-4 py-3 font-mono text-[11px] leading-6 tracking-[0.04em] text-[var(--sf-ink-3)]"
+            className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-4 py-3 font-mono text-caption leading-6 tracking-[0.04em] text-[var(--sf-ink-3)]"
           >
             防护统计加载中…
           </p>
@@ -161,7 +161,7 @@ export default function ProtectionPanel() {
           <div className="grid grid-cols-2 gap-3">
             <div className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-4 text-center">
               <p className="font-mono text-2xl font-semibold tabular-nums text-[var(--sf-ink)]">{detectedCount}</p>
-              <p className="mt-1 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">检测记录</p>
+              <p className="mt-1 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">检测记录</p>
             </div>
             <div className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-4 text-center">
               <p
@@ -172,12 +172,12 @@ export default function ProtectionPanel() {
               >
                 {blockedCount}
               </p>
-              <p className="mt-1 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">攻击拦截</p>
+              <p className="mt-1 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">攻击拦截</p>
             </div>
           </div>
         )}
         {hasNumbers && (
-          <p className="mt-2 text-right font-mono text-[10px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+          <p className="mt-2 text-right font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
             统计范围 hlydwz.com / img.hlydwz.com · 更新于 {formatRelative(safeline.updatedAt)}
             {safeline.state === 'stale' && <span className="ml-1 text-amber-700 dark:text-amber-400">(数据过期)</span>}
           </p>

@@ -82,7 +82,7 @@ export default function FriendLinkLeaderboard() {
         <ol className="mt-4 space-y-2 text-sm">
           {stats.top.map((item, i) => (
             <li key={item.target} className="flex items-center gap-3">
-              <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border bg-[var(--sf-canvas)] font-mono text-[10px] ${RANK_TONES[i] || RANK_TONE_DEFAULT}`}>
+              <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border bg-[var(--sf-canvas)] font-mono text-caption ${RANK_TONES[i] || RANK_TONE_DEFAULT}`}>
                 {i + 1}
               </span>
               <a

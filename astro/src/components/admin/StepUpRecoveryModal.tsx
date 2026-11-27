@@ -58,7 +58,7 @@ export default function StepUpRecoveryModal() {
       {open && (
         <motion.div
           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-[var(--sf-scrim)] p-4"
+          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--sf-scrim)] p-4"
           onClick={() => setOpen(false)}
         >
           <motion.div
@@ -68,7 +68,7 @@ export default function StepUpRecoveryModal() {
             role="dialog" aria-modal="true" aria-label="重新验证动态口令"
           >
             <div className="mb-3 flex items-center gap-2">
-              <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Step-up / Re-auth</span>
+              <span className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Step-up / Re-auth</span>
               <span className="h-px flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
             </div>
             <h2 className="font-display text-lg font-bold tracking-tight text-[var(--sf-ink)]">管理会话已过期</h2>

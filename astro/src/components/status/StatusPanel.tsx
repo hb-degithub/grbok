@@ -92,7 +92,7 @@ function formatRelative(iso: string | null): string {
 /** 最近采样点的可用率细线柱：正常=强调色，异常=危险色；高度仍按延迟映射。 */
 function UptimeBars({ recent }: { recent: SamplePoint[] }) {
   if (!recent.length) {
-    return <p className="font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">采样数据积累中…</p>;
+    return <p className="font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">采样数据积累中…</p>;
   }
   return (
     <div
@@ -158,7 +158,7 @@ function Gauge({ label, value, unit = '%' }: { label: string; value: number | nu
   return (
     <div>
       <div className="flex items-baseline justify-between gap-2">
-        <span className="font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">{label}</span>
+        <span className="font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">{label}</span>
         <span className="font-mono text-sm font-semibold tabular-nums text-[var(--sf-ink)]">
           {value === null ? '—' : `${value}${unit}`}
         </span>
@@ -266,7 +266,7 @@ export default function StatusPanel() {
       >
         <span aria-hidden="true" className={cn('w-[3px] shrink-0', overallTone)} />
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 py-3 pr-4 pl-3.5">
-          <span aria-hidden="true" className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">
+          <span aria-hidden="true" className="font-mono text-caption tracking-[0.2em] text-[var(--sf-ink-3)]">
             SYS
           </span>
           <p className="text-sm font-medium text-[var(--sf-ink)]">
@@ -275,7 +275,7 @@ export default function StatusPanel() {
             {overall === 'unknown' && (statusError ? '状态接口暂时不可用' : '状态加载中…')}
           </p>
           {status?.now && (
-            <span className="ml-auto font-mono text-[10px] tabular-nums tracking-[0.06em] text-[var(--sf-ink-3)]">
+            <span className="ml-auto font-mono text-caption tabular-nums tracking-[0.06em] text-[var(--sf-ink-3)]">
               更新于 {formatRelative(status.now)} · 每 30 秒自动刷新
             </span>
           )}
@@ -293,7 +293,7 @@ export default function StatusPanel() {
           <button
             type="button"
             onClick={() => void loadStatus()}
-            className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+            className="focus-ring inline-flex min-h-11 shrink-0 items-center rounded-[3px] border border-[var(--sf-line-control)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
           >
             重试状态
           </button>
@@ -303,11 +303,11 @@ export default function StatusPanel() {
       {/* 用户到服务器延迟(本机实测) */}
       <section className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span aria-hidden="true" className="font-mono text-[10px] tracking-[0.16em] text-[var(--sf-ink-3)]">
+          <span aria-hidden="true" className="font-mono text-caption tracking-[0.16em] text-[var(--sf-ink-3)]">
             PING / 01
           </span>
           <h2 className="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">你到本站的延迟</h2>
-          <span className="ml-auto font-mono text-[10px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+          <span className="ml-auto font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
             浏览器实测 · 每 15 秒探测 {PING_COUNT} 次取均值
           </span>
         </div>
@@ -317,30 +317,30 @@ export default function StatusPanel() {
               <span>{currentPing !== null ? `${currentPing}` : '—'}</span>
               <span className="text-sm font-normal text-[var(--sf-ink-3)]">ms</span>
             </p>
-            <p className="mt-2 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">动态接口(回源)</p>
+            <p className="mt-2 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">动态接口(回源)</p>
           </div>
           <div>
             <p className="flex items-baseline gap-1 font-mono text-xl leading-none font-semibold tabular-nums text-[var(--sf-ink)]">
               <span>{staticMs !== null ? `${staticMs}` : '—'}</span>
-              <span className="text-[11px] font-normal text-[var(--sf-ink-3)]">ms</span>
+              <span className="text-caption font-normal text-[var(--sf-ink-3)]">ms</span>
             </p>
-            <p className="mt-2 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+            <p className="mt-2 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
               静态资源(CDN 边缘)
             </p>
           </div>
           <div>
             <p className="flex items-baseline gap-1 font-mono text-xl leading-none font-semibold tabular-nums text-[var(--sf-ink)]">
               <span>{minPing !== null ? `${minPing}` : '—'}</span>
-              <span className="text-[11px] font-normal text-[var(--sf-ink-3)]">ms</span>
+              <span className="text-caption font-normal text-[var(--sf-ink-3)]">ms</span>
             </p>
-            <p className="mt-2 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">本时段最优</p>
+            <p className="mt-2 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">本时段最优</p>
           </div>
           <div className="min-w-32 flex-1 border-b border-[var(--sf-line-soft)] pb-1">
             <PingSparkline pings={pings} />
           </div>
         </div>
         {edgeNode && (
-          <p className="mt-4 border-t border-[var(--sf-line-soft)] pt-3 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+          <p className="mt-4 border-t border-[var(--sf-line-soft)] pt-3 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
             你当前接入的 ESA 边缘节点:<span className="ml-1 font-semibold text-[var(--sf-ink)]">{edgeNode}</span>
             {EDGE_REGIONS[edgeNode] ? `(${EDGE_REGIONS[edgeNode]})` : ''}
           </p>
@@ -350,11 +350,11 @@ export default function StatusPanel() {
       {/* 服务器性能 */}
       <section className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span aria-hidden="true" className="font-mono text-[10px] tracking-[0.16em] text-[var(--sf-ink-3)]">
+          <span aria-hidden="true" className="font-mono text-caption tracking-[0.16em] text-[var(--sf-ink-3)]">
             HOST / 02
           </span>
           <h2 className="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">服务器性能</h2>
-          <span className="ml-auto font-mono text-[10px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+          <span className="ml-auto font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
             每分钟采样{status?.host ? ` · 更新于 ${formatRelative(status.host.at)}` : ''}
           </span>
         </div>
@@ -365,7 +365,7 @@ export default function StatusPanel() {
               <Gauge label="内存占用" value={status.host.memPct} />
               <Gauge label="磁盘占用" value={status.host.diskPct} />
             </div>
-            <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[var(--sf-line-soft)] pt-3 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+            <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[var(--sf-line-soft)] pt-3 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
               {(status.host.cpuCores || status.host.memTotalMb) && (
                 <span className="font-semibold tabular-nums text-[var(--sf-ink-2)]">
                   规格 {status.host.cpuCores ? `${status.host.cpuCores} 核` : ''}{status.host.cpuCores && status.host.memTotalMb ? ' · ' : ''}{status.host.memTotalMb ? `${(status.host.memTotalMb / 1024).toFixed(1)} GB` : ''}
@@ -388,7 +388,7 @@ export default function StatusPanel() {
             </div>
           </>
         ) : (
-          <p className="mt-4 font-mono text-[11px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+          <p className="mt-4 font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
             主机性能采样尚未就绪…
           </p>
         )}
@@ -398,7 +398,7 @@ export default function StatusPanel() {
       {(status?.services ?? []).length === 0 ? (
         <p
           data-state={statusError ? 'error' : status ? 'empty' : 'loading'}
-          className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-4 py-5 text-center font-mono text-[11px] leading-6 tracking-[0.04em] text-[var(--sf-ink-3)]"
+          className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-4 py-5 text-center font-mono text-caption leading-6 tracking-[0.04em] text-[var(--sf-ink-3)]"
         >
           {statusError ? '服务列表加载失败，请稍后重试。' : status ? '服务列表尚未配置。' : '服务列表加载中…'}
         </p>
@@ -410,12 +410,12 @@ export default function StatusPanel() {
             className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4"
           >
             <div className="flex items-baseline justify-between gap-2 border-b border-[var(--sf-line-soft)] pb-2">
-              <span aria-hidden="true" className="font-mono text-[10px] tracking-[0.16em] text-[var(--sf-ink-3)]">
+              <span aria-hidden="true" className="font-mono text-caption tracking-[0.16em] text-[var(--sf-ink-3)]">
                 SVC / {formatOrdinal(index)}
               </span>
               <span
                 className={cn(
-                  'shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-[10px] tracking-[0.06em]',
+                  'shrink-0 rounded-[3px] border px-1.5 py-0.5 font-mono text-caption tracking-[0.06em]',
                   statusBadge(s.ok),
                 )}
               >
@@ -428,19 +428,19 @@ export default function StatusPanel() {
             </div>
             <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-[var(--sf-line-soft)] pt-3 text-center">
               <div>
-                <dt className="font-mono text-[11px] tracking-[0.02em] text-[var(--sf-ink-3)]">当前延迟</dt>
+                <dt className="font-mono text-caption tracking-[0.02em] text-[var(--sf-ink-3)]">当前延迟</dt>
                 <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--sf-ink)]">
                   {s.latencyMs !== null ? `${s.latencyMs}ms` : '—'}
                 </dd>
               </div>
               <div>
-                <dt className="font-mono text-[11px] tracking-[0.02em] text-[var(--sf-ink-3)]">24h 可用率</dt>
+                <dt className="font-mono text-caption tracking-[0.02em] text-[var(--sf-ink-3)]">24h 可用率</dt>
                 <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--sf-ink)]">
                   {s.uptime24h !== null ? `${s.uptime24h}%` : '—'}
                 </dd>
               </div>
               <div>
-                <dt className="font-mono text-[11px] tracking-[0.02em] text-[var(--sf-ink-3)]">24h 均延迟</dt>
+                <dt className="font-mono text-caption tracking-[0.02em] text-[var(--sf-ink-3)]">24h 均延迟</dt>
                 <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--sf-ink)]">
                   {s.avgLatency24h !== null ? `${s.avgLatency24h}ms` : '—'}
                 </dd>
@@ -448,7 +448,7 @@ export default function StatusPanel() {
             </dl>
             <div className="mt-4">
               <UptimeBars recent={s.recent} />
-              <p className="mt-1.5 flex justify-between font-mono text-[10px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+              <p className="mt-1.5 flex justify-between font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
                 <span>← 约 1 小时前</span>
                 <span>最近检查 {formatRelative(s.lastCheck)}</span>
               </p>
@@ -458,7 +458,7 @@ export default function StatusPanel() {
       </div>
       )}
 
-      <p className="text-center text-[11px] leading-6 text-[var(--sf-ink-3)]">
+      <p className="text-center text-caption leading-6 text-[var(--sf-ink-3)]">
         数据来自站内探针(每分钟采样,保留 7 天)与你的浏览器实测,仅含非敏感运行指标。
       </p>
     </div>

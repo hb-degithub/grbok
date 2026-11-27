@@ -7,7 +7,7 @@ import { motion } from 'framer-motion';
  * 复制与 nativeShare 的降级逻辑保持原样。
  */
 const BUTTON_CLASS =
-  'focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-[4px] border border-[var(--sf-line)] px-3 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors duration-200 hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]';
+  'focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-[4px] border border-[var(--sf-line)] px-3 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] transition-colors duration-200 hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)]';
 
 export default function ShareButton() {
   const [copied, setCopied] = useState(false);

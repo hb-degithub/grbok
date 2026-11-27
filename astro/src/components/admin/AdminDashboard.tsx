@@ -27,7 +27,7 @@ const PANEL_HEAD =
   'flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--sf-line)] px-3 py-2';
 const HAIRLINE = 'border-b border-[var(--sf-line-soft)] last:border-b-0';
 const CHIP =
-  'inline-flex items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+  'inline-flex items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 
 const TONE_CHIP: Record<ActionItem['tone'], string> = {
   neutral: 'border-[var(--sf-line)] text-[var(--sf-ink-3)]',
@@ -57,11 +57,11 @@ function Section({
   children: React.ReactNode;
   bodyClassName?: string;
 }) {
-  const titleClassName = 'text-[13px] font-semibold tracking-tight text-[var(--sf-ink)]';
+  const titleClassName = 'text-label font-semibold tracking-tight text-[var(--sf-ink)]';
   return (
     <section className={PANEL}>
       <div className={PANEL_HEAD}>
-        <span className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">{index}</span>
+        <span className="font-mono text-caption tracking-[0.2em] text-[var(--sf-ink-3)]">{index}</span>
         {as === 'h3' ? (
           <h3 className={titleClassName}>{title}</h3>
         ) : (
@@ -69,7 +69,7 @@ function Section({
         )}
         <span className="ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
         {hint && (
-          <span className={`font-mono text-[10px] tracking-[0.12em] ${hintClassName ?? 'text-[var(--sf-ink-3)]'}`}>{hint}</span>
+          <span className={`font-mono text-caption tracking-[0.12em] ${hintClassName ?? 'text-[var(--sf-ink-3)]'}`}>{hint}</span>
         )}
       </div>
       <div className={bodyClassName ?? 'px-3 py-2.5'}>{children}</div>
@@ -120,20 +120,20 @@ export default function AdminDashboard() {
         <div className={PANEL}>
           <div className="flex flex-wrap items-start justify-between gap-4 p-4">
             <div className="min-w-0">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">TODAY BRIEF</p>
+              <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">TODAY BRIEF</p>
               <h2 className="mt-1 break-words text-lg font-black leading-tight text-[var(--sf-ink)]">{user?.name || 'HB'}，后台状态已同步</h2>
               <p className="mt-1 max-w-2xl text-sm leading-6 text-[var(--sf-ink-2)]">发布比例 {publishRate}%，评论处理率 {reviewRate}%。优先看草稿和待审核评论，其他配置保持稳定。</p>
             </div>
-            <span className="rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2.5 py-1 font-mono text-[11px] tabular-nums text-[var(--sf-ink-2)]">{currentTime}</span>
+            <span className="rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2.5 py-1 font-mono text-caption tabular-nums text-[var(--sf-ink-2)]">{currentTime}</span>
           </div>
         </div>
         <div className={PANEL}>
           <div className="flex items-center justify-between gap-3 p-4">
             <div className="min-w-0">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">CURRENT ROLE</p>
+              <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">CURRENT ROLE</p>
               <p className="mt-1 break-words text-sm font-semibold text-[var(--sf-ink)]">{role ? roleLabels[role] : '已验证会话'}</p>
             </div>
-            <span className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">
+            <span className="flex items-center gap-2 font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-600 dark:bg-emerald-400" aria-hidden="true" />
               ONLINE
             </span>
@@ -150,11 +150,11 @@ export default function AdminDashboard() {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.9fr)]">
         <Section index="01" title="下一步操作" hint={`${visibleActions.length} 项`} bodyClassName="px-0 py-0">
-          <p className="px-3 pt-2.5 text-[11px] leading-relaxed text-[var(--sf-ink-3)]">根据当前权限和数据状态排序。</p>
+          <p className="px-3 pt-2.5 text-caption leading-relaxed text-[var(--sf-ink-3)]">根据当前权限和数据状态排序。</p>
           <div className="mt-2 border-t border-[var(--sf-line)]">
             {visibleActions.map((item, index) => (
               <a key={item.href} href={item.href} className={`group grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2.5 transition-colors hover:bg-[var(--sf-canvas)] ${HAIRLINE}`}>
-                <span className="font-mono text-[10px] tabular-nums tracking-[0.16em] text-[var(--sf-ink-3)]">{String(index + 1).padStart(2, '0')}</span>
+                <span className="font-mono text-caption tabular-nums tracking-[0.16em] text-[var(--sf-ink-3)]">{String(index + 1).padStart(2, '0')}</span>
                 <div className="min-w-0">
                   <div className="truncate text-sm font-semibold text-[var(--sf-ink)]">{item.label}</div>
                   <div className="mt-0.5 truncate text-xs text-[var(--sf-ink-3)]">{item.detail}</div>
@@ -169,7 +169,7 @@ export default function AdminDashboard() {
         </Section>
 
         <Section index="02" title="运行信号" hint="正常" hintClassName="text-emerald-700 dark:text-emerald-300" bodyClassName="px-3 py-3">
-          <p className="mb-2.5 text-[11px] leading-relaxed text-[var(--sf-ink-3)]">内容状态与权限状态。</p>
+          <p className="mb-2.5 text-caption leading-relaxed text-[var(--sf-ink-3)]">内容状态与权限状态。</p>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
             <div className="rounded-[2px] border border-[var(--sf-line-soft)] bg-[var(--sf-canvas)] px-3 py-2.5">
               <div className="flex items-center justify-between gap-3 text-sm">

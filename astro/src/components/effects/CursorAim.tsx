@@ -22,13 +22,13 @@ const INTERACTIVE_SELECTOR =
 const RING_SIZE = 30;
 
 export default function CursorAim() {
-  const { isMobile, prefersReducedMotion } = useBreakpoint();
+  const { isMobile, isCoarsePointer, prefersReducedMotion } = useBreakpoint();
   const [state, setState] = useState({ x: 0, y: 0, visible: false });
   const rafRef = useRef<number | null>(null);
   const pendingRef = useRef({ x: 0, y: 0, visible: false });
 
   useEffect(() => {
-    if (isMobile || prefersReducedMotion) return;
+    if (isMobile || isCoarsePointer || prefersReducedMotion) return;
     const scene = document.querySelector<HTMLElement>('.orbital-hero');
     if (!scene) return;
 
@@ -68,9 +68,9 @@ export default function CursorAim() {
       window.removeEventListener('blur', hide);
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
     };
-  }, [isMobile, prefersReducedMotion]);
+  }, [isMobile, isCoarsePointer, prefersReducedMotion]);
 
-  if (isMobile || prefersReducedMotion) return null;
+  if (isMobile || isCoarsePointer || prefersReducedMotion) return null;
 
   return (
     <div
@@ -87,14 +87,8 @@ export default function CursorAim() {
         transition: 'opacity 150ms ease-out',
       }}
     >
-      <span
-        className="block h-full w-full rounded-full border"
-        style={{ borderColor: 'var(--sf-accent-ink)' }}
-      />
-      <span
-        className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full"
-        style={{ backgroundColor: 'var(--sf-accent-ink)' }}
-      />
+      <span className="block h-full w-full rounded-full border border-[var(--sf-accent-ink)]" />
+      <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--sf-accent-ink)]" />
     </div>
   );
 }

@@ -21,13 +21,13 @@ function formatOrdinal(index: number): string {
 <BaseLayout title="项目" description="我做过的和正在做的项目">
   <section class="mx-auto w-full max-w-5xl px-5 py-16 sm:px-8 lg:px-10">
     <header class="mb-10 border-b border-[var(--sf-line)] pb-6">
-      <p class="mb-3 flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">
+      <p class="mb-3 flex items-center gap-3 font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">
         <span class="h-px w-8 bg-[var(--sf-line-strong)]" aria-hidden="true"></span>
         Projects / 01
       </p>
       <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
         <h1 class="text-4xl font-bold tracking-tight text-[var(--sf-ink)] sm:text-5xl">项目</h1>
-        <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">
+        <p class="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">
           共 {projects.length} 个项目
         </p>
       </div>
@@ -36,7 +36,7 @@ function formatOrdinal(index: number): string {
 
     {projects.length === 0 ? (
       <div class="border-y border-[var(--sf-line)] px-1 py-16 text-center">
-        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Empty / 0</p>
+        <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Empty / 0</p>
         <p class="mt-3 text-[var(--sf-ink-2)]">还没有项目，去 src/config/projects.ts 添加第一个吧。</p>
       </div>
     ) : (
@@ -44,10 +44,10 @@ function formatOrdinal(index: number): string {
         {featured.length > 0 && (
           <div class="mb-12">
             <div class="flex items-baseline justify-between gap-4 border-b border-[var(--sf-line)] pb-2">
-              <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+              <p class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                 Featured / 精选
               </p>
-              <span class="font-mono text-[11px] tabular-nums tracking-[0.1em] text-[var(--sf-ink-3)]">
+              <span class="font-mono text-caption tabular-nums tracking-[0.1em] text-[var(--sf-ink-3)]">
                 {featured.length} 个
               </span>
             </div>
@@ -56,11 +56,11 @@ function formatOrdinal(index: number): string {
               {featured.map((project, index) => (
                 <article class="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 sm:p-6">
                   <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                    <span class="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-3)]">
+                    <span class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-3)]">
                       Featured / F{formatOrdinal(index)}
                     </span>
                     <span
-                      class={`inline-flex shrink-0 items-center rounded-[3px] border px-2 py-0.5 text-[11px] tracking-[0.08em] ${statusMeta[project.status].className}`}
+                      class={`inline-flex shrink-0 items-center rounded-[3px] border px-2 py-0.5 text-caption tracking-[0.08em] ${statusMeta[project.status].className}`}
                     >
                       {statusMeta[project.status].label}
                     </span>
@@ -74,7 +74,7 @@ function formatOrdinal(index: number): string {
 
                   <ul class="mt-4 flex list-none flex-wrap gap-1.5 p-0" aria-label={`${project.name} 技术栈`}>
                     {project.tech.map((t) => (
-                      <li class="rounded-[3px] border border-[var(--sf-line-soft)] px-2 py-0.5 font-mono text-[11px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+                      <li class="rounded-[3px] border border-[var(--sf-line-soft)] px-2 py-0.5 font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
                         {t}
                       </li>
                     ))}
@@ -119,10 +119,10 @@ function formatOrdinal(index: number): string {
         {regular.length > 0 && (
           <div>
             <div class="flex items-baseline justify-between gap-4 border-b border-[var(--sf-line)] pb-2">
-              <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+              <p class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                 Index / 全部项目
               </p>
-              <span class="font-mono text-[11px] tabular-nums tracking-[0.1em] text-[var(--sf-ink-3)]">
+              <span class="font-mono text-caption tabular-nums tracking-[0.1em] text-[var(--sf-ink-3)]">
                 {regular.length} 个
               </span>
             </div>
@@ -131,11 +131,11 @@ function formatOrdinal(index: number): string {
               {regular.map((project, index) => (
                 <article class="group flex h-full flex-col rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 transition-colors duration-200 hover:border-[var(--sf-line-strong)]">
                   <div class="flex items-center justify-between gap-3">
-                    <span class="font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink-3)]">
+                    <span class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-3)]">
                       R{formatOrdinal(index)}
                     </span>
                     <span
-                      class={`inline-flex shrink-0 items-center rounded-[3px] border px-2 py-0.5 text-[11px] tracking-[0.08em] ${statusMeta[project.status].className}`}
+                      class={`inline-flex shrink-0 items-center rounded-[3px] border px-2 py-0.5 text-caption tracking-[0.08em] ${statusMeta[project.status].className}`}
                     >
                       {statusMeta[project.status].label}
                     </span>
@@ -149,7 +149,7 @@ function formatOrdinal(index: number): string {
 
                   <ul class="mt-3 flex list-none flex-wrap gap-1.5 p-0" aria-label={`${project.name} 技术栈`}>
                     {project.tech.map((t) => (
-                      <li class="rounded-[3px] border border-[var(--sf-line-soft)] px-2 py-0.5 font-mono text-[11px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+                      <li class="rounded-[3px] border border-[var(--sf-line-soft)] px-2 py-0.5 font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
                         {t}
                       </li>
                     ))}
@@ -161,7 +161,7 @@ function formatOrdinal(index: number): string {
                         href={project.links.demo}
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="inline-flex min-h-[44px] items-center font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline transition-colors duration-200 hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                        class="inline-flex min-h-[44px] items-center font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline transition-colors duration-200 hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
                       >
                         在线访问 →
                       </a>
@@ -171,7 +171,7 @@ function formatOrdinal(index: number): string {
                         href={project.links.github}
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="inline-flex min-h-[44px] items-center font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline transition-colors duration-200 hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                        class="inline-flex min-h-[44px] items-center font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline transition-colors duration-200 hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
                       >
                         GitHub →
                       </a>
@@ -179,7 +179,7 @@ function formatOrdinal(index: number): string {
                     {project.links.article && (
                       <a
                         href={project.links.article}
-                        class="inline-flex min-h-[44px] items-center font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline transition-colors duration-200 hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                        class="inline-flex min-h-[44px] items-center font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline transition-colors duration-200 hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
                       >
                         相关文章 →
                       </a>

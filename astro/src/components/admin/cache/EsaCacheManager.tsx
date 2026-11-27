@@ -9,7 +9,7 @@ import { cn } from '../../../lib/utils';
    状态 chip 只走语义色：执行中 accent、已完成 emerald、失败 danger、已拒绝 amber。
    凭证保存、URL 解析、刷新任务列表与确认弹窗逻辑完全不变。 */
 
-const CHIP = 'inline-flex shrink-0 items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]';
+const CHIP = 'inline-flex shrink-0 items-center rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]';
 
 const STATUS_META: Record<string, { label: string; tone: string }> = {
   submitted: { label: '执行中', tone: 'border-[var(--sf-accent)] text-[var(--sf-accent)]' },
@@ -34,7 +34,7 @@ const PANEL = 'min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-lin
 const PANEL_HEAD = 'flex flex-wrap items-center gap-2 border-b border-[var(--sf-line)] px-4 py-3 sm:px-5';
 const PANEL_BODY = 'p-4 sm:p-5';
 const HAIRLINE = 'ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]';
-const LABEL = 'mb-1 block font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+const LABEL = 'mb-1 block font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 const INPUT =
   'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2 text-[16px] text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm';
 const BTN_BASE =
@@ -42,7 +42,7 @@ const BTN_BASE =
 const BTN_PRIMARY = 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)] hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)]';
 const BTN_SECONDARY = 'border-[var(--sf-line-control)] bg-[var(--sf-surface)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]';
 const BTN_DANGER = 'border-[var(--sf-danger)] bg-[var(--sf-surface)] text-[var(--sf-danger)] hover:bg-[var(--sf-danger)] hover:text-[var(--sf-on-accent)]';
-const TABLE_HEAD = 'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
+const TABLE_HEAD = 'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
 const TABLE_ROW = 'border-b border-[var(--sf-line-soft)] transition-colors last:border-b-0 hover:bg-[var(--sf-canvas)]';
 const TH = 'whitespace-nowrap px-2 py-2 font-medium';
 
@@ -246,7 +246,7 @@ export default function EsaCacheManager() {
 
           <div>
             <div className="mb-1 text-sm font-semibold text-[var(--sf-ink)]">自定义路径刷新</div>
-            <p className="mb-2 break-words text-xs text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">每行一个本站完整 URL。以 <code className="rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-1 font-mono text-[11px] text-[var(--sf-ink-2)]">/</code> 结尾的按目录刷新，其余按文件刷新（文件含查询参数自动忽略）。</p>
+            <p className="mb-2 break-words text-xs text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">每行一个本站完整 URL。以 <code className="rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-1 font-mono text-caption text-[var(--sf-ink-2)]">/</code> 结尾的按目录刷新，其余按文件刷新（文件含查询参数自动忽略）。</p>
             <textarea
               value={urlText}
               onChange={(event) => setUrlText(event.target.value)}
@@ -295,7 +295,7 @@ export default function EsaCacheManager() {
         <div className={PANEL_BODY}>
           {tasks.length === 0 ? (
             <div className="flex flex-col items-center gap-1.5 px-4 py-8 text-center">
-              <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+              <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
               <p className="text-sm text-[var(--sf-ink-3)]">暂无刷新记录</p>
             </div>
           ) : (

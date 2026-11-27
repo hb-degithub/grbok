@@ -112,5 +112,5 @@ export default function ParticleField({
     };
   }, [count, color, speed, isMobile, prefersReducedMotion]);
 
-  return <canvas ref={canvasRef} className={`pointer-events-none ${className}`} style={{ position: 'absolute', inset: 0 }} />;
+  return <canvas ref={canvasRef} className={`pointer-events-none absolute inset-0 ${className}`} />;
 }

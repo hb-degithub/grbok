@@ -40,7 +40,7 @@ const flow = [
           B
         </span>
         <div class="min-w-0">
-          <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Identity Workbench</p>
+          <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Identity Workbench</p>
           <p class="truncate text-sm font-semibold text-[var(--sf-ink)]">{SITE_CONFIG.name}</p>
         </div>
       </div>
@@ -56,14 +56,14 @@ const flow = [
       <ol class="mt-6 hidden gap-2 sm:grid sm:grid-cols-3 lg:grid-cols-1 lg:gap-3" aria-label="身份校验流程">
         {flow.map((item) => (
           <li class="min-w-0 border-l border-[var(--sf-line)] pl-3">
-            <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">{item.step}</p>
+            <p class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">{item.step}</p>
             <p class="mt-1 text-sm font-medium text-[var(--sf-ink)]">{item.title}</p>
             <p class="mt-0.5 text-xs leading-snug text-[var(--sf-ink-3)]">{item.detail}</p>
           </li>
         ))}
       </ol>
 
-      <p class="mt-6 hidden font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)] lg:block">
+      <p class="mt-6 hidden font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)] lg:block">
         Session · Rate limit · TOTP
       </p>
     </aside>
@@ -74,7 +74,7 @@ const flow = [
 
       {showHeading && (
         <header class="mb-5 sm:mb-6">
-          <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[var(--sf-ink-3)]">{eyebrow}</p>
+          <p class="font-mono text-caption uppercase tracking-[0.24em] text-[var(--sf-ink-3)]">{eyebrow}</p>
           <h1 id={headingId} class="mt-2 text-xl font-semibold tracking-tight text-[var(--sf-ink)] sm:text-2xl">{title}</h1>
           {description && <p class="mt-1.5 text-sm leading-snug text-[var(--sf-ink-3)]">{description}</p>}
         </header>

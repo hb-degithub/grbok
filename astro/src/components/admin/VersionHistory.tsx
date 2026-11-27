@@ -24,12 +24,12 @@ const BTN_PRIMARY =
   'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)] hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)]';
 const BTN_SECONDARY =
   'border-[var(--sf-line-control)] bg-[var(--sf-surface)] text-[var(--sf-ink)] hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]';
-const BTN_SM = 'min-h-10 px-3 text-[12px]';
+const BTN_SM = 'min-h-10 px-3 text-caption';
 
 const SELECT_CLS =
   'min-h-[40px] min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-sm text-[var(--sf-ink)] outline-none transition-colors focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)]';
 
-const CHIP = 'inline-flex items-center rounded-[2px] border border-[var(--sf-line)] px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em] text-[var(--sf-ink-3)]';
+const CHIP = 'inline-flex items-center rounded-[2px] border border-[var(--sf-line)] px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em] text-[var(--sf-ink-3)]';
 
 function formatDate(value: string) {
   return new Date(value).toLocaleString('zh-CN', {
@@ -114,7 +114,7 @@ export default function VersionHistory() {
           )}
         </div>
         {(compareLeft || compareRight) && (
-          <div className="mt-3 break-words border-t border-[var(--sf-line-soft)] pt-2 font-mono text-[11px] leading-relaxed text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
+          <div className="mt-3 break-words border-t border-[var(--sf-line-soft)] pt-2 font-mono text-caption leading-relaxed text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">
             已选择 (compareLeft ? 1 : 0) + (compareRight ? 1 : 0) 个版本
             {compareLeft && compareRight && '，点击"对比选中版本"查看差异'}
           </div>
@@ -130,12 +130,12 @@ export default function VersionHistory() {
         </div>
       ) : versions.length === 0 ? (
         <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-          <p className="text-[13px] text-[var(--sf-ink-2)]">暂无版本历史</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+          <p className="text-label text-[var(--sf-ink-2)]">暂无版本历史</p>
         </div>
       ) : (
         <div className="min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 font-mono text-[10px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">
             <span>Version / 版本</span>
             <span className="tabular-nums">共 {versions.length} 条</span>
           </div>
@@ -151,15 +151,15 @@ export default function VersionHistory() {
                 {selected && <span className="absolute left-0 top-0 h-full w-[2px] bg-[var(--sf-accent)]" aria-hidden="true" />}
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="break-words text-[13px] font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">
+                    <span className="break-words text-label font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">
                       {version.expand?.post_id?.title || version.title}
                     </span>
                     <span className={CHIP}>v{version.id.slice(0, 6)}</span>
                   </div>
-                  <p className="mt-1 break-words text-[13px] leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
+                  <p className="mt-1 break-words text-label leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
                     {truncate(version.excerpt || version.content, 80)}
                   </p>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
                     <span className="break-words [overflow-wrap:anywhere]">{version.expand?.editor?.name || '未知编辑'}</span>
                     <span className="tabular-nums">{formatDate(version.created)}</span>
                     {version.note && (
@@ -210,12 +210,12 @@ export default function VersionHistory() {
             </div>
             <div className="grid max-h-[calc(90vh-3.5rem)] min-h-0 grid-cols-1 overflow-auto sm:grid-cols-2">
               <div className="min-w-0 border-b border-[var(--sf-line)] p-3 sm:border-b-0 sm:border-r sm:p-4">
-                <div className="mb-3 space-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-2 font-mono text-[10px] leading-relaxed tracking-[0.06em] text-[var(--sf-ink-3)]">
+                <div className="mb-3 space-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-2 font-mono text-caption leading-relaxed tracking-[0.06em] text-[var(--sf-ink-3)]">
                   <p className="break-all">版本：{compareData.left.id.slice(0, 8)}</p>
                   <p className="tabular-nums">时间：{formatDate(compareData.left.created)}</p>
                   <p className="break-words [overflow-wrap:anywhere]">编辑：{compareData.left.expand?.editor?.name || '未知'}</p>
                 </div>
-                <h4 className="mb-2 break-words text-[13px] font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{compareData.left.title}</h4>
+                <h4 className="mb-2 break-words text-label font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{compareData.left.title}</h4>
                 <div className="prose prose-sm max-w-none text-[var(--sf-ink-2)]">
                   <pre className="whitespace-pre-wrap break-words rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-3 font-mono text-xs text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
                     {compareData.left.content}
@@ -223,12 +223,12 @@ export default function VersionHistory() {
                 </div>
               </div>
               <div className="min-w-0 p-3 sm:p-4">
-                <div className="mb-3 space-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-2 font-mono text-[10px] leading-relaxed tracking-[0.06em] text-[var(--sf-ink-3)]">
+                <div className="mb-3 space-y-1 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-2 font-mono text-caption leading-relaxed tracking-[0.06em] text-[var(--sf-ink-3)]">
                   <p className="break-all">版本：{compareData.right.id.slice(0, 8)}</p>
                   <p className="tabular-nums">时间：{formatDate(compareData.right.created)}</p>
                   <p className="break-words [overflow-wrap:anywhere]">编辑：{compareData.right.expand?.editor?.name || '未知'}</p>
                 </div>
-                <h4 className="mb-2 break-words text-[13px] font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{compareData.right.title}</h4>
+                <h4 className="mb-2 break-words text-label font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{compareData.right.title}</h4>
                 <div className="prose prose-sm max-w-none text-[var(--sf-ink-2)]">
                   <pre className="whitespace-pre-wrap break-words rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-3 font-mono text-xs text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
                     {compareData.right.content}

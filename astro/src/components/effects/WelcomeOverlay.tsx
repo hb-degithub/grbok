@@ -262,7 +262,7 @@ export default function WelcomeOverlay() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-[var(--sf-scrim)] px-3 py-3 sm:px-4"
+      className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center overflow-y-auto bg-[var(--sf-scrim)] px-3 py-3 sm:px-4"
       onClick={handleBackdropClick}
       role="presentation"
       data-welcome-overlay="true"
@@ -276,7 +276,7 @@ export default function WelcomeOverlay() {
         initial={reduced ? false : { opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={reduced ? { duration: 0 } : { duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-        className={`relative w-full max-w-lg overflow-y-auto rounded-[3px] border border-[var(--sf-line-strong)] bg-[var(--sf-canvas)] outline-none ${panelMaxHeight}`}
+        className={`relative w-full max-w-lg overflow-y-auto rounded-[3px] border border-[var(--sf-line-strong)] bg-[var(--sf-canvas)] focus-ring ${panelMaxHeight}`}
       >
         {/* 顶部：日志式标头 + 关闭按钮（第一个可聚焦元素）。 */}
         <div className="flex items-start justify-between gap-3 border-b border-[var(--sf-line)] px-4 py-3 sm:px-5">
@@ -312,7 +312,7 @@ export default function WelcomeOverlay() {
               '评论互动：与作者和其他读者交流',
               '全文搜索：快速找到感兴趣的内容',
             ].map((item) => (
-              <li key={item} className="flex items-start gap-2 font-mono text-[11px] leading-relaxed text-[var(--sf-ink-2)]">
+              <li key={item} className="flex items-start gap-2 font-mono text-caption leading-relaxed text-[var(--sf-ink-2)]">
                 <span aria-hidden="true" className="mt-[0.45rem] h-1 w-1 shrink-0 bg-[var(--sf-accent)]" />
                 <span>{item}</span>
               </li>
@@ -320,7 +320,7 @@ export default function WelcomeOverlay() {
           </ul>
 
           {isLoggedIn ? (
-            <p className="mt-4 font-mono text-[11px] leading-relaxed tracking-[0.04em] text-[var(--sf-ink-3)]">
+            <p className="mt-4 font-mono text-caption leading-relaxed tracking-[0.04em] text-[var(--sf-ink-3)]">
               已登录 · 可以直接开始浏览，或前往账户页管理资料。
             </p>
           ) : regStatus === 'success' ? (
@@ -333,7 +333,7 @@ export default function WelcomeOverlay() {
               <h3
                 ref={successHeadingRef}
                 tabIndex={-1}
-                className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--sf-ink-3)] outline-none"
+                className="font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)] focus-ring"
               >
                 {registeredEmail ? '验证邮箱' : '注册成功'}
               </h3>
@@ -358,7 +358,7 @@ export default function WelcomeOverlay() {
                     type="button"
                     onClick={handleResendVerification}
                     disabled={resendStatus === 'loading' || resendStatus === 'sent'}
-                    className="focus-ring mt-3 rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
+                    className="focus-ring mt-3 rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] disabled:opacity-50"
                   >
                     {resendStatus === 'loading'
                       ? '发送中...'
@@ -383,12 +383,12 @@ export default function WelcomeOverlay() {
                 void handleRegister();
               }}
             >
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+              <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                 创建读者账户（可选）
               </p>
 
               <div>
-                <label htmlFor="welcome-name" className="mb-1 block font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+                <label htmlFor="welcome-name" className="mb-1 block font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                   昵称
                 </label>
                 <input
@@ -409,7 +409,7 @@ export default function WelcomeOverlay() {
               </div>
 
               <div>
-                <label htmlFor="welcome-email" className="mb-1 block font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+                <label htmlFor="welcome-email" className="mb-1 block font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                   邮箱（可选）
                 </label>
                 <input
@@ -430,7 +430,7 @@ export default function WelcomeOverlay() {
               </div>
 
               <div>
-                <label htmlFor="welcome-password" className="mb-1 block font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+                <label htmlFor="welcome-password" className="mb-1 block font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                   密码
                 </label>
                 <input
@@ -451,7 +451,7 @@ export default function WelcomeOverlay() {
               </div>
 
               {regStatus === 'error' && regError && (
-                <p className="border-l-2 border-[var(--sf-danger)] pl-2 font-mono text-[11px] tracking-[0.06em] text-[var(--sf-danger)]">
+                <p className="border-l-2 border-[var(--sf-danger)] pl-2 font-mono text-caption tracking-[0.06em] text-[var(--sf-danger)]">
                   {regError}
                 </p>
               )}
@@ -459,12 +459,12 @@ export default function WelcomeOverlay() {
               <button
                 type="submit"
                 disabled={regStatus === 'loading'}
-                className="focus-ring w-full rounded-[2px] bg-[var(--sf-accent)] px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-on-accent)] transition-colors hover:bg-[var(--sf-accent-ink)] disabled:opacity-50"
+                className="focus-ring w-full rounded-[2px] bg-[var(--sf-accent)] px-4 py-2 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-on-accent)] transition-colors hover:bg-[var(--sf-accent-ink)] disabled:opacity-50"
               >
                 {regStatus === 'loading' ? '提交中...' : '提交注册'}
               </button>
 
-              <p className="text-center font-mono text-[11px] tracking-[0.06em] text-[var(--sf-ink-3)]">
+              <p className="text-center font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
                 已有账户？
                 <a
                   href="/login"
@@ -478,13 +478,13 @@ export default function WelcomeOverlay() {
           )}
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--sf-line-soft)] pt-3">
-            <p className="font-mono text-[10px] leading-relaxed tracking-[0.04em] text-[var(--sf-ink-3)]">
+            <p className="font-mono text-caption leading-relaxed tracking-[0.04em] text-[var(--sf-ink-3)]">
               注册即可浏览；验证只影响发表评论
             </p>
             <button
               type="button"
               onClick={dismiss}
-              className="focus-ring rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+              className="focus-ring rounded-[2px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
             >
               开始浏览
             </button>

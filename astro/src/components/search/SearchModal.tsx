@@ -54,7 +54,7 @@ function EmptyState({ icon, title, hint }: { icon: React.ReactNode; title: strin
 
 function Kbd({ children }: { children: React.ReactNode }) {
   return (
-    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-1.5 font-mono text-[10px] font-medium text-[var(--sf-ink-3)]">
+    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-1.5 font-mono text-caption font-medium text-[var(--sf-ink-3)]">
       {children}
     </kbd>
   );
@@ -203,7 +203,7 @@ export default function SearchModal() {
     <AnimatePresence>
       {isOpen && (
         <motion.div
-          className="fixed inset-0 z-[90] flex items-stretch justify-center overflow-hidden p-0 sm:items-start sm:px-4 sm:py-6 md:pt-[12vh]"
+          className="fixed inset-0 z-[var(--z-search)] flex items-stretch justify-center overflow-hidden p-0 sm:items-start sm:px-4 sm:py-6 md:pt-[12vh]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -343,12 +343,12 @@ export default function SearchModal() {
                       >
                         {result.title || '无标题'}
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] leading-snug text-[var(--sf-ink-3)]">
+                      <span className="shrink-0 font-mono text-caption leading-snug text-[var(--sf-ink-3)]">
                         {urlToBreadcrumb(result.url)}
                       </span>
                     </span>
                     <span
-                      className="line-clamp-2 break-words text-[13px] leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere] [&_mark]:rounded-[2px] [&_mark]:bg-[var(--sf-line-soft)] [&_mark]:px-0.5 [&_mark]:text-[var(--sf-accent-ink)]"
+                      className="line-clamp-2 break-words text-label leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere] [&_mark]:rounded-[2px] [&_mark]:bg-[var(--sf-line-soft)] [&_mark]:px-0.5 [&_mark]:text-[var(--sf-accent-ink)]"
                       dangerouslySetInnerHTML={{ __html: sanitizeHtml(result.excerpt || '') }}
                     />
                   </a>

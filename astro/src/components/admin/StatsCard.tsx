@@ -33,7 +33,7 @@ export default function StatsCard({ label, value, icon, color, trend, progress }
         </div>
         <div className="min-w-0 flex-1 overflow-hidden">
           <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-            <p className="min-w-0 flex-1 basis-24 break-words font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">{label}</p>
+            <p className="min-w-0 flex-1 basis-24 break-words font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">{label}</p>
             <p className="max-w-full break-words text-right font-display text-2xl font-black leading-none tracking-tight text-[var(--sf-ink)] tabular-nums [overflow-wrap:anywhere]">{value}</p>
           </div>
           {trend && <p className="mt-1 break-words text-xs leading-snug text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{trend}</p>}

@@ -8,7 +8,7 @@ import { notifyStepUpExpired } from '../../lib/step-up-recovery';
 const INPUT_BASE =
   'min-h-[40px] min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-2.5 text-[16px] tabular-nums text-[var(--sf-ink)] outline-none transition-colors duration-200 focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] sm:text-sm';
 const BTN_PRIMARY =
-  'inline-flex min-h-9 items-center justify-center rounded-[3px] border border-[var(--sf-accent)] bg-[var(--sf-accent)] px-3 text-[13px] font-medium text-[var(--sf-on-accent)] transition-colors hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
+  'inline-flex min-h-9 items-center justify-center rounded-[3px] border border-[var(--sf-accent)] bg-[var(--sf-accent)] px-3 text-label font-medium text-[var(--sf-on-accent)] transition-colors hover:border-[var(--sf-accent-ink)] hover:bg-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
 
 export default function SecurityRatePolicyForm() {
   const [dto, setDto] = useState<PolicyDto | null>(null);
@@ -23,18 +23,18 @@ export default function SecurityRatePolicyForm() {
   return (
     <section className="min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--sf-line)] px-3 py-2">
-        <h2 className="text-[13px] font-semibold tracking-tight text-[var(--sf-ink)]">安全限额策略</h2>
+        <h2 className="text-label font-semibold tracking-tight text-[var(--sf-ink)]">安全限额策略</h2>
         <span className="ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
-        <span className="font-mono text-[10px] tracking-[0.12em] text-[var(--sf-ink-3)]">V{dto.version}</span>
+        <span className="font-mono text-caption tracking-[0.12em] text-[var(--sf-ink-3)]">V{dto.version}</span>
       </div>
 
       <div className="space-y-3 p-3">
-        <p className="text-[11px] leading-relaxed text-[var(--sf-ink-3)]">固定策略名；版本 {dto.version}</p>
+        <p className="text-caption leading-relaxed text-[var(--sf-ink-3)]">固定策略名；版本 {dto.version}</p>
 
         <div className="hidden grid-cols-[1fr_8rem_8rem] gap-2 border-b border-[var(--sf-line)] pb-1 sm:grid">
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">策略</span>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">次数上限</span>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">窗口（秒）</span>
+          <span className="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">策略</span>
+          <span className="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">次数上限</span>
+          <span className="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">窗口（秒）</span>
         </div>
 
         <div className="space-y-2">

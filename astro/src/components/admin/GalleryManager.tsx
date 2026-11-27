@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { useAdminAuth } from '../../hooks/useAdminAuth';
 import { useGallery } from '../../hooks/domains/useGallery';
+import ConfirmDialog from '../ui/ConfirmDialog';
 import { GALLERY_LIST_THUMB } from '../../lib/services/galleryService';
 import { formatBytes } from '../../lib/image-compress';
 import type { GalleryItem } from '../../lib/services/galleryService';
@@ -30,8 +31,8 @@ const BTN_SECONDARY =
   'border-[var(--sf-line-control)] bg-[var(--sf-surface)] text-[var(--sf-ink)] hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]';
 const BTN_DANGER =
   'border-[var(--sf-danger)] bg-[var(--sf-surface)] text-[var(--sf-danger)] hover:bg-[var(--sf-danger)] hover:text-[var(--sf-on-accent)]';
-const BTN_MD = 'min-h-10 px-3 text-[13px]';
-const BTN_SM = 'min-h-8 px-2.5 text-[12px]';
+const BTN_MD = 'min-h-10 px-3 text-label';
+const BTN_SM = 'min-h-8 px-2.5 text-caption';
 
 const FILTER_ON = 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-on-accent)]';
 const FILTER_OFF =
@@ -39,13 +40,13 @@ const FILTER_OFF =
 
 /** 与 ui/Input.tsx 同一套输入样式：surface 底 + 控制线 + 强调色焦点环。 */
 const INPUT =
-  'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-[13px] text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-offset-0';
+  'min-h-[40px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 text-label text-[var(--sf-ink)] outline-none transition-colors placeholder:text-[var(--sf-ink-3)] focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-offset-0';
 const FILE_INPUT =
-  'block w-full min-w-0 cursor-pointer rounded-[3px] border border-dashed border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2 text-[13px] text-[var(--sf-ink-2)] file:mr-3 file:cursor-pointer file:border-0 file:bg-transparent file:font-mono file:text-[11px] file:tracking-[0.08em] file:text-[var(--sf-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
-const LABEL = 'mb-1 block font-mono text-[11px] tracking-[0.08em] text-[var(--sf-ink-3)]';
+  'block w-full min-w-0 cursor-pointer rounded-[3px] border border-dashed border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2 text-label text-[var(--sf-ink-2)] file:mr-3 file:cursor-pointer file:border-0 file:bg-transparent file:font-mono file:text-caption file:tracking-[0.08em] file:text-[var(--sf-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
+const LABEL = 'mb-1 block font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]';
 
 const TABLE_HEAD =
-  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
+  'border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] text-left font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
 const TABLE_ROW = 'border-b border-[var(--sf-line-soft)] transition-colors last:border-b-0 hover:bg-[var(--sf-canvas)]';
 const TH = 'whitespace-nowrap px-3 py-2 font-medium';
 const TD = 'px-3 py-2.5 align-middle';
@@ -84,9 +85,17 @@ export default function GalleryManager() {
     await toggleStatusService(item);
   };
 
-  const remove = async (item: GalleryItem) => {
-    if (!window.confirm(`确定删除${item.title ? `「${item.title}」` : '该相片'}？此操作不可逆。`)) return;
-    await removeService(item);
+  const [pendingDelete, setPendingDelete] = useState<GalleryItem | null>(null);
+
+  const remove = (item: GalleryItem) => {
+    setPendingDelete(item);
+  };
+
+  const confirmRemove = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    await removeService(target);
   };
 
   const handleUpload = async (e: React.FormEvent) => {
@@ -115,12 +124,12 @@ export default function GalleryManager() {
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="min-w-0 space-y-4">
       <header className="min-w-0">
-        <p className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">
+        <p className="flex items-center gap-2 font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">
           <span className="h-1 w-1 bg-[var(--sf-accent)]" aria-hidden="true" />
           Gallery / Manage
         </p>
         <h1 className="mt-1.5 break-words text-xl font-bold leading-tight tracking-tight text-[var(--sf-ink)]">相册管理</h1>
-        <p className="mt-1.5 text-[13px] text-[var(--sf-ink-2)]">管理相册图片的显示与删除</p>
+        <p className="mt-1.5 text-label text-[var(--sf-ink-2)]">管理相册图片的显示与删除</p>
       </header>
 
       {/* 对外照片墙与素材仓库的边界说明 + 互相跳转 */}
@@ -129,10 +138,10 @@ export default function GalleryManager() {
       {isAuthor && (
         <section className="min-w-0 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--sf-line)] px-3 py-2">
-            <span className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">01</span>
-            <h2 className="text-[13px] font-semibold tracking-tight text-[var(--sf-ink)]">上传新相片</h2>
+            <span className="font-mono text-caption tracking-[0.2em] text-[var(--sf-ink-3)]">01</span>
+            <h2 className="text-label font-semibold tracking-tight text-[var(--sf-ink)]">上传新相片</h2>
             <span className="ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
-            <span className="font-mono text-[10px] tracking-[0.12em] text-[var(--sf-ink-3)]">UPLOAD</span>
+            <span className="font-mono text-caption tracking-[0.12em] text-[var(--sf-ink-3)]">UPLOAD</span>
           </div>
           <form onSubmit={handleUpload} className="space-y-3 p-3">
             <div>
@@ -176,13 +185,13 @@ export default function GalleryManager() {
               <button type="submit" disabled={uploading} className={cx(BTN_BASE, BTN_PRIMARY, BTN_MD)}>
                 {uploading ? '上传中…' : '上传'}
               </button>
-              <p className="text-[11px] leading-relaxed text-[var(--sf-ink-3)]">仅允许 JPEG/PNG/WebP/GIF，单文件最大 10MB；上传前会自动压缩到长边 2560px。</p>
+              <p className="text-caption leading-relaxed text-[var(--sf-ink-3)]">仅允许 JPEG/PNG/WebP/GIF，单文件最大 10MB；上传前会自动压缩到长边 2560px。</p>
             </div>
 
             {/* 上传进度：压缩阶段没有可量化进度，传输阶段用 xhr.upload.onprogress 的百分比 */}
             {uploading && (
               <div data-state={uploadState.stage} className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[11px] text-[var(--sf-ink-2)]">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-caption text-[var(--sf-ink-2)]">
                   <span className="min-w-0 break-words [overflow-wrap:anywhere]" title={uploadState.fileName}>
                     {uploadState.stage === 'compressing'
                       ? `正在压缩 ${uploadState.fileName}…`
@@ -210,7 +219,7 @@ export default function GalleryManager() {
                   />
                 </div>
                 {uploadState.stage === 'uploading' && uploadState.compressedBytes > 0 && (
-                  <p className="font-mono text-[10px] tracking-[0.04em] text-[var(--sf-ink-3)]">
+                  <p className="font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
                     {uploadState.compressedBytes < uploadState.originalBytes
                       ? `已压缩 ${formatBytes(uploadState.originalBytes)} → ${formatBytes(uploadState.compressedBytes)}`
                       : `${formatBytes(uploadState.compressedBytes)} 原图上传`}
@@ -230,7 +239,7 @@ export default function GalleryManager() {
             onClick={() => setFilter(s)}
             aria-pressed={filter === s}
             className={cx(
-              'min-h-8 rounded-[3px] border px-2.5 font-mono text-[11px] tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]',
+              'min-h-8 rounded-[3px] border px-2.5 font-mono text-caption tracking-[0.06em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]',
               filter === s ? FILTER_ON : FILTER_OFF
             )}
           >
@@ -240,17 +249,17 @@ export default function GalleryManager() {
       </div>
 
       {error && (
-        <div role="alert" className="break-words rounded-[3px] border border-[var(--sf-danger)] bg-[var(--sf-surface)] px-3 py-2 text-[13px] text-[var(--sf-danger)] [overflow-wrap:anywhere]">
+        <div role="alert" className="break-words rounded-[3px] border border-[var(--sf-danger)] bg-[var(--sf-surface)] px-3 py-2 text-label text-[var(--sf-danger)] [overflow-wrap:anywhere]">
           {error}
         </div>
       )}
       {status && (
-        <div className="break-words rounded-[3px] border border-emerald-600/45 bg-[var(--sf-surface)] px-3 py-2 text-[13px] text-emerald-700 dark:border-emerald-400/45 dark:text-emerald-300 [overflow-wrap:anywhere]">
+        <div className="break-words rounded-[3px] border border-emerald-600/45 bg-[var(--sf-surface)] px-3 py-2 text-label text-emerald-700 dark:border-emerald-400/45 dark:text-emerald-300 [overflow-wrap:anywhere]">
           {status}
         </div>
       )}
       {loading && (
-        <p className="flex items-center gap-2 font-mono text-[11px] tracking-[0.18em] text-[var(--sf-ink-3)]">
+        <p className="flex items-center gap-2 font-mono text-caption tracking-[0.18em] text-[var(--sf-ink-3)]">
           <span className="h-1 w-1 animate-pulse bg-[var(--sf-accent)]" aria-hidden="true" />
           加载中…
         </p>
@@ -258,14 +267,14 @@ export default function GalleryManager() {
 
       {!loading && items.length === 0 && (
         <div className="flex flex-col items-center gap-1.5 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] px-3 py-10 text-center">
-          <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
-          <p className="text-[13px] text-[var(--sf-ink-2)]">暂无相片</p>
+          <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">EMPTY / 0</p>
+          <p className="text-label text-[var(--sf-ink-2)]">暂无相片</p>
         </div>
       )}
 
       {!loading && items.length > 0 && (
         <div className="min-w-0 overflow-x-auto rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
-          <table className="w-full min-w-[44rem] border-collapse text-[13px]">
+          <table className="w-full min-w-[44rem] border-collapse text-label">
             <caption className="sr-only">相册图片列表</caption>
             <thead>
               <tr className={TABLE_HEAD}>
@@ -290,20 +299,20 @@ export default function GalleryManager() {
                     </td>
                     <td className={cx(TD, 'min-w-[16rem] max-w-[32rem]')}>
                       <p className="break-words font-medium text-[var(--sf-ink)] [overflow-wrap:anywhere]">{item.title || '未命名'}</p>
-                      {item.album && <p className="mt-0.5 break-words font-mono text-[11px] text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">相册：{item.album}</p>}
-                      {item.description && <p className="mt-0.5 break-words text-[12px] leading-snug text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{item.description}</p>}
+                      {item.album && <p className="mt-0.5 break-words font-mono text-caption text-[var(--sf-ink-3)] [overflow-wrap:anywhere]">相册：{item.album}</p>}
+                      {item.description && <p className="mt-0.5 break-words text-caption leading-snug text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">{item.description}</p>}
                     </td>
                     <td className={TD}>
                       <span
                         className={cx(
-                          'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-[0.08em]',
+                          'inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 font-mono text-caption leading-none tracking-[0.08em]',
                           item.status === 'show' ? TONE_CHIP.success : TONE_CHIP.neutral
                         )}
                       >
                         {item.status === 'show' ? '显示' : '隐藏'}
                       </span>
                     </td>
-                    <td className={cx(TD, 'whitespace-nowrap font-mono text-[11px] text-[var(--sf-ink-3)]')}>{fmtDate(item.created)}</td>
+                    <td className={cx(TD, 'whitespace-nowrap font-mono text-caption text-[var(--sf-ink-3)]')}>{fmtDate(item.created)}</td>
                     <td className={cx(TD, 'text-right')}>
                       <div className="flex items-center justify-end gap-1.5">
                         <button
@@ -335,6 +344,16 @@ export default function GalleryManager() {
           </table>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="删除相片"
+        message={pendingDelete ? `确定删除${pendingDelete.title ? `「${pendingDelete.title}」` : '该相片'}？此操作不可逆。` : ''}
+        confirmLabel="删除"
+        danger
+        onConfirm={confirmRemove}
+        onCancel={() => setPendingDelete(null)}
+      />
     </motion.div>
   );
 }

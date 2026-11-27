@@ -175,7 +175,7 @@ describe('ReadingProgress · 科幻视觉契约', () => {
       "style={{ width: progress * 100 + '%' }}",
       'pointer-events-none',
       'fixed top-0 left-0',
-      'z-[60]',
+      'z-[var(--z-progress)]',
     ]) {
       expect(progress, `阅读进度链路丢失：${token}`).toContain(token);
     }
