@@ -41,6 +41,22 @@ var RANKING_FETCH_CAP = 500;
 var CACHE_TTL_MS = 30 * 1000;
 var CACHE_MAX_ENTRIES = 64;
 
+// 匿名 overview 公开查询的防滥用限流（2026-11-27 独立审查修复）：按真实客户端 IP
+// （client_ip.js 的可信 peer 判定，不可信 peer 自带的 ali-real-client-ip 一律忽略）
+// 做 30 次/分钟的进程内滑动窗口。桶键是 mailCrypto.hashPrivate 的结果，原始 IP
+// 既不落库也不进响应；与 stats_lib.blogStats 的 hash 桶同构，保持既有公开查询兼容。
+var OVERVIEW_RATE_LIMIT_PER_MIN = 30;
+var OVERVIEW_RATE_WINDOW_MS = 60 * 1000;
+
+// 已发布文章标题索引的进程内短 TTL（60s）。缓存同时记录 posts 的已发布数量作为
+// 版本探针：发布/下架会改变计数，旧索引立即失效；只改标题时最多滞后一个 TTL，
+// 不影响「是否已下架」的可见性判定（可见性只由 status 决定）。
+// 构建时按 500 条分页读取全部已发布文章，绝不在 5000 处截断（截断会把之后的文章
+// 错标成「已下架」）；实际上限只是防御，超限时由 resolvePostKeys 按 key 补查。
+var POST_INDEX_TTL_MS = 60 * 1000;
+var POST_INDEX_PAGE_SIZE = 500;
+var POST_INDEX_MAX_PAGES = 100;
+
 var CODES = {
   INVALID_RANGE: 'INVALID_RANGE',
   INVALID_FILTER: 'INVALID_FILTER',
@@ -49,6 +65,8 @@ var CODES = {
   POLICY_LIMITED: 'POLICY_LIMITED',
   CROSS_FILTER_REQUIRES_RAW: 'CROSS_FILTER_REQUIRES_RAW',
   QUERY_FAILED: 'QUERY_FAILED',
+  META_UNAVAILABLE: 'META_UNAVAILABLE',
+  RATE_LIMITED: 'RATE_LIMITED',
 };
 
 // 公开 overview 允许的筛选：只有针对「对象」（文章/站内路径/来源）的筛选，
@@ -173,41 +191,51 @@ function planQuery(query, kind, context) {
   if (!today) throw new TypeError('planQuery requires a valid today');
 
   var range = query.range;
+  var filterCount = contract.activeFilterCount(query.filters);
+  var hasFilters = filterCount > 0;
   var monthly = range === '1y' || range === 'all';
   var yesterday = time.shiftDay(today, -1);
   var rawFrom = rawFromDay(today);
   var rawStart = maxDay(rawFrom, sourceMinDay);
   if (!rawStart) rawStart = rawFrom;
 
+  // 'all' 只能由 source_min_day 展开。元数据不可用时显式标记（plan.metaUnavailable），
+  // 窗口保持空，绝不能退化成「today 一天」——否则「全部时间」会静默变成「今天」。
+  var metaUnavailable = range === 'all' && !time.isValidDay(sourceMinDay);
+
   var windowStart;
   if (range === 'all') {
-    // 'all' 必须由 source_min_day 展开：绝不允许退化成 1 天窗口。
-    windowStart = sourceMinDay || today;
+    windowStart = metaUnavailable ? '' : sourceMinDay;
   } else if (range === '1y') {
     windowStart = time.shiftDay(today, -364);
   } else {
     windowStart = time.shiftDay(today, 1 - time.rangeDayCount(range));
   }
 
-  var coveredStart = maxDay(windowStart, sourceMinDay);
-  if (!coveredStart) coveredStart = windowStart;
+  var coveredStart = '';
+  if (!metaUnavailable) {
+    coveredStart = maxDay(windowStart, sourceMinDay);
+    if (!coveredStart) coveredStart = windowStart;
+  }
 
-  var rawDemand = kind !== 'overview' || contract.activeFilterCount(query.filters) > 0;
+  var rawDemand = kind !== 'overview' || hasFilters;
 
   var mode;
   var detail = 'available';
   if (monthly) {
     mode = 'rollup';
-    if (kind === 'drilldown' || kind === 'export') {
+    if (hasFilters) {
+      // 1y/all 带任何筛选都需要原始事件，而窗口起点必然早于 raw 覆盖边界：无论
+      // overview / drilldown / export，都只能报告能力边界，metrics 必须为 null。
+      // 绝不能用 rollup 的「未筛选总量」冒充筛选结果（那是最容易被误读的伪数据）。
+      detail = 'CROSS_FILTER_REQUIRES_RAW';
+    } else if (kind === 'drilldown' || kind === 'export') {
       // 1y/all 只提供汇总趋势与单维度排行，不提供对象下钻。
       detail = 'POLICY_LIMITED';
-    } else if (rawDemand) {
-      // 带筛选的 overview 需要 raw，但窗口起点早于 raw 覆盖边界。
-      detail = 'CROSS_FILTER_REQUIRES_RAW';
     }
   } else if (rawDemand) {
     mode = 'raw';
-    if (windowStart < rawStart) detail = 'CROSS_FILTER_REQUIRES_RAW';
+    if (windowStart && windowStart < rawStart) detail = 'CROSS_FILTER_REQUIRES_RAW';
   } else {
     mode = 'mixed-daily';
   }
@@ -242,6 +270,9 @@ function planQuery(query, kind, context) {
     mode: mode,
     detail: detail,
     monthly: monthly,
+    filterCount: filterCount,
+    hasFilters: hasFilters,
+    metaUnavailable: metaUnavailable,
     today: today,
     yesterday: yesterday,
     rawFromDay: rawFrom,
@@ -262,11 +293,22 @@ function planQuery(query, kind, context) {
 
 // 把窗口内的自然日分成三类：已日结（有 daily 行）、缺口（水位内但没有 daily 行）、
 // 未日结（水位之后，由 raw 负责）。缺口绝不按 0 补齐。
+//
+// options.rawStartDay（可选）是「raw 尾段第一个可核验日」：
+//   * 有 rollup 行 → finalized；
+//   * 否则 day >= rawStartDay → unfinalized（由 raw 回答，真实 0 浏览是 0）；
+//   * 否则 day <= lastFinalizedDay → missing（水位内缺行）；
+//   * 否则（水位之后、但早于 raw 尾段起点：水位停滞超过保留期）→ missing，
+//     不可重建的日期宁可在 coverage 里报告，也绝不产生伪造的 0 行。
+// collectDaily 的生产路径与本函数的 Node 纯测试共用同一段判定。
 function classifyDays(options) {
   var days = (options && options.days) || [];
   var rollupDays = (options && options.rollupDays) || {};
   var lastFinalizedDay = options && time.isValidDay(options.lastFinalizedDay)
     ? options.lastFinalizedDay
+    : '';
+  var rawStartDay = options && time.isValidDay(options.rawStartDay)
+    ? options.rawStartDay
     : '';
   var finalized = [];
   var missing = [];
@@ -274,7 +316,9 @@ function classifyDays(options) {
   for (var i = 0; i < days.length; i++) {
     var day = days[i];
     if (rollupDays[day]) { finalized.push(day); continue; }
+    if (rawStartDay && day >= rawStartDay) { unfinalized.push(day); continue; }
     if (lastFinalizedDay && day <= lastFinalizedDay) { missing.push(day); continue; }
+    if (rawStartDay) { missing.push(day); continue; }
     unfinalized.push(day);
   }
   return {
@@ -328,6 +372,83 @@ function mergeRankings(lists, limit) {
   var cap = isUsableCount(limit) && limit > 0 ? Math.floor(limit) : merged.length;
   if (merged.length > cap) merged.length = cap;
   return merged;
+}
+
+// 维度与筛选的互斥关系：post 维度只统计「可归属到文章」的事件，path 维度只统计
+// 「无法归属到文章」的站内事件（与 analytics_rollup.collectDimensions 的分区完全
+// 一致）。这两个交叉组合永远查不到行，属于客户端参数错误：在查询规划阶段就返回
+// 400 INVALID_FILTER，绝不静默返回 0 行让调用方误以为「这段时间没有数据」。
+var DIMENSION_FILTER_CONFLICTS = [
+  { dimension: 'path', filter: 'postId' },
+  { dimension: 'post', filter: 'path' },
+];
+
+function dimensionFilterConflict(input) {
+  var dimension = input && input.dimension ? String(input.dimension) : '';
+  if (!dimension) return '';
+  var filters = (input && input.filters) || {};
+  for (var i = 0; i < DIMENSION_FILTER_CONFLICTS.length; i++) {
+    var rule = DIMENSION_FILTER_CONFLICTS[i];
+    if (dimension !== rule.dimension) continue;
+    if (filters[rule.filter] !== undefined) return 'DIMENSION_FILTER_CONFLICT';
+  }
+  return '';
+}
+
+// interactions 只能按文章收敛：reactions 与 comments 都只有 post_id，没有 path /
+// referrer / country / region / device 维度。没有 postId 却带这些筛选时，服务端
+// 无法用同一条件过滤互动数，只能返回 null（availability.interactions=false），
+// 绝不能给出「未筛选的全站互动数」冒充筛选结果。
+var INTERACTION_UNSUPPORTED_FILTERS = ['path', 'referrerOrigin', 'country', 'region', 'device'];
+
+function interactionsFilterable(filters) {
+  var source = filters || {};
+  if (source.postId !== undefined) return true;
+  for (var i = 0; i < INTERACTION_UNSUPPORTED_FILTERS.length; i++) {
+    if (source[INTERACTION_UNSUPPORTED_FILTERS[i]] !== undefined) return false;
+  }
+  return true;
+}
+
+// 匿名 overview 限流的纯决策层：固定桶 + 滑动窗口。桶里只存时间戳（毫秒），
+// 由调用方用哈希后的 subject 作为 key（原始 IP 不进入任何持久化或响应）。
+function rateLimitDecision(buckets, key, nowMs, limit, windowMs) {
+  var store = buckets || {};
+  var list = store[key];
+  if (!list) list = store[key] = [];
+  var cutoff = nowMs - windowMs;
+  var first = 0;
+  while (first < list.length && list[first] <= cutoff) first++;
+  if (first > 0) {
+    var trimmed = [];
+    for (var i = first; i < list.length; i++) trimmed.push(list[i]);
+    list = store[key] = trimmed;
+  }
+  if (list.length >= limit) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((list[0] + windowMs - nowMs) / 1000)),
+      count: list.length,
+    };
+  }
+  list.push(nowMs);
+  return { allowed: true, retryAfterSeconds: 0, count: list.length };
+}
+
+// 已发布文章索引之外、需要按 key 补查的文章：去重、丢弃 unavailable/空键。
+function missingPostKeys(index, keys) {
+  var out = [];
+  var seen = {};
+  var list = keys || [];
+  for (var i = 0; i < list.length; i++) {
+    var key = String(list[i] === null || list[i] === undefined ? '' : list[i]);
+    if (!key || key === UNAVAILABLE_POST_KEY) continue;
+    if (index && index[key]) continue;
+    if (seen[key]) continue;
+    seen[key] = true;
+    out.push(key);
+  }
+  return out;
 }
 
 // CSV 单元格转义（RFC 4180 + 表格公式注入防护）：
@@ -484,17 +605,20 @@ function windowClause(dao, fromUtc, toUtc, filters, params) {
 
 // ---------------------------------------------------------------- 数据访问
 
+// analytics_meta 读取结果显式区分「成功」与「不可读」：range=all 必须由
+// source_min_day 展开，元数据不可读时路由层返回 503 META_UNAVAILABLE，绝不能把
+// 「全部时间」静默降级成「今天一天」。
 function readMeta() {
+  var result = { ok: true, timezone: TIMEZONE, source_min_day: '', last_finalized_day: '' };
   try {
     var meta = require('./analytics_rollup.js').readMeta();
-    return {
-      timezone: String(meta.timezone || TIMEZONE),
-      source_min_day: String(meta.source_min_day || ''),
-      last_finalized_day: String(meta.last_finalized_day || ''),
-    };
+    result.timezone = String(meta.timezone || TIMEZONE);
+    result.source_min_day = String(meta.source_min_day || '');
+    result.last_finalized_day = String(meta.last_finalized_day || '');
   } catch (_) {
-    return { timezone: TIMEZONE, source_min_day: '', last_finalized_day: '' };
+    result.ok = false;
   }
+  return result;
 }
 
 function dayBoundaries(fromDay, toDay) {
@@ -608,7 +732,6 @@ function collectDaily(plan, options) {
     return result;
   }
 
-  var yesterday = plan.yesterday;
   var rollupEnd = plan.effectiveEndDay && plan.effectiveEndDay <= endDay
     ? plan.effectiveEndDay
     : '';
@@ -630,21 +753,44 @@ function collectDaily(plan, options) {
     rawTailMap = rawDayMap(dao, rawTailStart, endDay, filters);
   }
 
-  // 逐日判定权威来源。缺口 = 既没有 rollup 行、也不在 raw 覆盖内的日期：
-  // 不进入 rows（绝不补 0），只在 coverage.missingDays 报告。
-  for (var i = 0; i < result.days.length; i++) {
-    var day = result.days[i];
-    if (rollupMap[day]) { result.rows.push(rollupMap[day]); continue; }
-    if (rawTailStart && day >= rawTailStart) {
-      result.rows.push(rawTailMap[day] || {
-        day: day, pageViews: 0, visitorDays: 0,
-        geoResolved: 0, geoUnavailable: 0, geoUnresolved: 0, source: 'raw',
-      });
-      continue;
-    }
-    result.missing.push(day);
+  // 单一分类实现：collectDaily 的生产路径直接复用 classifyDays（Node 纯测试锁定
+  // 的同一段判定），不再在数据访问层重写一遍「缺口 / 未日结」规则。
+  //   * mixed：水位之后由 raw 尾段负责，缺口 = 水位内缺 daily 行；
+  //   * rollup：没有任何 raw 尾段，窗口内缺失的 daily 行一律是缺口（绝不补 0）。
+  var classification = classifyDays({
+    days: result.days,
+    rollupDays: rollupMap,
+    lastFinalizedDay: sourceMode === 'rollup' ? endDay : rollupEnd,
+    rawStartDay: rawTailStart,
+  });
+
+  for (var f = 0; f < classification.finalized.length; f++) {
+    result.rows.push(rollupMap[classification.finalized[f]]);
   }
+  for (var u = 0; u < classification.unfinalized.length; u++) {
+    var unfinalizedDay = classification.unfinalized[u];
+    result.rows.push(rawTailMap[unfinalizedDay] || {
+      day: unfinalizedDay, pageViews: 0, visitorDays: 0,
+      geoResolved: 0, geoUnavailable: 0, geoUnresolved: 0, source: 'raw',
+    });
+  }
+  result.missing = classification.missing;
+  // series 依赖行的自然日顺序：分组后必须按 day 重新排序（插入排序，JSVM 兼容）。
+  sortRowsByDay(result.rows);
   return result;
+}
+
+function sortRowsByDay(rows) {
+  for (var i = 1; i < rows.length; i++) {
+    var current = rows[i];
+    var j = i - 1;
+    while (j >= 0 && String(rows[j].day) > String(current.day)) {
+      rows[j + 1] = rows[j];
+      j--;
+    }
+    rows[j + 1] = current;
+  }
+  return rows;
 }
 
 // 固定白名单：维度 → { keySql, filterSql, joinSql }。
@@ -832,21 +978,123 @@ function collectRanking(dao, plan, filters, dimension, limit, offset) {
   return { total: merged.length, items: merged };
 }
 
-// 已发布文章标签：一次查询建成 map，绝不把已归档/已删除标题带进任何响应。
-function publishedPostIndex(dao) {
-  var map = {};
+// ---------------------------------------------------------------- 已发布文章索引
+
+function postIndexStore() {
+  if (!globalThis.analyticsPostIndexCache) globalThis.analyticsPostIndexCache = {};
+  return globalThis.analyticsPostIndexCache;
+}
+
+function postIndexStatsStore() {
+  if (!globalThis.analyticsPostIndexStats) globalThis.analyticsPostIndexStats = { builds: 0, hits: 0 };
+  return globalThis.analyticsPostIndexStats;
+}
+
+// 版本探针：已发布文章数量。发布/下架会改变计数 → 旧索引立即失效；只改标题时
+// 最多滞后一个 TTL（60s），不影响「是否已下架」的可见性判定。
+function postIndexVersion(dao) {
   try {
-    var records = dao.findRecordsByFilter('posts', 'status = "published"', '', 5000, 0);
-    for (var i = 0; i < records.length; i++) {
-      map[String(records[i].id)] = {
-        title: String(records[i].get('title') || ''),
-        slug: String(records[i].get('slug') || ''),
+    return 'v' + countRows(
+      dao,
+      "SELECT COUNT(*) AS total FROM posts WHERE status = 'published'",
+      {},
+      'total',
+    );
+  } catch (_) {
+    return 'unknown';
+  }
+}
+
+// 完整索引：分页读取全部已发布文章，绝不在 5000 处截断（截断会把之后的文章错标成
+// 「已下架」）。100 页 × 500 条（5 万篇）只是防御上限，超过时由 resolvePostKeys 按
+// key 补查，因此超大规模站点也不会把已发布文章错标成 unavailable。
+function buildPostIndex(dao) {
+  var map = {};
+  var complete = false;
+  try {
+    for (var page = 0; page < POST_INDEX_MAX_PAGES; page++) {
+      var records = dao.findRecordsByFilter(
+        'posts',
+        'status = "published"',
+        'id',
+        POST_INDEX_PAGE_SIZE,
+        page * POST_INDEX_PAGE_SIZE,
+      );
+      for (var i = 0; i < records.length; i++) {
+        map[String(records[i].id)] = {
+          title: String(records[i].get('title') || ''),
+          slug: String(records[i].get('slug') || ''),
+        };
+      }
+      if (records.length < POST_INDEX_PAGE_SIZE) { complete = true; break; }
+    }
+  } catch (_) {
+    // 读取失败保持空 map：文章键一律落到 unavailable 标签，绝不泄漏标题。
+    return { map: map, complete: false };
+  }
+  return { map: map, complete: complete };
+}
+
+// 进程内短 TTL 缓存（60s）+ 已发布数量版本：匿名公开 post/path/referrer 筛选每次
+// 都调用这里，绝不能每个请求都全量扫 5000 篇文章。测试可传 nowMs 覆盖时钟。
+function publishedPostIndex(dao, nowMs) {
+  var now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+  var store = postIndexStore();
+  var version = postIndexVersion(dao);
+  var entry = store.index;
+  if (entry && entry.expiry > now && entry.version === version) {
+    postIndexStatsStore().hits++;
+    return entry.map;
+  }
+  var built = buildPostIndex(dao);
+  store.index = {
+    expiry: now + POST_INDEX_TTL_MS,
+    version: version,
+    map: built.map,
+    complete: built.complete,
+  };
+  postIndexStatsStore().builds++;
+  return built.map;
+}
+
+// 缓存索引之外的兜底：对排行里出现、但索引里没有的文章键做一次「published 且
+// id 命中」的规范化补查。只有确实不是 published 的文章才落到 unavailable —— 绝不
+// 因为索引上限/分页失败把已发布文章错标下架，也不猜测标题。补查结果写回索引，
+// 后续请求直接命中。
+function resolvePostKeys(dao, index, keys) {
+  var missing = missingPostKeys(index, keys);
+  if (!missing.length) return index;
+  var params = {};
+  var placeholders = [];
+  for (var i = 0; i < missing.length; i++) {
+    var name = 'p' + i;
+    params[name] = missing[i];
+    placeholders.push('{:' + name + '}');
+  }
+  try {
+    var rows = queryRows(
+      dao,
+      'SELECT id, title, slug FROM posts WHERE status = ' + sqlLiteral('published')
+      + ' AND id IN (' + placeholders.join(',') + ')',
+      params,
+      { id: '', title: '', slug: '' },
+    );
+    for (var r = 0; r < rows.length; r++) {
+      index[String(rows[r].id)] = {
+        title: String(rows[r].title || ''),
+        slug: String(rows[r].slug || ''),
       };
     }
   } catch (_) {
-    // 读取失败时保持空 map：文章键一律落到 unavailable 标签，绝不泄漏标题。
+    // 补查失败：保持现状（unknown 键仍显示 unavailable），不猜测、不泄漏标题。
   }
-  return map;
+  return index;
+}
+
+function keysOfItems(items) {
+  var keys = [];
+  for (var i = 0; i < (items || []).length; i++) keys.push(items[i].key);
+  return keys;
 }
 
 function labelFor(dimension, key, postIndex) {
@@ -1116,6 +1364,9 @@ function buildPayload(query, plan, kind, scope) {
   // POLICY_LIMITED 是「该区间不提供对象下钻」，两者都不算服务失败。
   if (plan.detail === 'CROSS_FILTER_REQUIRES_RAW') {
     payload.coverage.partial = true;
+    // interactions 与视图一样是「没有数据」，不是「取数失败」；但非 postId 的筛选
+    // 本来就不可能收敛互动数，这里必须显式标为不可用。
+    payload.availability.interactions = interactionsFilterable(filters);
     return payload;
   }
 
@@ -1134,16 +1385,25 @@ function buildPayload(query, plan, kind, scope) {
   // 互动：与浏览来源无关的实体统计（reactions / comments 当前有效记录）。
   // 窗口用「请求窗口」而不是 rollup 的终值日：互动不是日汇总派生数据，1y/all
   // 也不该漏掉今天仍在发生的互动（口径仍是 created 落在窗口内）。
-  try {
-    payload.metrics.interactions = interactionsCount(
-      dao,
-      plan.coveredStartDay,
-      plan.windowEndDay,
-      filters,
-    ).total;
-  } catch (_) {
+  //
+  // 2026-11-27 独立审查修复：reactions/comments 只带 post_id，没有 path/referrer/
+  // country/region/device 维度。没有 postId 却带这些筛选时，绝不能返回「未筛选的
+  // 全站互动数」冒充筛选结果 → interactions=null + availability.interactions=false。
+  if (!interactionsFilterable(filters)) {
     payload.metrics.interactions = null;
     payload.availability.interactions = false;
+  } else {
+    try {
+      payload.metrics.interactions = interactionsCount(
+        dao,
+        plan.coveredStartDay,
+        plan.windowEndDay,
+        filters,
+      ).total;
+    } catch (_) {
+      payload.metrics.interactions = null;
+      payload.availability.interactions = false;
+    }
   }
 
   // 公开国家等级：永远只给 {key, level}，并按国家代码升序。
@@ -1172,6 +1432,11 @@ function buildPayload(query, plan, kind, scope) {
         kind === 'export' ? MAX_EXPORT_ROWS + 1 : query.limit,
         kind === 'export' ? 0 : (query.page - 1) * query.limit,
       );
+      // 文章维度：索引里没有的 key 先按 id 规范化补查（已发布才补），绝不把
+      // 已发布文章错标成 unavailable。
+      if (query.dimension === 'post') {
+        resolvePostKeys(dao, postIndex, keysOfItems(ranking.items));
+      }
       var items = [];
       for (var i = 0; i < ranking.items.length; i++) {
         var row = ranking.items[i];
@@ -1191,7 +1456,10 @@ function buildPayload(query, plan, kind, scope) {
           totalPages: items.length > 0 ? 1 : 0,
         }
         : paginate(ranking.total, query.page, query.limit);
-    } catch (_) {
+    } catch (error) {
+      // 导出排行失败必须是 500 QUERY_FAILED：绝不能返回「只有表头的 CSV」让调用方
+      // 以为这段时间真的没有数据（那是伪装成 0 行的静默数据丢失）。
+      if (kind === 'export') throw error;
       payload.items = [];
       payload.pagination = paginate(0, query.page, query.limit);
       payload.availability.views = false;
@@ -1201,6 +1469,7 @@ function buildPayload(query, plan, kind, scope) {
   if (kind === 'overview' || plan.detail !== 'POLICY_LIMITED') {
     try {
       var postRanking = collectRanking(dao, plan, filters, 'post', TOP_RANKING_LIMIT, 0);
+      resolvePostKeys(dao, postIndex, keysOfItems(postRanking.items));
       var topPosts = [];
       for (var p = 0; p < postRanking.items.length; p++) {
         var postRow = postRanking.items[p];
@@ -1346,6 +1615,85 @@ function cacheSet(key, value) {
     }
   }
   store[key] = { expiry: Date.now() + CACHE_TTL_MS, value: value };
+}
+
+// ---------------------------------------------------------------- 匿名限流
+
+function overviewRateStore() {
+  if (!globalThis.analyticsOverviewRateBuckets) globalThis.analyticsOverviewRateBuckets = {};
+  return globalThis.analyticsOverviewRateBuckets;
+}
+
+function overviewRateCleanupRef() {
+  if (!globalThis.analyticsOverviewRateCleanup) globalThis.analyticsOverviewRateCleanup = { at: 0 };
+  return globalThis.analyticsOverviewRateCleanup;
+}
+
+// 每 60s 清一次过期桶（只保留窗口内还有事件的 subject），防止内存无界增长。
+function maybeCleanupOverviewRateBuckets(nowMs) {
+  var ref = overviewRateCleanupRef();
+  if (nowMs - ref.at < OVERVIEW_RATE_WINDOW_MS) return;
+  ref.at = nowMs;
+  var store = overviewRateStore();
+  var keys = Object.keys(store);
+  for (var i = 0; i < keys.length; i++) {
+    var list = store[keys[i]];
+    if (!list || !list.length) { delete store[keys[i]]; continue; }
+    if (list[list.length - 1] <= nowMs - OVERVIEW_RATE_WINDOW_MS) delete store[keys[i]];
+  }
+}
+
+// 限流主体的真实来源：client_ip.clientIp 只在 TCP peer 命中 PB_TRUSTED_PROXY_IPS
+// 时才采信 ali-real-client-ip，否则使用不可伪造的 socket 对端地址。哈希后只存在于
+// 进程内存，原始 IP 不落库、不进响应、不进日志。
+function overviewRateSubject(e) {
+  var ip = '';
+  try { ip = String(require('./client_ip.js').clientIp(e) || ''); } catch (_) { ip = ''; }
+  // 取不到地址时归入同一个共享桶（fail closed）：宁可让无地址客户端互相挤占，
+  // 也不允许「无法识别」成为绕过限流的免费通行证。
+  if (!ip) ip = 'unknown';
+  try {
+    return require('./mail_crypto.js').hashPrivate('analytics-overview-ip', ip);
+  } catch (_) {
+    // MAIL_HASH_SECRET 未配置时降级为进程内明文字符串键（不落库），
+    // 与 stats_lib.blogStats 的降级口径一致；绝不因此跳过限流。
+    return 'raw:' + ip;
+  }
+}
+
+function consumeOverviewRate(e, nowMs) {
+  var now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+  maybeCleanupOverviewRateBuckets(now);
+  return rateLimitDecision(
+    overviewRateStore(),
+    overviewRateSubject(e),
+    now,
+    OVERVIEW_RATE_LIMIT_PER_MIN,
+    OVERVIEW_RATE_WINDOW_MS,
+  );
+}
+
+// 测试/诊断用：清空全部进程内状态（查询缓存、文章索引、限流桶、计数）。
+// 生产代码从不调用；fixture 用它让「只构建一次」「第 31 次 429」可确定断言。
+function resetAnalyticsCaches() {
+  globalThis.analyticsQueryCache = {};
+  globalThis.analyticsPostIndexCache = {};
+  globalThis.analyticsPostIndexStats = { builds: 0, hits: 0 };
+  globalThis.analyticsOverviewRateBuckets = {};
+  globalThis.analyticsOverviewRateCleanup = { at: 0 };
+}
+
+function cacheStats() {
+  var indexEntry = postIndexStore().index;
+  return {
+    postIndexBuilds: Number(postIndexStatsStore().builds || 0),
+    postIndexHits: Number(postIndexStatsStore().hits || 0),
+    postIndexComplete: indexEntry ? indexEntry.complete === true : false,
+    postIndexEntries: indexEntry && indexEntry.map ? Object.keys(indexEntry.map).length : 0,
+    postIndexExpiry: indexEntry ? Number(indexEntry.expiry || 0) : 0,
+    queryCacheEntries: Object.keys(cacheStore()).length,
+    rateBucketCount: Object.keys(overviewRateStore()).length,
+  };
 }
 
 // 缓存键必须包含完整查询与权限上下文：公开 / author / admin 的结果不同
@@ -1538,7 +1886,20 @@ function scopeOf(actor) {
   return 'public';
 }
 
+// 分析接口统一响应头（2026-11-27 独立审查修复）：结果既含权限分级（匿名/reader/
+// author/admin）又含聚合数据，一律 private + no-store，且 Vary 覆盖鉴权与 step-up
+// 头，避免任何中间缓存把 admin 视角（设备分布/精确国家）回给匿名用户。
+function setApiHeaders(e) {
+  try {
+    var header = e.response().header();
+    header.set('Cache-Control', 'private, no-store');
+    header.set('Vary', 'Authorization, X-Admin-Step-Up');
+    header.set('X-Content-Type-Options', 'nosniff');
+  } catch (_) {}
+}
+
 function jsonFail(e, status, code, detail) {
+  setApiHeaders(e);
   return e.json(status, { code: code, detail: detail || '' });
 }
 
@@ -1555,14 +1916,14 @@ function overviewFilterError(query) {
 }
 
 function respond(e, kind, payload) {
+  setApiHeaders(e);
   if (kind === 'export') {
     try {
-      e.response().header().set('Content-Type', 'text/csv; charset=utf-8');
-      e.response().header().set('Content-Disposition', 'attachment; filename="' + payload.filename + '"');
-      e.response().header().set('X-Exported-Rows', String(payload.rows));
-      e.response().header().set('X-Truncated', payload.truncated ? 'true' : 'false');
-      e.response().header().set('Cache-Control', 'no-store');
-      e.response().header().set('X-Content-Type-Options', 'nosniff');
+      var header = e.response().header();
+      header.set('Content-Type', 'text/csv; charset=utf-8');
+      header.set('Content-Disposition', 'attachment; filename="' + payload.filename + '"');
+      header.set('X-Exported-Rows', String(payload.rows));
+      header.set('X-Truncated', payload.truncated ? 'true' : 'false');
     } catch (_) {}
     return e.string(200, payload.csv);
   }
@@ -1584,6 +1945,8 @@ function handle(e, kind) {
   }
   if (query.error) return jsonFail(e, 400, query.error);
 
+  var actor = actorOf(e);
+
   if (kind === 'overview') {
     // overview 不接受 dimension：排行由固定 DTO 决定，不传表名/列名。
     if (query.dimension) {
@@ -1597,7 +1960,15 @@ function handle(e, kind) {
     if (!query.dimension) {
       return jsonFail(e, 400, CODES.INVALID_FILTER, 'DIMENSION_REQUIRED');
     }
-    var actor = actorOf(e);
+  }
+
+  // 维度 / 筛选互斥组合（post 与 path 是两个互斥分区）：规划层 400，不做「0 行」伪装。
+  var conflict = dimensionFilterConflict(query);
+  if (conflict) {
+    return jsonFail(e, 400, CODES.INVALID_FILTER, conflict);
+  }
+
+  if (kind !== 'overview') {
     if (!actor) return jsonFail(e, 401, CODES.UNAUTHORIZED);
     // 真实 step-up 校验：未验证邮箱 / 非 admin / 绑定不匹配一律 403。
     require('./admin_step_up.js').requireAdminStepUp(e, { requireVerifiedEmail: true });
@@ -1607,8 +1978,25 @@ function handle(e, kind) {
     }
   }
 
-  var scope = scopeOf(actorOf(e));
+  // 匿名 overview 的防滥用限流：30 次/分钟/IP（真实客户端 IP 哈希桶）。
+  // 只约束未认证请求；带 token 的 reader/author/admin 由各自的鉴权与操作限流覆盖。
+  if (kind === 'overview' && !actor) {
+    var decision = consumeOverviewRate(e);
+    if (!decision.allowed) {
+      try {
+        e.response().header().set('Retry-After', String(decision.retryAfterSeconds));
+      } catch (_) {}
+      return jsonFail(e, 429, CODES.RATE_LIMITED, 'OVERVIEW_RATE_LIMITED');
+    }
+  }
+
+  var scope = scopeOf(actor);
   var meta = readMeta();
+  // range=all 必须由 analytics_meta.source_min_day 展开：元数据不可读时明确
+  // 503 META_UNAVAILABLE，绝不静默退化成「今天 1 天」。
+  if (query.range === 'all' && (!meta.ok || !time.isValidDay(meta.source_min_day))) {
+    return jsonFail(e, 503, CODES.META_UNAVAILABLE, 'RANGE_ALL_REQUIRES_SOURCE_MIN_DAY');
+  }
   var plan;
   try {
     plan = planQuery(query, kind, {
@@ -1661,6 +2049,10 @@ module.exports = {
   MAX_EXPORT_ROWS: MAX_EXPORT_ROWS,
   TOP_RANKING_LIMIT: TOP_RANKING_LIMIT,
   CACHE_TTL_MS: CACHE_TTL_MS,
+  OVERVIEW_RATE_LIMIT_PER_MIN: OVERVIEW_RATE_LIMIT_PER_MIN,
+  OVERVIEW_RATE_WINDOW_MS: OVERVIEW_RATE_WINDOW_MS,
+  POST_INDEX_TTL_MS: POST_INDEX_TTL_MS,
+  POST_INDEX_PAGE_SIZE: POST_INDEX_PAGE_SIZE,
   CODES: CODES,
   PUBLIC_OVERVIEW_FILTERS: PUBLIC_OVERVIEW_FILTERS,
   rawFromDay: rawFromDay,
@@ -1671,11 +2063,19 @@ module.exports = {
   publicCountryLevels: publicCountryLevels,
   planQuery: planQuery,
   classifyDays: classifyDays,
+  dimensionFilterConflict: dimensionFilterConflict,
+  interactionsFilterable: interactionsFilterable,
+  rateLimitDecision: rateLimitDecision,
+  missingPostKeys: missingPostKeys,
   paginate: paginate,
   mergeRankings: mergeRankings,
   csvCell: csvCell,
   csvLine: csvLine,
   buildCsv: buildCsv,
+  publishedPostIndex: publishedPostIndex,
+  // 测试/诊断入口（生产路由只通过 overview/drilldown/exportCsv 访问）。
+  _cacheStats: cacheStats,
+  _resetAnalyticsCaches: resetAnalyticsCaches,
   overview: overview,
   drilldown: drilldown,
   exportCsv: exportCsv,

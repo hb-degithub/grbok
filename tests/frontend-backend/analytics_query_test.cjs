@@ -208,3 +208,137 @@ test('month buckets use the Asia/Shanghai day label', () => {
   assert.equal(query.monthOf('2026-11-26'), '2026-11');
   assert.equal(query.monthOf('2026-01-01'), '2026-01');
 });
+
+// ---------------------------------------------------------------- 2026-11-27 独立审查修复
+
+test('1y/all filters on drilldown/export require raw instead of unfiltered totals', () => {
+  const yearFiltered = query.planQuery(base({ range: '1y', filters: { postId: 'p1' } }), 'drilldown', MATURE);
+  assert.equal(yearFiltered.mode, 'rollup');
+  assert.equal(yearFiltered.detail, 'CROSS_FILTER_REQUIRES_RAW');
+
+  const allExport = query.planQuery(
+    base({ range: 'all', filters: { referrerOrigin: 'https://ref.example' } }),
+    'export',
+    MATURE,
+  );
+  assert.equal(allExport.mode, 'rollup');
+  assert.equal(allExport.detail, 'CROSS_FILTER_REQUIRES_RAW');
+
+  // 无筛选时 1y/all 仍然只是「不提供对象下钻」，不能退化成「必须 raw」。
+  assert.equal(query.planQuery(base({ range: '1y' }), 'drilldown', MATURE).detail, 'POLICY_LIMITED');
+  assert.equal(query.planQuery(base({ range: 'all' }), 'export', MATURE).detail, 'POLICY_LIMITED');
+  assert.equal(query.planQuery(base({ range: '1y' }), 'overview', MATURE).detail, 'available');
+});
+
+test('range=all without a readable source_min_day never degrades to a one-day window', () => {
+  const missing = { today: TODAY, sourceMinDay: '', lastFinalizedDay: '' };
+  const plan = query.planQuery(base({ range: 'all' }), 'overview', missing);
+  assert.equal(plan.metaUnavailable, true);
+  assert.equal(plan.windowStartDay, '');
+  assert.equal(plan.coveredStartDay, '');
+  assert.notEqual(plan.windowStartDay, plan.today, 'all must never fall back to today');
+
+  // 固定窗口不依赖 meta：30d 仍然可用，不因为 meta 缺失而 503。
+  assert.equal(query.planQuery(base({ range: '30d' }), 'overview', missing).metaUnavailable, false);
+  assert.equal(query.planQuery(base({ range: 'all' }), 'overview', MATURE).metaUnavailable, false);
+});
+
+test('classifyDays reports days before the raw tail as missing instead of zero', () => {
+  const stalled = query.classifyDays({
+    days: ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-20'],
+    rollupDays: { '2026-11-03': true },
+    lastFinalizedDay: '2026-11-03',
+    // 水位之后 raw 只从 20 号开始可核验：11-04..11-19 无法重建。
+    rawStartDay: '2026-11-20',
+  });
+  assert.deepEqual(stalled.finalized, ['2026-11-03']);
+  assert.deepEqual(stalled.missing, ['2026-11-01', '2026-11-02']);
+  assert.deepEqual(stalled.unfinalized, ['2026-11-20']);
+});
+
+test('path and post dimensions reject their mutually exclusive filter at planning time', () => {
+  assert.equal(
+    query.dimensionFilterConflict({ dimension: 'path', filters: { postId: 'p1' } }),
+    'DIMENSION_FILTER_CONFLICT',
+  );
+  assert.equal(
+    query.dimensionFilterConflict({ dimension: 'post', filters: { path: '/about' } }),
+    'DIMENSION_FILTER_CONFLICT',
+  );
+  assert.equal(query.dimensionFilterConflict({ dimension: 'path', filters: { path: '/about' } }), '');
+  assert.equal(query.dimensionFilterConflict({ dimension: 'post', filters: { postId: 'p1' } }), '');
+  assert.equal(query.dimensionFilterConflict({ dimension: 'country', filters: { postId: 'p1' } }), '');
+  assert.equal(query.dimensionFilterConflict({ filters: { postId: 'p1' } }), '');
+});
+
+test('interactions are only filterable by postId', () => {
+  assert.equal(query.interactionsFilterable({}), true);
+  assert.equal(query.interactionsFilterable({ postId: 'p1' }), true);
+  assert.equal(query.interactionsFilterable({ postId: 'p1', country: 'CN' }), true);
+  assert.equal(query.interactionsFilterable({ postId: 'p1', path: '/about' }), true);
+  const unsupported = ['path', 'referrerOrigin', 'country', 'region', 'device'];
+  for (const name of unsupported) {
+    const filters = {};
+    filters[name] = 'x';
+    assert.equal(query.interactionsFilterable(filters), false, `${name} must not scope interactions`);
+  }
+});
+
+test('anonymous overview rate limiter is a per-subject sliding window', () => {
+  const buckets = {};
+  const start = 1_700_000_000_000;
+  const limit = query.OVERVIEW_RATE_LIMIT_PER_MIN;
+  assert.equal(limit, 30);
+  for (let i = 0; i < limit; i++) {
+    assert.equal(query.rateLimitDecision(buckets, 'k', start + i, limit, 60000).allowed, true);
+  }
+  const denied = query.rateLimitDecision(buckets, 'k', start + 1000, limit, 60000);
+  assert.equal(denied.allowed, false);
+  assert.ok(denied.retryAfterSeconds >= 1 && denied.retryAfterSeconds <= 60, `retryAfter=${denied.retryAfterSeconds}`);
+  // 另一个 subject（不同 IP 哈希）独立计数，不共享桶。
+  assert.equal(query.rateLimitDecision(buckets, 'other', start + 1000, limit, 60000).allowed, true);
+  // 窗口滑过最早的请求之后恢复。
+  assert.equal(query.rateLimitDecision(buckets, 'k', start + 60002, 30, 60000).allowed, true);
+});
+
+test('publishedPostIndex is cached for 60s and never truncates at 5000 posts', () => {
+  query._resetAnalyticsCaches();
+  const records = [];
+  for (let i = 0; i < 5200; i++) {
+    const id = `post-${i}`;
+    records.push({ id, title: `title-${i}`, slug: `slug-${i}`, get(name) { return this[name]; } });
+  }
+  let calls = 0;
+  const dao = {
+    findRecordsByFilter(collection, filter, sort, limit, offset) {
+      calls++;
+      assert.equal(collection, 'posts');
+      assert.equal(filter, 'status = "published"');
+      return records.slice(offset, offset + limit);
+    },
+  };
+  const now = 1_700_000_000_000;
+  const first = query.publishedPostIndex(dao, now);
+  assert.equal(Object.keys(first).length, 5200, 'every published post must be indexed');
+  assert.equal(first['post-5199'].title, 'title-5199', 'posts beyond 5000 must not be dropped');
+  assert.equal(calls, 11, `expected 10 full pages + 1 short page, got ${calls}`);
+
+  const callsAfterBuild = calls;
+  const second = query.publishedPostIndex(dao, now + 1000);
+  assert.equal(calls, callsAfterBuild, 'a lookup inside the TTL must not rescan posts');
+  assert.equal(second['post-0'].slug, 'slug-0');
+  const stats = query._cacheStats();
+  assert.equal(stats.postIndexBuilds, 1);
+  assert.equal(stats.postIndexHits, 1);
+
+  // TTL 过期后必须重建（标题可能已经变化）。
+  query.publishedPostIndex(dao, now + query.POST_INDEX_TTL_MS + 1);
+  assert.equal(calls, callsAfterBuild * 2);
+  assert.equal(query._cacheStats().postIndexBuilds, 2);
+});
+
+test('missingPostKeys asks only for unknown, non-unavailable post keys', () => {
+  const index = { a: { title: 'A', slug: 'a' } };
+  assert.deepEqual(query.missingPostKeys(index, ['a', 'b', 'b', 'unavailable', '', null]), ['b']);
+  assert.deepEqual(query.missingPostKeys({}, []), []);
+});
