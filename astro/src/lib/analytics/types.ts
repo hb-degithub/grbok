@@ -244,6 +244,10 @@ export type AnalyticsErrorCode =
   | 'POLICY_LIMITED'
   | 'CROSS_FILTER_REQUIRES_RAW'
   | 'QUERY_FAILED'
+  /** 429：匿名 overview 限流。UI 必须提示稍后重试，绝不自动循环重试。 */
+  | 'RATE_LIMITED'
+  /** 503：range=all 时 analytics_meta 不可读，不等于「没有数据」。 */
+  | 'META_UNAVAILABLE'
   | 'NETWORK'
   | 'UNKNOWN';
 
@@ -254,6 +258,11 @@ export interface AnalyticsError {
   readonly code: AnalyticsErrorCode | string;
   readonly status: number;
   readonly detail: string;
+  /**
+   * 429 的可等待秒数：来自响应 `Retry-After` 头或错误体 `retryAfterSeconds`。
+   * 拿不到就是 `null`（不是 0），UI 显示「稍后重试」而不是伪造倒计时。
+   */
+  readonly retryAfterSeconds?: number | null;
 }
 
 export interface AnalyticsErrorBody {
@@ -266,6 +275,9 @@ export interface AnalyticsErrorBody {
 export interface AnalyticsUrlIssue {
   param: string;
   value: string;
-  /** 'INVALID_RANGE' | 'INVALID_FILTER' | 'ROLE_FILTER_IGNORED' | ... */
+  /**
+   * 'INVALID_RANGE' | 'INVALID_FILTER' | 'DIMENSION_FILTER_CONFLICT' |
+   * 'ROLE_FILTER_IGNORED' | 'ADMIN_ONLY_PARAM' | ...
+   */
   code: string;
 }

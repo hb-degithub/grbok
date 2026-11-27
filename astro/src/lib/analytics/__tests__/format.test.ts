@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  analyticsErrorText,
   compareText,
   countryLevelLabel,
   coverageText,
@@ -13,13 +14,16 @@ import {
   formatNumber,
   formatSigned,
   geoStatusText,
+  isMetaUnavailableError,
+  isRateLimitedError,
   metricCaption,
   metricLabel,
   rangeDays,
   rangeLabel,
+  retryAfterText,
   sectionUnavailableText,
 } from '../format';
-import type { AnalyticsCoverage, AnalyticsMetrics } from '../types';
+import type { AnalyticsCoverage, AnalyticsError, AnalyticsMetrics } from '../types';
 
 /**
  * 指标文案契约（设计 §6.2 / §7）：
@@ -150,6 +154,54 @@ describe('覆盖与能力文案', () => {
     expect(sectionUnavailableText('views')).toContain('浏览');
     expect(sectionUnavailableText('interactions')).toContain('互动');
     expect(sectionUnavailableText('geo')).toContain('地理');
+  });
+});
+
+describe('错误文案 · 429 限流与 503 元数据不可用', () => {
+  const baseError: AnalyticsError = {
+    name: 'AnalyticsRequestError',
+    message: 'OVERVIEW_RATE_LIMITED',
+    code: 'RATE_LIMITED',
+    status: 429,
+    detail: 'OVERVIEW_RATE_LIMITED',
+    retryAfterSeconds: 12,
+  };
+
+  it('429 提示请求过于频繁并透传 retryAfterSeconds', () => {
+    const text = analyticsErrorText(baseError);
+    expect(text).toContain('请求过于频繁');
+    expect(text).toContain('稍后重试');
+    expect(text).toContain('12 秒');
+    expect(isRateLimitedError(baseError)).toBe(true);
+    expect(isMetaUnavailableError(baseError)).toBe(false);
+  });
+
+  it('429 拿不到 Retry-After 时不伪造秒数，仍提示稍后重试', () => {
+    const text = retryAfterText(null);
+    expect(text).toContain('请求过于频繁');
+    expect(text).toContain('稍后重试');
+    expect(text).not.toMatch(/[0-9]+ 秒/);
+    expect(analyticsErrorText({ ...baseError, retryAfterSeconds: null })).not.toMatch(/[0-9]+ 秒/);
+  });
+
+  it('503 明确说覆盖信息不可用，而不是普通空数据', () => {
+    const error: AnalyticsError = {
+      name: 'AnalyticsRequestError',
+      message: 'RANGE_ALL_REQUIRES_SOURCE_MIN_DAY',
+      code: 'META_UNAVAILABLE',
+      status: 503,
+      detail: 'RANGE_ALL_REQUIRES_SOURCE_MIN_DAY',
+      retryAfterSeconds: null,
+    };
+    const text = analyticsErrorText(error);
+    expect(text).toContain('数据覆盖信息');
+    expect(text).toContain('不是空数据');
+    expect(isMetaUnavailableError(error)).toBe(true);
+    expect(isRateLimitedError(error)).toBe(false);
+  });
+
+  it('无需文案的空错误安全返回空串', () => {
+    expect(analyticsErrorText(null)).toBe('');
   });
 });
 

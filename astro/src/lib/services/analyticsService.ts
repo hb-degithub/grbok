@@ -62,6 +62,7 @@ export interface AnalyticsRequestErrorOptions {
   status?: number;
   detail?: string;
   body?: unknown;
+  retryAfterSeconds?: number | null;
 }
 
 /**
@@ -75,6 +76,8 @@ export class AnalyticsRequestError extends Error {
   readonly code: AnalyticsErrorCode | string;
   readonly status: number;
   readonly detail: string;
+  /** 429 的可等待秒数；`null` = 服务端没给 / 响应头不可读，不是 0。 */
+  readonly retryAfterSeconds: number | null;
   /** PocketBase SDK 把整个响应体放在 response；这里保留同形状供现有翻译器读取。 */
   readonly response: { code: string; detail: string; message: string; data: { code: string; detail: string } };
   readonly data: { code: string; detail: string };
@@ -86,6 +89,7 @@ export class AnalyticsRequestError extends Error {
     this.code = options.code ?? 'UNKNOWN';
     this.status = options.status ?? 0;
     this.detail = options.detail ?? '';
+    this.retryAfterSeconds = options.retryAfterSeconds ?? null;
     const data = { code: this.code, detail: this.detail };
     this.data = data;
     this.response = { code: this.code, detail: this.detail, message, data };
@@ -107,11 +111,36 @@ function readString(source: unknown, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+function readNumber(source: unknown, key: string): number | null {
+  if (!source || typeof source !== 'object') return null;
+  const value = (source as Record<string, unknown>)[key];
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.ceil(value);
+}
+
+/**
+ * 解析 `Retry-After`：既支持秒数，也支持 HTTP-date。
+ * 解析不了就返回 `null`（不伪造倒计时）。导出为纯函数便于直接测试。
+ */
+export function parseRetryAfterSeconds(header: string | null | undefined): number | null {
+  if (!header) return null;
+  const text = header.trim();
+  if (!text) return null;
+  if (/^[0-9]+$/.test(text)) {
+    const seconds = Number(text);
+    return Number.isSafeInteger(seconds) ? seconds : null;
+  }
+  const timestamp = Date.parse(text);
+  if (Number.isNaN(timestamp)) return null;
+  return Math.max(0, Math.ceil((timestamp - Date.now()) / 1000));
+}
+
 interface ExtractedError {
   status: number;
   code: string;
   detail: string;
   message: string;
+  retryAfterSeconds: number | null;
   body: unknown;
 }
 
@@ -131,11 +160,20 @@ function extractError(err: unknown): ExtractedError {
     || readString(response, 'detail')
     || readString(data, 'detail')
     || readString(nested, 'detail');
+  const retryAfterSeconds = readNumber(record, 'retryAfterSeconds')
+    ?? readNumber(response, 'retryAfterSeconds')
+    ?? readNumber(data, 'retryAfterSeconds')
+    ?? readNumber(nested, 'retryAfterSeconds')
+    ?? readNumber(record, 'retryAfter')
+    ?? readNumber(response, 'retryAfter')
+    ?? readNumber(data, 'retryAfter')
+    ?? readNumber(nested, 'retryAfter');
   return {
     status,
     code,
     detail,
     message: readString(record, 'message'),
+    retryAfterSeconds,
     body: response ?? data ?? null,
   };
 }
@@ -143,6 +181,8 @@ function extractError(err: unknown): ExtractedError {
 function codeForStatus(status: number): AnalyticsErrorCode {
   if (status === 401) return 'UNAUTHORIZED';
   if (status === 403) return 'ADMIN_STEP_UP_REQUIRED';
+  if (status === 429) return 'RATE_LIMITED';
+  if (status === 503) return 'META_UNAVAILABLE';
   if (status === 0) return 'NETWORK';
   return 'QUERY_FAILED';
 }
@@ -159,7 +199,32 @@ export function toAnalyticsRequestError(err: unknown): AnalyticsRequestError {
     status: extracted.status,
     detail,
     body: extracted.body,
+    retryAfterSeconds: extracted.retryAfterSeconds,
   });
+}
+
+/** 把 SDK 隐藏的 `Retry-After` 头补回错误对象；已有秒数时以错误体为准。 */
+function withRetryAfter(error: AnalyticsRequestError, seconds: number | null): AnalyticsRequestError {
+  if (seconds === null || error.retryAfterSeconds !== null) return error;
+  return new AnalyticsRequestError(error.message, {
+    code: error.code,
+    status: error.status,
+    detail: error.detail,
+    body: error.body,
+    retryAfterSeconds: seconds,
+  });
+}
+
+/**
+ * 自定义 fetch：PocketBase SDK 在抛错时会丢掉响应头，429 的 `Retry-After`
+ * 只能在这里读取。匿名 overview 限流正是 429，所以这条链路必须有。
+ */
+function createRetryAfterFetch(onRetryAfter: (seconds: number | null) => void) {
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const response = await fetch(input, init);
+    onRetryAfter(parseRetryAfterSeconds(response.headers?.get?.('retry-after') ?? null));
+    return response;
+  };
 }
 
 function readRange(value: unknown): AnalyticsRange {
@@ -273,6 +338,14 @@ export function normalizeAnalyticsQuery(
   }
   if (endpoint !== 'overview' && dimension === undefined) {
     invalid('INVALID_FILTER', 'DIMENSION_REQUIRED');
+  }
+  // 与服务端 `dimensionFilterConflict` 完全一致：post / path 是两个互斥分区，
+  // 交叉组合在服务端必然 400，前端提前失败关闭（导出同样受益）。
+  if (dimension === 'post' && filters.path !== undefined) {
+    invalid('INVALID_FILTER', 'DIMENSION_FILTER_CONFLICT');
+  }
+  if (dimension === 'path' && filters.postId !== undefined) {
+    invalid('INVALID_FILTER', 'DIMENSION_FILTER_CONFLICT');
   }
 
   const page = readInteger(query.page, DEFAULT_ANALYTICS_PAGE);
@@ -409,18 +482,17 @@ async function toExportError(response: Response): Promise<AnalyticsRequestError>
     // 读不到错误体（网络中断/已消费）时按状态码兜底，不吞掉真实错误码。
   }
   const body = safeJsonObject(text);
-  const code = readString(body, 'code')
-    || (response.status === 401
-      ? 'UNAUTHORIZED'
-      : response.status === 403
-        ? 'ADMIN_STEP_UP_REQUIRED'
-        : 'QUERY_FAILED');
+  const code = readString(body, 'code') || codeForStatus(response.status);
   const detail = readString(body, 'detail') || readString(body, 'message');
+  const retryAfterSeconds = parseRetryAfterSeconds(response.headers.get('retry-after'))
+    ?? readNumber(body, 'retryAfterSeconds')
+    ?? readNumber(body, 'retryAfter');
   return new AnalyticsRequestError(detail || `导出失败（HTTP ${response.status}）`, {
     code,
     status: response.status,
     detail,
     body,
+    retryAfterSeconds,
   });
 }
 
@@ -432,14 +504,18 @@ class AnalyticsService {
   ): Promise<AnalyticsOverview> {
     const params = analyticsQueryParams(query, 'overview');
     const pb = getPocketBase();
+    let retryAfterSeconds: number | null = null;
     try {
       return await pb.send<AnalyticsOverview>(pathWithQuery('overview', params), {
         method: 'GET',
         signal: options.signal,
+        fetch: createRetryAfterFetch((seconds) => {
+          retryAfterSeconds = seconds;
+        }),
       });
     } catch (err) {
       if (isAbortError(err)) throw err;
-      throw toAnalyticsRequestError(err);
+      throw withRetryAfter(toAnalyticsRequestError(err), retryAfterSeconds);
     }
   }
 
@@ -450,14 +526,18 @@ class AnalyticsService {
   ): Promise<AnalyticsDrilldown> {
     const params = analyticsQueryParams(query, 'drilldown');
     const pb = getPocketBase();
+    let retryAfterSeconds: number | null = null;
     try {
       return await pb.send<AnalyticsDrilldown>(pathWithQuery('drilldown', params), {
         method: 'GET',
         signal: options.signal,
+        fetch: createRetryAfterFetch((seconds) => {
+          retryAfterSeconds = seconds;
+        }),
       });
     } catch (err) {
       if (isAbortError(err)) throw err;
-      throw toAnalyticsRequestError(err);
+      throw withRetryAfter(toAnalyticsRequestError(err), retryAfterSeconds);
     }
   }
 

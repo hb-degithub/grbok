@@ -29,7 +29,7 @@ vi.mock('../../security', () => ({
   getBrowserFingerprint: async () => 'fingerprint-abc',
 }));
 
-import { AnalyticsRequestError, analyticsService } from '../analyticsService';
+import { AnalyticsRequestError, analyticsService, parseRetryAfterSeconds } from '../analyticsService';
 import { isStepUpRequired } from '../../pb-error';
 import { notifyStepUpExpired } from '../../step-up-recovery';
 import type { AnalyticsOverview } from '../../analytics/types';
@@ -268,6 +268,73 @@ describe('analyticsService · 请求编码与失败关闭', () => {
     // 403 形状必须能被 notifyStepUpExpired 识别
     expect(isStepUpRequired(error)).toBe(true);
   });
+
+  it('429 RATE_LIMITED 保留状态码并透传 retryAfterSeconds', async () => {
+    const fake = pbState.client as FakePb;
+    fake.fail = Object.assign(new Error('Request failed'), {
+      status: 429,
+      response: { code: 'RATE_LIMITED', detail: 'OVERVIEW_RATE_LIMITED', retryAfterSeconds: 9 },
+      data: { code: 'RATE_LIMITED', detail: 'OVERVIEW_RATE_LIMITED', retryAfterSeconds: 9 },
+    });
+
+    const error = await analyticsService.overview().catch((err) => err);
+
+    expect(error).toBeInstanceOf(AnalyticsRequestError);
+    expect(error.code).toBe('RATE_LIMITED');
+    expect(error.status).toBe(429);
+    expect(error.detail).toBe('OVERVIEW_RATE_LIMITED');
+    expect(error.retryAfterSeconds).toBe(9);
+  });
+
+  it('只有 429 状态码时也映射 RATE_LIMITED，不降级成 QUERY_FAILED', async () => {
+    const fake = pbState.client as FakePb;
+    fake.fail = { status: 429, response: {} };
+
+    const error = await analyticsService.overview().catch((err) => err);
+
+    expect(error.code).toBe('RATE_LIMITED');
+    expect(error.status).toBe(429);
+    expect(error.retryAfterSeconds).toBeNull();
+  });
+
+  it('503 映射 META_UNAVAILABLE（覆盖元数据不可读，不是空数据）', async () => {
+    const fake = pbState.client as FakePb;
+    fake.fail = {
+      status: 503,
+      response: { code: 'META_UNAVAILABLE', detail: 'RANGE_ALL_REQUIRES_SOURCE_MIN_DAY' },
+    };
+
+    const error = await analyticsService.overview({ range: 'all' }).catch((err) => err);
+
+    expect(error.code).toBe('META_UNAVAILABLE');
+    expect(error.status).toBe(503);
+    expect(error.detail).toBe('RANGE_ALL_REQUIRES_SOURCE_MIN_DAY');
+  });
+
+  it('parseRetryAfterSeconds 支持秒数与 HTTP-date，不可解析时是 null', () => {
+    expect(parseRetryAfterSeconds('17')).toBe(17);
+    expect(parseRetryAfterSeconds('0')).toBe(0);
+    expect(parseRetryAfterSeconds(null)).toBeNull();
+    expect(parseRetryAfterSeconds('')).toBeNull();
+    expect(parseRetryAfterSeconds('not-a-date')).toBeNull();
+    const seconds = parseRetryAfterSeconds(new Date(Date.now() + 60_000).toUTCString());
+    expect(seconds).not.toBeNull();
+    expect(seconds as number).toBeGreaterThanOrEqual(50);
+    expect(seconds as number).toBeLessThanOrEqual(61);
+  });
+
+  it('drilldown 在发请求前拒绝维度/筛选冲突（与后端同码）', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = { ...baseOverview, items: [], pagination: { total: 0, page: 1, limit: 20, totalPages: 0 } };
+
+    await expect(
+      analyticsService.drilldown({ dimension: 'post', filters: { path: '/about' } }),
+    ).rejects.toMatchObject({ code: 'INVALID_FILTER', detail: 'DIMENSION_FILTER_CONFLICT' });
+    await expect(
+      analyticsService.drilldown({ dimension: 'path', filters: { postId: 'p1' } }),
+    ).rejects.toMatchObject({ code: 'INVALID_FILTER', detail: 'DIMENSION_FILTER_CONFLICT' });
+    expect(fake.sent).toHaveLength(0);
+  });
 });
 
 describe('analyticsService.exportCsv · raw fetch 鉴权与响应头', () => {
@@ -452,6 +519,53 @@ describe('analyticsService.exportCsv · raw fetch 鉴权与响应头', () => {
     await expect(analyticsService.exportCsv({ dimension: 'nope' as never })).rejects.toMatchObject({
       code: 'INVALID_FILTER',
     });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('导出 429 读取 Retry-After 头并映射 RATE_LIMITED', async () => {
+    fetchMock.mockResolvedValue(
+      fakeResponse({
+        status: 429,
+        body: JSON.stringify({ code: 'RATE_LIMITED', detail: 'OVERVIEW_RATE_LIMITED' }),
+        headers: { 'retry-after': '17' },
+      }),
+    );
+
+    const error = await analyticsService.exportCsv({ dimension: 'country' }).catch((err) => err);
+
+    expect(error).toBeInstanceOf(AnalyticsRequestError);
+    expect(error.code).toBe('RATE_LIMITED');
+    expect(error.status).toBe(429);
+    expect(error.retryAfterSeconds).toBe(17);
+    expect(downloadSpies.createObjectURL).not.toHaveBeenCalled();
+    expect(downloadSpies.click).not.toHaveBeenCalled();
+  });
+
+  it('导出 503 映射 META_UNAVAILABLE，而不是普通查询失败', async () => {
+    fetchMock.mockResolvedValue(
+      fakeResponse({
+        status: 503,
+        body: JSON.stringify({
+          code: 'META_UNAVAILABLE',
+          detail: 'RANGE_ALL_REQUIRES_SOURCE_MIN_DAY',
+        }),
+      }),
+    );
+
+    const error = await analyticsService.exportCsv({ range: 'all', dimension: 'country' }).catch((err) => err);
+
+    expect(error.code).toBe('META_UNAVAILABLE');
+    expect(error.status).toBe(503);
+    expect(error.detail).toBe('RANGE_ALL_REQUIRES_SOURCE_MIN_DAY');
+  });
+
+  it('导出维度/筛选冲突在发请求前失败关闭（与 hook 规则一致）', async () => {
+    await expect(
+      analyticsService.exportCsv({ dimension: 'post', filters: { path: '/about' } }),
+    ).rejects.toMatchObject({ code: 'INVALID_FILTER', detail: 'DIMENSION_FILTER_CONFLICT' });
+    await expect(
+      analyticsService.exportCsv({ dimension: 'path', filters: { postId: 'p1' } }),
+    ).rejects.toMatchObject({ code: 'INVALID_FILTER', detail: 'DIMENSION_FILTER_CONFLICT' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
