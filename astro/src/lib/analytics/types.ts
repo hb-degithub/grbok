@@ -207,6 +207,13 @@ export interface AnalyticsOverview {
   metrics: AnalyticsMetrics;
   compare: AnalyticsCompare;
   series: AnalyticsSeriesPoint[];
+  /**
+   * 上一周期逐日序列（与 `series` 同形，仅含已完整日）。
+   *
+   * `compare.available === false` 时服务端恒返回 `[]`；旧版响应可能没有该字段
+   * （`undefined`）。UI 既不能把 `[]` 当成「接口永不返回」，也不能跨源拼一条。
+   */
+  previousSeries?: AnalyticsSeriesPoint[] | null;
   countries: AnalyticsCountryLevel[];
   smallCountryCount: number;
   geo: AnalyticsGeoStatus;

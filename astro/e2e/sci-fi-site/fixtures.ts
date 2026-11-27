@@ -582,6 +582,21 @@ function statsDayBuckets(days: number) {
   });
 }
 
+/** 上一周期逐日序列：与当前窗口的完整日等长（服务端 `previousSeries` 口径）。 */
+function statsPreviousBuckets(days: number) {
+  const end = Date.parse(`${STATS_END_DAY}T00:00:00Z`);
+  const count = days - 1;
+  return Array.from({ length: count }, (_, index) => {
+    const offset = days + (count - 1 - index);
+    return {
+      bucket: new Date(end - offset * STATS_DAY_MS).toISOString().slice(0, 10),
+      pageViews: 36,
+      visitorDays: 18,
+      complete: true,
+    };
+  });
+}
+
 /** 与服务端 `buildPayload` 同形的公开 overview，窗口随 range 真实变化。 */
 export function statsOverview(range: StatsRange = '30d'): Record<string, unknown> {
   const monthly = range === '1y' || range === 'all';
@@ -592,6 +607,8 @@ export function statsOverview(range: StatsRange = '30d'): Record<string, unknown
         { bucket: '2026-11', pageViews: 620, visitorDays: 310, complete: false },
       ]
     : statsDayBuckets(days);
+  // 1y/all 不提供环比（服务端返回 []），日粒度与当前完整日等长。
+  const previousSeries = monthly ? [] : statsPreviousBuckets(days);
   const windowStartDay = series[0]!.bucket;
   return {
     meta: {
@@ -601,7 +618,9 @@ export function statsOverview(range: StatsRange = '30d'): Record<string, unknown
       from: `${windowStartDay}T00:00:00.000Z`,
       toExclusive: `${STATS_END_DAY}T00:00:00.000Z`,
       compare: true,
-      previous: { fromDay: '2026-09-29', toDay: '2026-10-28' },
+      previous: previousSeries.length
+        ? { fromDay: previousSeries[0]!.bucket, toDay: previousSeries[previousSeries.length - 1]!.bucket }
+        : null,
       timezone: 'Asia/Shanghai',
       generatedAt: STATS_GENERATED_AT,
       filters: {},
@@ -634,6 +653,7 @@ export function statsOverview(range: StatsRange = '30d'): Record<string, unknown
     },
     compare: { available: true, baseline: 39.9, delta: 1.3, reason: null },
     series,
+    previousSeries,
     countries: [
       { key: 'CN', level: 'high' },
       { key: 'US', level: 'medium' },
