@@ -351,6 +351,58 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
     // 浏览量仍然真实渲染
     expect(screen.getByTestId('metric-value-pageViews')).toBeTruthy();
   });
+
+  it('关闭环比（compare=0）时趋势卡说「环比已关闭」，不误报「暂无可比历史」', async () => {
+    goto('/admin/insights?range=30d&compare=0');
+    render(<InsightsDashboard />);
+
+    expect(await screen.findByTestId('metric-readouts')).toBeTruthy();
+    expect(overviewMock).toHaveBeenCalledWith(
+      { range: '30d', filters: {}, compare: false },
+      expect.anything(),
+    );
+    // TrendPanel 必须收到 compareEnabled=false：主动关闭与「没有历史」是两件事
+    expect(await screen.findByTestId('trend-compare-disabled')).toBeTruthy();
+    expect(screen.queryByText('暂无可比历史')).toBeNull();
+  });
+
+  it('管理员切换环比开关：canonical 写 compare=0，趋势卡同步关闭', async () => {
+    goto('/admin/insights?range=7d&compare=1');
+    render(<InsightsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    fireEvent.click(screen.getByRole('switch', { name: /环比上一周期/ }));
+
+    await waitFor(() => {
+      expect(new URLSearchParams(window.location.search).get('compare')).toBe('0');
+    });
+    expect(await screen.findByTestId('trend-compare-disabled')).toBeTruthy();
+    expect(overviewMock).toHaveBeenLastCalledWith(
+      { range: '7d', filters: {}, compare: false },
+      expect.anything(),
+    );
+  });
+
+  it('手机抽屉「应用」读取尚未回车的路径文本并写回 URL', async () => {
+    breakpoint.isMobile = true;
+    breakpoint.isDesktop = false;
+    goto('/admin/insights?compare=1');
+    render(<InsightsDashboard />);
+
+    await screen.findByTestId('metric-readouts');
+    fireEvent.click(screen.getByTestId('filters-trigger'));
+    await screen.findByTestId('filters-drawer');
+
+    fireEvent.change(screen.getByLabelText('页面路径'), { target: { value: '/about' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search);
+      expect(params.get('path')).toBe('/about');
+      expect(params.get('dimension')).toBe('path');
+      expect(params.get('compare')).toBe('1');
+    });
+  });
 });
 
 describe('InsightsDashboard · 作者（author）只读总览', () => {
@@ -400,6 +452,23 @@ describe('InsightsDashboard · 作者（author）只读总览', () => {
     await waitFor(() => {
       expect(new URLSearchParams(window.location.search).get('postId')).toBe('post1');
     });
+  });
+
+  it('作者没有环比开关；compare=0 来自链接时照常请求，也不伪造 compare issue', async () => {
+    authState.role = 'author';
+    goto('/admin/insights?range=7d&compare=0');
+    render(<InsightsDashboard />);
+
+    await screen.findByTestId('metric-readouts');
+    expect(overviewMock).toHaveBeenCalledWith(
+      { range: '7d', filters: {}, compare: false },
+      expect.anything(),
+    );
+    // public 范围没有可操作的环比控件（setCompare 会被 hook 拒绝）
+    expect(screen.queryByRole('switch')).toBeNull();
+    // compare=0 是合法的 public canonical，不是「被忽略的管理参数」
+    expect(screen.queryByTestId('url-issues')).toBeNull();
+    expect(window.location.search).toBe('?range=7d&compare=0');
   });
 });
 

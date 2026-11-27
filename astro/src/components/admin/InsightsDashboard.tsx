@@ -141,6 +141,24 @@ function ignoredParamNames(issues: readonly AnalyticsUrlIssue[]): string[] {
 }
 
 /**
+ * 公开范围只展示「确实来自链接」的 issue。
+ *
+ * `ADMIN_ONLY_PARAM + compare` 只可能由 hook 的 `setCompare` 在公开范围里
+ * 主动拒绝时产生（`parseAnalyticsUrl` 从不对 compare 产生这个 code）；
+ * 公开界面已经没有这个开关，再回显只会把「不存在的操作」伪造成「链接参数没生效」。
+ */
+function visibleUrlIssues(
+  issues: readonly AnalyticsUrlIssue[],
+  scope: AnalyticsScope,
+): AnalyticsUrlIssue[] {
+  return issues.filter((issue) => !(
+    scope === 'public'
+    && issue.param === 'compare'
+    && issue.code === 'ADMIN_ONLY_PARAM'
+  ));
+}
+
+/**
  * 上一周期逐日序列 → 按当前「完整日」等长裁剪（与公开页同一规则）。
  * 只裁剪，不补零、不跨源拼接；剩余校验交给 TrendPanel。
  */
@@ -392,9 +410,11 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
         }
       }
       if (next.range !== query.range) setRange(next.range);
-      if (next.compare !== query.compare) setCompare(next.compare);
+      // 环比开关是 admin canonical 的显式参数；公开范围没有这个控件，
+      // 调用 setCompare 只会产生一条伪造的「链接参数被忽略」issue。
+      if (scope === 'admin' && next.compare !== query.compare) setCompare(next.compare);
     },
-    [clearFilters, query, setCompare, setFilter, setRange],
+    [clearFilters, query, scope, setCompare, setFilter, setRange],
   );
 
   const selectRankingFilter = useCallback(
@@ -432,7 +452,7 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
   const dataRange = displayRangeOf(overview);
   const labelRange = overview ? dataRange : query.range;
   const compareSeries = comparisonSeriesOf(overview);
-  const ignored = ignoredParamNames(urlIssues);
+  const ignored = ignoredParamNames(visibleUrlIssues(urlIssues, scope));
   const generated = overview ? formatGeneratedAt(overview.meta?.generatedAt, coverage?.timezone) : null;
   const windowLabel = windowLabelOf(overview);
   const viewsUnavailable = overview?.availability?.views === false;
@@ -601,6 +621,9 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
           series={overview?.series ?? []}
           compareSeries={compareSeries}
           coverage={coverage}
+          // 与地址栏的环比开关一致（admin canonical 显式 compare=1/0）：
+          // 关闭时趋势卡说「环比已关闭」，不把主动关闭误报成「暂无可比历史」。
+          compareEnabled={query.compare}
           loading={updating}
           error={errorOnly ? overviewError : null}
           onRetry={retryOverview}
