@@ -359,6 +359,18 @@ describe('AnalyticsFilters · 角色门槛', () => {
     expect(screen.queryByLabelText('地区')).toBeNull();
     expect(screen.queryByLabelText('设备')).toBeNull();
   });
+
+  it('作者（public scope）不渲染无效的环比开关，只有管理员显示控制', () => {
+    const { rerender } = render(
+      <Harness initial={q({ compare: false })} scope="public" onEmit={vi.fn()} />,
+    );
+    // public canonical 允许 compare=0，但作者没有开关可操作（setCompare 会被 hook 拒绝）
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByText(/环比上一周期/)).toBeNull();
+
+    rerender(<Harness initial={q()} scope="admin" onEmit={vi.fn()} />);
+    expect(screen.getByRole('switch', { name: /环比上一周期/ })).toBeTruthy();
+  });
 });
 
 describe('AnalyticsFilters · 手机抽屉', () => {
@@ -398,6 +410,92 @@ describe('AnalyticsFilters · 手机抽屉', () => {
     expect(next.range).toBe('7d');
     expect(next.compare).toBe(false);
     expect(screen.queryByTestId('filters-drawer')).toBeNull();
+  });
+
+  it('应用：读取尚未回车的路径文本，不丢失最后一次输入', async () => {
+    const onEmit = vi.fn();
+    render(<Harness initial={q()} onEmit={onEmit} />);
+
+    fireEvent.click(screen.getByTestId('filters-trigger'));
+    await screen.findByTestId('filters-drawer');
+
+    // 只输入、不回车的文本仍停留在输入框里；草稿阶段不发变更。
+    fireEvent.change(screen.getByLabelText('页面路径'), { target: { value: '/about' } });
+    expect(onEmit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+    expect(onEmit).toHaveBeenCalledTimes(1);
+    const next = lastEmit(onEmit);
+    expect(next.filters).toEqual({ path: '/about' });
+    expect(next.dimension).toBe('path');
+    expect(screen.queryByTestId('filters-drawer')).toBeNull();
+  });
+
+  it('应用：国家/地区 / 地区文本同样被读取（country 与 region 自洽）', async () => {
+    const onEmit = vi.fn();
+    render(<Harness initial={q()} onEmit={onEmit} />);
+
+    fireEvent.click(screen.getByTestId('filters-trigger'));
+    await screen.findByTestId('filters-drawer');
+
+    fireEvent.change(screen.getByLabelText('国家/地区'), { target: { value: 'cn' } });
+    fireEvent.change(screen.getByLabelText('地区'), { target: { value: 'CN|beijing' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+    expect(onEmit).toHaveBeenCalledTimes(1);
+    expect(lastEmit(onEmit).filters).toEqual({ country: 'CN', region: 'CN|beijing' });
+  });
+
+  it('回车与应用一致：先回车提交一个文本，再点应用不丢另一个', async () => {
+    const onEmit = vi.fn();
+    render(<Harness initial={q()} onEmit={onEmit} />);
+
+    fireEvent.click(screen.getByTestId('filters-trigger'));
+    await screen.findByTestId('filters-drawer');
+
+    const pathInput = screen.getByLabelText('页面路径');
+    fireEvent.change(pathInput, { target: { value: '/about' } });
+    fireEvent.keyDown(pathInput, { key: 'Enter' });
+    expect(onEmit).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('地区'), { target: { value: 'CN|beijing' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+    expect(onEmit).toHaveBeenCalledTimes(1);
+    expect(lastEmit(onEmit).filters).toEqual({ path: '/about', region: 'CN|beijing' });
+  });
+
+  it('非法文本点应用不发出变更：提示错误并保持抽屉打开', async () => {
+    const onEmit = vi.fn();
+    render(<Harness initial={q()} onEmit={onEmit} />);
+
+    fireEvent.click(screen.getByTestId('filters-trigger'));
+    await screen.findByTestId('filters-drawer');
+
+    fireEvent.change(screen.getByLabelText('页面路径'), {
+      target: { value: 'javascript:alert(1)' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+    expect(onEmit).not.toHaveBeenCalled();
+    expect(screen.getByTestId('filters-drawer')).toBeTruthy();
+    expect(screen.getByText(/页面路径无效/)).toBeTruthy();
+  });
+
+  it('输入文本后再次操作其它控件，文本不会丢失', async () => {
+    const onEmit = vi.fn();
+    render(<Harness initial={q()} onEmit={onEmit} />);
+
+    fireEvent.click(screen.getByTestId('filters-trigger'));
+    await screen.findByTestId('filters-drawer');
+
+    fireEvent.change(screen.getByLabelText('页面路径'), { target: { value: '/about' } });
+    fireEvent.change(screen.getByLabelText('设备'), { target: { value: 'mobile' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+    expect(onEmit).toHaveBeenCalledTimes(1);
+    expect(lastEmit(onEmit).filters).toEqual({ path: '/about', device: 'mobile' });
   });
 
   it('取消：丢弃草稿，不改变任何 state，焦点回到入口', async () => {

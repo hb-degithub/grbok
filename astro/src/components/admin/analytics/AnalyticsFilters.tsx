@@ -61,6 +61,28 @@ const DEVICE_LABELS: Record<string, string> = {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/**
+ * 需要手输的筛选。
+ *
+ * 国家也在其中：overview.countries 只有 Top N（且公开范围只有热度档位），
+ * Top N 之外的国家仍要能精确筛选，所以它和 path / region 一样是文本输入，
+ * 只是额外带一份 Top N 的 datalist 建议。
+ */
+const TEXT_FILTER_NAMES = ['path', 'country', 'region'] as const;
+type TextFilterName = (typeof TEXT_FILTER_NAMES)[number];
+
+function textValuesOf(state: AnalyticsQueryState): Record<TextFilterName, string> {
+  return {
+    path: state.filters.path ?? '',
+    country: state.filters.country ?? '',
+    region: state.filters.region ?? '',
+  };
+}
+
+function textFilterError(name: TextFilterName): string {
+  return `${FILTER_LABELS[name]}无效，未应用`;
+}
+
 const CONTROL =
   'min-h-9 w-full rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-2 py-1 font-mono text-[11px] text-[var(--sf-ink)] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
 const LABEL = 'mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]';
@@ -220,6 +242,41 @@ function withFilterValue(
   return { ...state, filters };
 }
 
+interface TextOverlay {
+  next: AnalyticsQueryState;
+  errors: Partial<Record<TextFilterName, string>>;
+}
+
+/**
+ * 把「还没回车 / 还没点应用」的文本输入并入查询。
+ *
+ * 抽屉的「应用」必须读到用户刚敲进去、还停在输入框里的值：只读草稿会丢掉
+ * 最后一次输入。规则与回车完全一致：合法值写入，空值清除，非法值只报错不写入。
+ * 非文本控件（下拉 / 时间范围）变更时也走这里，避免手输内容被下一次变更冲掉。
+ */
+function overlayTexts(
+  base: AnalyticsQueryState,
+  texts: Record<TextFilterName, string>,
+  names: readonly TextFilterName[] = TEXT_FILTER_NAMES,
+): TextOverlay {
+  let next = base;
+  const errors: Partial<Record<TextFilterName, string>> = {};
+  for (const name of names) {
+    const trimmed = (texts[name] ?? '').trim();
+    if (trimmed === (base.filters[name] ?? '')) continue;
+    if (!trimmed) {
+      next = withFilterValue(next, name, null);
+      continue;
+    }
+    if (normalizeAnalyticsFilterValue(name, trimmed) === null) {
+      errors[name] = textFilterError(name);
+      continue;
+    }
+    next = withFilterValue(next, name, trimmed);
+  }
+  return { next, errors };
+}
+
 function filterValueLabel(
   name: AnalyticsFilterName,
   value: string,
@@ -278,42 +335,37 @@ function SelectField({ id, label, value, options, placeholder = '全部', onChan
 
 interface TextFieldProps {
   id: string;
-  name: AnalyticsFilterName;
   label: string;
   hint: string;
   placeholder?: string;
-  value: string | undefined;
-  onChange: (value: string | null) => void;
+  /** 受控于调用方（页面的待提交文本），组件自身不保存「未提交」的副本。 */
+  value: string;
+  error?: string;
+  /** Top N 建议（datalist）：可选，不限制输入自由值。 */
+  suggestions?: AnalyticsFilterOption[];
+  onChange: (value: string) => void;
+  onSubmit: () => void;
 }
 
 /**
- * 路径 / 地区没有 Top N 选项，用受校验的文本输入：
- * 回车应用，非法值只提示、不写进查询（不静默改成别的值）。
+ * 路径 / 国家 / 地区没有完整选项，用受校验的文本输入：
+ * 回车或失焦应用，非法值只提示、不写进查询（不静默改成别的值）。
+ *
+ * 输入值由调用方持有，因为「应用」必须读到尚未提交的文本；组件内部再存一份
+ * 副本会在抽屉草稿更新时被覆盖或丢失。
  */
-function TextField({ id, name, label, hint, placeholder, value, onChange }: TextFieldProps) {
-  const [text, setText] = useState(value ?? '');
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    setText(value ?? '');
-    setError('');
-  }, [value]);
-
-  const submit = () => {
-    const trimmed = text.trim();
-    if (!trimmed) {
-      setError('');
-      onChange(null);
-      return;
-    }
-    if (normalizeAnalyticsFilterValue(name, trimmed) === null) {
-      setError(`${label}无效，未应用`);
-      return;
-    }
-    setError('');
-    onChange(trimmed);
-  };
-
+function TextField({
+  id,
+  label,
+  hint,
+  placeholder,
+  value,
+  error = '',
+  suggestions,
+  onChange,
+  onSubmit,
+}: TextFieldProps) {
+  const listId = suggestions && suggestions.length > 0 ? `${id}-options` : undefined;
   const hintId = `${id}-hint`;
   return (
     <div className="min-w-0">
@@ -323,22 +375,31 @@ function TextField({ id, name, label, hint, placeholder, value, onChange }: Text
       <input
         id={id}
         type="text"
-        value={text}
+        value={value}
         placeholder={placeholder}
+        autoComplete="off"
+        list={listId}
         aria-describedby={hintId}
         aria-invalid={error ? true : undefined}
-        onChange={(event) => {
-          setText(event.target.value);
-          setError('');
-        }}
+        onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
-            submit();
+            onSubmit();
           }
         }}
+        onBlur={onSubmit}
         className={CONTROL}
       />
+      {listId ? (
+        <datalist id={listId}>
+          {suggestions!.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </datalist>
+      ) : null}
       <p
         id={hintId}
         className={`mt-1 text-[10px] leading-snug ${error ? 'text-[var(--sf-ink)]' : 'text-[var(--sf-ink-3)]'}`}
@@ -354,10 +415,25 @@ interface FilterFieldsProps {
   scope: AnalyticsScope;
   options: AnalyticsFilterOptions;
   idPrefix: string;
+  /** 待提交的文本输入（路径 / 国家 / 地区）。 */
+  texts: Record<TextFilterName, string>;
+  textErrors: Partial<Record<TextFilterName, string>>;
   onChange: (next: AnalyticsQueryState) => void;
+  onTextChange: (name: TextFilterName, value: string) => void;
+  onTextSubmit: (name: TextFilterName) => void;
 }
 
-function FilterFields({ state, scope, options, idPrefix, onChange }: FilterFieldsProps) {
+function FilterFields({
+  state,
+  scope,
+  options,
+  idPrefix,
+  texts,
+  textErrors,
+  onChange,
+  onTextChange,
+  onTextSubmit,
+}: FilterFieldsProps) {
   const crossFilter = scope === 'admin';
   const id = (suffix: string) => `${idPrefix}-filter-${suffix}`;
   return (
@@ -382,20 +458,27 @@ function FilterFields({ state, scope, options, idPrefix, onChange }: FilterField
             })}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">
-            周期对比
-          </span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={state.compare}
-            onClick={() => onChange({ ...state, compare: !state.compare })}
-            className={state.compare ? BUTTON_ON : BUTTON_OFF}
-          >
-            环比上一周期{state.compare ? '：开' : '：关'}
-          </button>
-        </div>
+        {/*
+          环比是 admin canonical 的显式参数（compare=1/0）；公开范围没有这个开关，
+          渲染它只会调用一个必然被 hook 拒绝的 setter，并把「操作不支持」伪造成
+          「链接参数被忽略」。因此作者界面不渲染控件。
+        */}
+        {crossFilter ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">
+              周期对比
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={state.compare}
+              onClick={() => onChange({ ...state, compare: !state.compare })}
+              className={state.compare ? BUTTON_ON : BUTTON_OFF}
+            >
+              环比上一周期{state.compare ? '：开' : '：关'}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
@@ -408,12 +491,13 @@ function FilterFields({ state, scope, options, idPrefix, onChange }: FilterField
         />
         <TextField
           id={id('path')}
-          name="path"
           label={FILTER_LABELS.path}
-          hint="站内路径（/ 开头），回车应用"
+          hint="站内路径（/ 开头），回车或离开输入框应用"
           placeholder="/about"
-          value={state.filters.path}
-          onChange={(value) => onChange(withFilterValue(state, 'path', value))}
+          value={texts.path}
+          error={textErrors.path}
+          onChange={(value) => onTextChange('path', value)}
+          onSubmit={() => onTextSubmit('path')}
         />
         <SelectField
           id={id('referrerOrigin')}
@@ -424,21 +508,26 @@ function FilterFields({ state, scope, options, idPrefix, onChange }: FilterField
         />
         {crossFilter ? (
           <>
-            <SelectField
+            <TextField
               id={id('country')}
               label={FILTER_LABELS.country}
-              value={state.filters.country}
-              options={options.countries}
-              onChange={(value) => onChange(withFilterValue(state, 'country', value))}
+              hint="ISO 两位国家码（如 CN），回车或离开输入框应用"
+              placeholder="CN"
+              value={texts.country}
+              error={textErrors.country}
+              suggestions={options.countries}
+              onChange={(value) => onTextChange('country', value)}
+              onSubmit={() => onTextSubmit('country')}
             />
             <TextField
               id={id('region')}
-              name="region"
               label={FILTER_LABELS.region}
-              hint="汇总键 country|region，回车应用"
+              hint="汇总键 country|region，回车或离开输入框应用"
               placeholder="CN|beijing"
-              value={state.filters.region}
-              onChange={(value) => onChange(withFilterValue(state, 'region', value))}
+              value={texts.region}
+              error={textErrors.region}
+              onChange={(value) => onTextChange('region', value)}
+              onSubmit={() => onTextSubmit('region')}
             />
             <SelectField
               id={id('device')}
@@ -514,6 +603,22 @@ export default function AnalyticsFilters({
   const { isMobile } = useBreakpoint();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [draft, setDraft] = useState<AnalyticsQueryState>(query);
+  /**
+   * 文本输入的「待提交」原文（路径 / 国家 / 地区）。
+   *
+   * 由本组件持有（而不是 TextField 内部）才能在点「应用」时读到尚未回车的值；
+   * 文本自身不同步进草稿，避免每敲一个字就重渲染草稿或写 URL。
+   */
+  const [texts, setTexts] = useState<Record<TextFilterName, string>>(() => textValuesOf(query));
+  const [textErrors, setTextErrors] = useState<Partial<Record<TextFilterName, string>>>({});
+  const textsRef = useRef(texts);
+  /**
+   * 哪些文本真正被用户改过。
+   *
+   * 只有「脏」文本才会在其它控件变更时被合并进查询：否则一个已经被
+   * postId → path 互斥规则清掉的路径，会从遗留的文本 state 里复活。
+   */
+  const dirtyTextRef = useRef<Set<TextFilterName>>(new Set());
   const triggerRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerId = useId();
@@ -521,10 +626,26 @@ export default function AnalyticsFilters({
 
   const activeCount = activeFilterNames(query.filters).length;
 
+  // 已应用查询是文本输入的事实来源：刷新 / 后退 / 应用成功之后回读一次。
+  // 草稿内的其它控件变更不触发这里，否则会覆盖正在输入、尚未提交的文本。
+  useEffect(() => {
+    const next = textValuesOf(query);
+    textsRef.current = next;
+    dirtyTextRef.current.clear();
+    setTexts(next);
+    setTextErrors({});
+  }, [query, drawerOpen]);
+
   // 打开抽屉时从「当前已应用查询」重新起稿：上一次取消的草稿绝不残留。
   useEffect(() => {
     if (drawerOpen) setDraft(query);
   }, [drawerOpen, query]);
+
+  // 跨断点（手机 → 桌面）：抽屉只在 mobile 渲染，必须主动关闭并释放滚动锁，
+  // 否则 open 状态会带着一个永远不显示的 dialog 和 body overflow:hidden 一起留下。
+  useEffect(() => {
+    if (!isMobile) setDrawerOpen(false);
+  }, [isMobile]);
 
   // 打开：锁滚动 + 焦点进入抽屉；关闭：恢复滚动并把焦点归还筛选入口。
   useEffect(() => {
@@ -545,15 +666,90 @@ export default function AnalyticsFilters({
     };
   }, [drawerOpen]);
 
-  const apply = useCallback(
-    (next: AnalyticsQueryState) => {
-      onApply(sanitizeAnalyticsQueryState(next, scope));
+  const handleTextChange = useCallback((name: TextFilterName, value: string) => {
+    const next = { ...textsRef.current, [name]: value };
+    textsRef.current = next;
+    dirtyTextRef.current.add(name);
+    setTexts(next);
+    setTextErrors((prev) => {
+      if (!(name in prev)) return prev;
+      const cleared = { ...prev };
+      delete cleared[name];
+      return cleared;
+    });
+  }, []);
+
+  /**
+   * 合并「尚未提交」的文本输入，再净化成一份可写 URL 的完整查询。
+   *
+   * 只合并被用户改过的文本（dirty）；合并成功后把文本值回读成净化后的结果，
+   * 保证「输入框显示什么」与「查询里有什么」不会分叉。
+   */
+  const composeNext = useCallback(
+    (base: AnalyticsQueryState) => {
+      const overlay = overlayTexts(base, textsRef.current, [...dirtyTextRef.current]);
+      const sanitized = sanitizeAnalyticsQueryState(overlay.next, scope);
+      const nextTexts = { ...textsRef.current };
+      for (const name of TEXT_FILTER_NAMES) {
+        // 非法值保持原样留在输入框里，并继续算脏（用户还能改）。
+        if (overlay.errors[name]) continue;
+        nextTexts[name] = sanitized.filters[name] ?? '';
+        dirtyTextRef.current.delete(name);
+      }
+      textsRef.current = nextTexts;
+      setTexts(nextTexts);
+      setTextErrors(overlay.errors);
+      return sanitized;
     },
-    [onApply, scope],
+    [scope],
   );
 
-  // 请求进行中仍允许改筛选：hook 会取消/丢弃过期响应，地址栏始终是唯一事实来源。
-  const commit = apply;
+  // 桌面 inline：控件变化与待提交文本一起应用，地址栏始终是唯一事实来源。
+  const commitInline = useCallback(
+    (next: AnalyticsQueryState) => {
+      onApply(composeNext(next));
+    },
+    [composeNext, onApply],
+  );
+
+  // 抽屉：只更新草稿，绝不改 URL；「应用」时再整体提交。
+  const changeDraft = useCallback(
+    (next: AnalyticsQueryState) => {
+      setDraft(composeNext(next));
+    },
+    [composeNext],
+  );
+
+  /** 回车 / 失焦 / 「应用」共用同一条校验规则：非法值只提示、不写入。 */
+  const submitText = useCallback(
+    (name: TextFilterName) => {
+      const base = drawerOpen ? draft : query;
+      const trimmed = (textsRef.current[name] ?? '').trim();
+      if (trimmed && normalizeAnalyticsFilterValue(name, trimmed) === null) {
+        setTextErrors((prev) => ({ ...prev, [name]: textFilterError(name) }));
+        return;
+      }
+      const next = composeNext(withFilterValue(base, name, trimmed || null));
+      if (drawerOpen) setDraft(next);
+      else onApply(next);
+    },
+    [composeNext, draft, drawerOpen, onApply, query],
+  );
+
+  /**
+   * 「应用」= 把抽屉草稿 + 输入框里尚未回车的文本一起提交。
+   *
+   * 这是本轮审查的关键修复：点击应用会先触发输入框 blur（真实浏览器），但
+   * jsdom / 某些交互顺序下 blur 不保证先于 click 完成；直接读草稿会在
+   * 「刚敲进去但没回车」时丢掉最后一次输入。这里显式读取 textsRef。
+   */
+  const applyDrawer = useCallback(() => {
+    const overlay = overlayTexts(draft, textsRef.current);
+    setTextErrors(overlay.errors);
+    if (Object.keys(overlay.errors).length > 0) return;
+    onApply(sanitizeAnalyticsQueryState(overlay.next, scope));
+    setDrawerOpen(false);
+  }, [draft, onApply, scope]);
 
   const handleDrawerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
@@ -578,7 +774,7 @@ export default function AnalyticsFilters({
   };
 
   const removeFilter = (name: AnalyticsFilterName) => {
-    commit(withFilterValue(query, name, null));
+    onApply(composeNext(withFilterValue(query, name, null)));
   };
 
   return (
@@ -619,7 +815,11 @@ export default function AnalyticsFilters({
               scope={scope}
               options={options}
               idPrefix="inline"
-              onChange={commit}
+              texts={texts}
+              textErrors={textErrors}
+              onChange={commitInline}
+              onTextChange={handleTextChange}
+              onTextSubmit={submitText}
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -673,7 +873,11 @@ export default function AnalyticsFilters({
               scope={scope}
               options={options}
               idPrefix="drawer"
-              onChange={(next) => setDraft(sanitizeAnalyticsQueryState(next, scope))}
+              texts={texts}
+              textErrors={textErrors}
+              onChange={changeDraft}
+              onTextChange={handleTextChange}
+              onTextSubmit={submitText}
             />
 
             <div className="mt-4 flex items-center justify-end gap-2 border-t border-[var(--sf-line)] pt-3">
@@ -682,10 +886,7 @@ export default function AnalyticsFilters({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  apply(draft);
-                  setDrawerOpen(false);
-                }}
+                onClick={applyDrawer}
                 className={BUTTON_ON}
               >
                 应用
