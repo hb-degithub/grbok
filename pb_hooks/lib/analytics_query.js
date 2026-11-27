@@ -47,6 +47,11 @@ var CACHE_MAX_ENTRIES = 64;
 // 既不落库也不进响应；与 stats_lib.blogStats 的 hash 桶同构，保持既有公开查询兼容。
 var OVERVIEW_RATE_LIMIT_PER_MIN = 30;
 var OVERVIEW_RATE_WINDOW_MS = 60 * 1000;
+// 认证角色同样限流（2026-11-27 最终审查修复）：只约束匿名请求时，reader 用同一
+// IP 可以无限放大查询成本（每个权限范围都是新的缓存键）。reader 与匿名同阈值、
+// 按「用户身份」分桶（不和同 IP 的匿名请求互相挤占）；author 读设备分布，保留
+// 更高阈值；admin / super_admin 豁免（后台工作台会并发多图查询）。
+var OVERVIEW_RATE_LIMIT_AUTHOR_PER_MIN = 60;
 
 // 已发布文章标题索引的进程内短 TTL（60s）。缓存同时记录 posts 的已发布数量作为
 // 版本探针：发布/下架会改变计数，旧索引立即失效；只改标题时最多滞后一个 TTL，
@@ -136,6 +141,30 @@ function maxDay(left, right) {
   if (!time.isValidDay(left)) return time.isValidDay(right) ? right : '';
   if (!time.isValidDay(right)) return left;
   return left > right ? left : right;
+}
+
+// raw 数据真正覆盖的起点 = max(90 天保留边界, source_min_day)。
+// source_min_day 是「最早一条可核验原始事件」的持久化证据：缺失（首次部署、
+// meta 不可读）时不能把任意日期当成已采集，因此返回 ''。
+function rawCoverageStart(plan) {
+  if (!plan) return '';
+  if (!time.isValidDay(plan.rawFromDay) || !time.isValidDay(plan.sourceMinDay)) return '';
+  return plan.rawFromDay > plan.sourceMinDay ? plan.rawFromDay : plan.sourceMinDay;
+}
+
+// 某个「过去的日子」是否可以由 raw 数据给出终值：
+//   * 只有本次请求的权威来源是 raw 时才成立（mixed-daily 的终值只来自 rollup，
+//     水位之后的 raw 日绝不是终值）；
+//   * 今天（残日）永远不是完整日；
+//   * 该日必须落在 raw 覆盖起点之后：保留期之外、或早于首次采集的日期
+//     都是「没有数据证据」，不能标成完整的 0 浏览。
+function rawDayComplete(plan, day) {
+  if (!plan || plan.mode !== 'raw') return false;
+  if (!time.isValidDay(day) || !time.isValidDay(plan.today)) return false;
+  if (day >= plan.today) return false;
+  var coverStart = rawCoverageStart(plan);
+  if (!coverStart) return false;
+  return day >= coverStart;
 }
 
 // 固定阈值、不随当前最大值动态计算（与 stats_lib.publicCountryLevel 同口径）。
@@ -256,11 +285,15 @@ function planQuery(query, kind, context) {
     previousStart = time.shiftDay(today, 2 - 2 * count);
     previousEnd = time.shiftDay(today, -count);
     if (time.isValidDay(previousStart) && time.isValidDay(previousEnd)) {
-      // 上周期起点必须落在可核验数据起点之后；raw 模式的整段上周期还必须落在
-      // raw 保留边界内（否则只能拿被清理过的数据算基线，等于伪造环比）。
-      var dataStart = sourceMinDay || previousStart;
-      compareEligible = previousStart >= dataStart;
-      if (compareEligible && mode === 'raw') compareEligible = previousStart >= rawFrom;
+      // 2026-11-27 最终审查修复：必须同时有「可核验的数据起点证据」（source_min_day）
+      // 与「raw 保留边界覆盖」才允许环比。旧实现的 `sourceMinDay || previousStart`
+      // 在没有 meta 的首次部署会把上周期起点当成数据起点 → 用不存在的 0 浏览
+      // 伪造 baseline/delta。缺失证据时一律不可比。
+      var coverStart = '';
+      if (time.isValidDay(sourceMinDay)) {
+        coverStart = sourceMinDay > rawFrom ? sourceMinDay : rawFrom;
+      }
+      compareEligible = !!coverStart && previousStart >= coverStart;
     }
   }
 
@@ -1270,26 +1303,45 @@ function previousWindowOf(plan, filters) {
   };
 }
 
-function compareOf(plan, currentCompleteAverage, previous) {
+// 环比可用性（唯一判定点）。显式接收两侧覆盖信息：
+//   current  = { completeDays, missingDays: [], completeAverage }
+//   previous = previousWindowOf() 的结果（null 表示上周期没有等长完整覆盖）
+//
+// 2026-11-27 最终审查修复：只有「当前完整日数 === 上周期桶数」且两侧都没有缺日
+// 时才 available。旧实现只检查 currentCompleteAverage 是否存在：当前窗口缺一天
+// （completeDays=28、previous.days=29）时仍然算出 delta，等于用不同分母伪造环比。
+// 不可用时 baseline/delta 恒为 null，reason 明确区分是哪一侧缺覆盖。
+function compareOf(plan, current, previous) {
   var result = { available: false, baseline: null, delta: null, reason: null };
   if (!plan.compareRequested) return result;
   if (!plan.compareEligible) {
     if (plan.monthly) result.reason = 'RANGE_NOT_COMPARABLE';
     else if (plan.range === '90d') result.reason = 'RANGE_90D_NOT_COMPARABLE';
-    else result.reason = 'PREVIOUS_WINDOW_OUTSIDE_RAW';
+    else result.reason = 'PREVIOUS_WINDOW_NOT_COVERED';
     return result;
   }
   if (!previous || previous.days === 0) {
     result.reason = 'PREVIOUS_WINDOW_NOT_COVERED';
     return result;
   }
-  if (typeof currentCompleteAverage !== 'number' || !isFinite(currentCompleteAverage)) {
-    result.reason = 'CURRENT_WINDOW_INCOMPLETE';
+  var currentInfo = current || {};
+  if (currentInfo.missingDays && currentInfo.missingDays.length > 0) {
+    result.reason = 'CURRENT_WINDOW_NOT_COVERED';
+    return result;
+  }
+  var completeDays = Number(currentInfo.completeDays);
+  if (!isFinite(completeDays) || completeDays <= 0 || completeDays !== previous.days) {
+    result.reason = 'CURRENT_WINDOW_NOT_COVERED';
+    return result;
+  }
+  var currentAverage = currentInfo.completeAverage;
+  if (typeof currentAverage !== 'number' || !isFinite(currentAverage)) {
+    result.reason = 'CURRENT_WINDOW_NOT_COVERED';
     return result;
   }
   result.available = true;
   result.baseline = previous.pageViews / previous.days;
-  result.delta = currentCompleteAverage - result.baseline;
+  result.delta = currentAverage - result.baseline;
   return result;
 }
 
@@ -1327,8 +1379,10 @@ function buildSeries(plan, collected) {
       bucket: row.day,
       pageViews: row.pageViews,
       visitorDays: row.visitorDays,
-      // 只有已日结的日期才是「终值」；今天与水位之后的日期来自 raw。
-      complete: row.source === 'rollup',
+      // 终值判定（2026-11-27 最终审查修复）：已日结（rollup）日恒为终值；
+      // raw 模式下「保留期内且有采集证据」的过去日同样是终值 —— 前端才能
+      // 渲染完整的过去日与环比。今天与水位之后的 raw 日永远不是终值。
+      complete: row.source === 'rollup' ? true : rawDayComplete(plan, row.day),
     });
   }
   return series;
@@ -1353,16 +1407,10 @@ function buildSeries(plan, collected) {
 function buildPreviousSeries(plan, collected) {
   var rows = collected && collected.rows ? collected.rows : [];
   if (!rows.length) return [];
-  var series = buildSeries(plan, collected);
-  if (!plan.monthly && plan.mode === 'raw') {
-    for (var i = 0; i < series.length; i++) {
-      // 防御：bucket 一定是自然日；早于今天才算已结束的整天（raw 即终值）。
-      if (time.isValidDay(series[i].bucket)) {
-        series[i].complete = series[i].bucket < plan.today;
-      }
-    }
-  }
-  return series;
+  // 与当前 series 共用同一段 buildSeries 实现（含 rawDayComplete 的覆盖判定），
+  // 绝不为上一周期另写一套 complete 规则：否则会出现「当前序列说某日完整、
+  // 上一周期序列对同一天说未完整」的自相矛盾。
+  return buildSeries(plan, collected);
 }
 
 function buildPayload(query, plan, kind, scope) {
@@ -1576,8 +1624,23 @@ function buildPayload(query, plan, kind, scope) {
   // 上一周期只取一次数，previousSeries / compare.baseline+delta / meta.previous
   // 三者共用同一份 collected：只要有一段不可用，三个字段一起变成「没有」，
   // 绝不出现「有基线没序列」或「序列短一截」的半可用状态。
+  // 当前窗口的完整日数量：直接数 series 上 complete=true 的桶（已经排除今天，
+  // mixed-daily 水位之后的 raw 日也不是 complete）。只有它与上周期桶数一致、
+  // 且两侧都没有缺日时，环比才 available —— 否则 baseline/delta 一律 null。
+  var completeDays = 0;
+  for (var c = 0; c < payload.series.length; c++) {
+    if (payload.series[c].complete === true) completeDays++;
+  }
   var previousWindow = plan.compareEligible ? previousWindowOf(plan, filters) : null;
-  payload.compare = compareOf(plan, payload.metrics.completeDayAverage, previousWindow);
+  payload.compare = compareOf(
+    plan,
+    {
+      completeDays: completeDays,
+      missingDays: collected.missing,
+      completeAverage: payload.metrics.completeDayAverage,
+    },
+    previousWindow,
+  );
   payload.meta.previous = payload.compare.available
     ? { fromDay: plan.previousStartDay, toDay: plan.previousEndDay }
     : null;
@@ -1711,6 +1774,36 @@ function maybeCleanupOverviewRateBuckets(nowMs) {
   }
 }
 
+// 限流计划（纯函数，Node 测试直接锁定）：admin / super_admin 豁免；author 保留
+// 更高阈值；reader 与匿名同阈值（30/min）；其余一律按匿名桶处理。
+// 每个角色一个 scope 前缀，桶键 = scope + 身份哈希，绝不跨 scope 共享。
+function overviewRatePlan(role) {
+  var normalized = String(role === null || role === undefined ? '' : role).trim();
+  if (normalized === 'admin' || normalized === 'super_admin') {
+    return { exempt: true, limit: 0, scope: 'admin' };
+  }
+  if (normalized === 'author') {
+    return { exempt: false, limit: OVERVIEW_RATE_LIMIT_AUTHOR_PER_MIN, scope: 'author' };
+  }
+  if (normalized === 'reader') {
+    return { exempt: false, limit: OVERVIEW_RATE_LIMIT_PER_MIN, scope: 'reader' };
+  }
+  return { exempt: false, limit: OVERVIEW_RATE_LIMIT_PER_MIN, scope: 'anonymous' };
+}
+
+// 认证主体的桶键：用用户 id（不可伪造、且同一 IP 的多个读者互不挤占）。
+// 哈希后只存在于进程内存；原始 id / IP 不落库、不进响应、不进日志。
+function authenticatedRateSubject(actor) {
+  var id = '';
+  try { id = String(actor && actor.id ? actor.id : ''); } catch (_) { id = ''; }
+  if (!id) return '';
+  try {
+    return require('./mail_crypto.js').hashPrivate('analytics-overview-user', id);
+  } catch (_) {
+    return 'raw:user:' + id;
+  }
+}
+
 // 限流主体的真实来源：client_ip.clientIp 只在 TCP peer 命中 PB_TRUSTED_PROXY_IPS
 // 时才采信 ali-real-client-ip，否则使用不可伪造的 socket 对端地址。哈希后只存在于
 // 进程内存，原始 IP 不落库、不进响应、不进日志。
@@ -1729,14 +1822,24 @@ function overviewRateSubject(e) {
   }
 }
 
-function consumeOverviewRate(e, nowMs) {
+// 统一的 overview 限流入口：匿名按 client IP，认证按用户身份；admin 豁免。
+// 2026-11-27 最终审查修复：旧实现只对 `!actor` 限流，reader 可以无限放大查询成本。
+function consumeOverviewRate(e, actor, nowMs) {
   var now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+  var role = '';
+  if (actor) {
+    try { role = String(actor.get('role') || '').trim(); } catch (_) { role = ''; }
+  }
+  var plan = overviewRatePlan(actor ? role : '');
+  if (plan.exempt) return { allowed: true, retryAfterSeconds: 0, count: 0, exempt: true };
   maybeCleanupOverviewRateBuckets(now);
+  var subject = actor ? authenticatedRateSubject(actor) : '';
+  if (!subject) subject = overviewRateSubject(e);
   return rateLimitDecision(
     overviewRateStore(),
-    overviewRateSubject(e),
+    plan.scope + ':' + subject,
     now,
-    OVERVIEW_RATE_LIMIT_PER_MIN,
+    plan.limit,
     OVERVIEW_RATE_WINDOW_MS,
   );
 }
@@ -2077,13 +2180,14 @@ function handle(e, kind) {
     }
   }
 
-  // 匿名 overview 的防滥用限流：30 次/分钟/IP（真实客户端 IP 哈希桶）。
-  // 只约束未认证请求；带 token 的 reader/author/admin 由各自的鉴权与操作限流覆盖。
-  if (kind === 'overview' && !actor) {
-    var decision = consumeOverviewRate(e);
-    if (!decision.allowed) {
+  // overview 的防滥用限流：匿名 30 次/分钟/IP；reader 30 次/分钟/用户；
+  // author 60 次/分钟/用户；admin / super_admin 豁免（详见 overviewRatePlan）。
+  // 限流在缓存读取之前，命中缓存也计数，避免缓存把限流放大面绕开。
+  if (kind === 'overview') {
+    var rateDecision = consumeOverviewRate(e, actor);
+    if (!rateDecision.allowed) {
       try {
-        e.response().header().set('Retry-After', String(decision.retryAfterSeconds));
+        e.response().header().set('Retry-After', String(rateDecision.retryAfterSeconds));
       } catch (_) {}
       return jsonFail(e, 429, CODES.RATE_LIMITED, 'OVERVIEW_RATE_LIMITED');
     }
@@ -2162,6 +2266,11 @@ module.exports = {
   publicCountryLevels: publicCountryLevels,
   planQuery: planQuery,
   classifyDays: classifyDays,
+  rawCoverageStart: rawCoverageStart,
+  rawDayComplete: rawDayComplete,
+  overviewRatePlan: overviewRatePlan,
+  compareOf: compareOf,
+  buildSeries: buildSeries,
   dimensionFilterConflict: dimensionFilterConflict,
   interactionsFilterable: interactionsFilterable,
   rateLimitDecision: rateLimitDecision,
@@ -2172,8 +2281,8 @@ module.exports = {
   csvLine: csvLine,
   buildCsv: buildCsv,
   publishedPostIndex: publishedPostIndex,
-  // previousSeries 的桶规则（日 / 月、complete 口径）是纯函数，Node 测试直接
-  // 用合成 collected 锁定；生产路径只经由 buildPayload 调用。
+  // series / previousSeries 的桶规则（日 / 月、complete 口径）与环比判定都是
+  // 纯函数，Node 测试直接用合成 collected 锁定；生产路径只经由 buildPayload 调用。
   buildPreviousSeries: buildPreviousSeries,
   // 测试/诊断入口（生产路由只通过 overview/drilldown/exportCsv 访问）。
   _cacheStats: cacheStats,
