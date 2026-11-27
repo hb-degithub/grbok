@@ -114,7 +114,7 @@ function statusBox(title: string, body: string, action?: React.ReactNode, isAler
 }
 
 const controlClass =
-  'min-h-11 rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
+  'inline-flex min-h-9 items-center justify-center rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-xs text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
 
 export default function GeoObservatory({
   countries,
@@ -180,7 +180,7 @@ export default function GeoObservatory({
     );
   } else {
     body = (
-      <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(240px,1fr)]">
+      <div className="grid min-w-0 gap-5 lg:grid-cols-[minmax(0,1.75fr)_minmax(220px,1fr)] xl:grid-cols-[minmax(0,2fr)_minmax(240px,1fr)]">
         {/* 地图：只绘制能映射到世界地图 numeric 的国家 / 地区 */}
         <div className="min-w-0">
           <DualModeGeoMap
@@ -189,12 +189,12 @@ export default function GeoObservatory({
             onSelect={handleSelect}
           />
           {unmappedCount > 0 ? (
-            <p className="mt-3 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
+            <p className="mt-3 text-xs leading-relaxed text-[var(--sf-ink-3)]">
               地图仅绘制可定位区域，其余国家 / 地区仍计入排行。
             </p>
           ) : null}
           {smallCountryCount > 0 ? (
-            <p data-testid="geo-small-note" className="mt-1 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
+            <p data-testid="geo-small-note" className="mt-1 text-xs leading-relaxed text-[var(--sf-ink-3)]">
               另有样本过小的国家 / 地区未在此展示，不公开任何计数。
             </p>
           ) : null}
@@ -204,14 +204,14 @@ export default function GeoObservatory({
         <div className="min-w-0 lg:border-l lg:border-[var(--sf-line-soft)] lg:pl-5">
           <div className="mb-2 flex items-baseline justify-between gap-2">
             <h4 className="m-0 text-xs font-semibold text-[var(--sf-ink-2)]">热度排行</h4>
-            <span className="font-mono text-[9px] tracking-wider text-[var(--sf-ink-3)]">全部</span>
+            <span className="font-mono text-xs tracking-wider text-[var(--sf-ink-3)]">全部</span>
           </div>
-          <p className="mb-3 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
+          <p className="mb-3 text-xs leading-relaxed text-[var(--sf-ink-3)]">
             仅展示热度等级，不含精确访问量。
           </p>
           <div
             data-testid="geo-ranking"
-            className="max-h-[clamp(280px,60vw,520px)] overflow-auto pr-1"
+            className="max-h-[clamp(260px,42vw,400px)] overflow-auto pr-1"
           >
             <ol className="m-0 list-none p-0">
               {entries.map((entry, index) => {
@@ -220,7 +220,7 @@ export default function GeoObservatory({
                   <li key={entry.key} className="flex items-stretch gap-2 py-0.5">
                     <span
                       aria-hidden="true"
-                      className="w-5 shrink-0 pt-2 text-right font-mono text-[11px] text-[var(--sf-ink-3)] tabular-nums"
+                      className="w-5 shrink-0 pt-2 text-right font-mono text-xs text-[var(--sf-ink-3)] tabular-nums"
                     >
                       {index + 1}
                     </span>
@@ -237,7 +237,7 @@ export default function GeoObservatory({
                     >
                       <span className="flex min-w-0 items-center justify-between gap-2">
                         <span className="truncate text-sm font-medium text-[var(--sf-ink)]">{entry.name}</span>
-                        <span className="shrink-0 rounded-[2px] border border-[var(--sf-line-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--sf-ink-2)]">
+                        <span className="shrink-0 rounded-[2px] border border-[var(--sf-line-soft)] px-1.5 py-0.5 font-mono text-xs text-[var(--sf-ink-2)]">
                           热度：{geoLevelLabel(entry.level)}
                         </span>
                       </span>
@@ -259,7 +259,7 @@ export default function GeoObservatory({
             data-testid="geo-detail"
             data-country={selectedKey ?? 'none'}
             aria-live="polite"
-            className="mt-4 rounded-[3px] border border-[var(--sf-line-soft)] bg-[var(--sf-canvas)] px-3 py-2.5 text-xs text-[var(--sf-ink-2)]"
+            className="mt-4 min-w-0 break-words rounded-[3px] border border-[var(--sf-line-soft)] bg-[var(--sf-canvas)] px-3 py-2.5 text-xs text-[var(--sf-ink-2)]"
           >
             {selectedEntry ? (
               <div className="space-y-1.5">
@@ -268,7 +268,7 @@ export default function GeoObservatory({
                   <b className="font-medium text-[var(--sf-ink)]">{selectedEntry.name}</b>
                 </p>
                 <p className="m-0">热度：{geoLevelLabel(selectedEntry.level)}</p>
-                <p className="m-0 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
+                <p className="m-0 text-xs leading-relaxed text-[var(--sf-ink-3)]">
                   公开视图只显示热度等级，不含精确访问量。
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">

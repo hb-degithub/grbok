@@ -92,6 +92,10 @@ vi.mock('../../lib/echarts-map', () => ({
   },
   registerWorldMap: vi.fn(() => Promise.resolve()),
   registerChinaMap: vi.fn(() => Promise.resolve()),
+  WORLD_MAP_STANDARD_META: {
+    approvalNo: '',
+    basis: '底图按中国自然资源部标准地图规范修正（含台湾、钓鱼岛及南海诸岛），仅作访客分布示意，不作为行政划界依据',
+  },
 }));
 
 // Mock Globe3D 组件（避免 Three.js 在测试环境中加载），并截获传入等级数据。

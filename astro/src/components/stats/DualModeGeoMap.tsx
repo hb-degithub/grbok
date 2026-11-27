@@ -9,7 +9,7 @@ import React, {
   lazy,
   Suspense,
 } from 'react';
-import { echarts, registerWorldMap, type EChartsInstance } from '../../lib/echarts-map';
+import { echarts, registerWorldMap, WORLD_MAP_STANDARD_META, type EChartsInstance } from '../../lib/echarts-map';
 import { chartTokens, isReducedMotion, watchTheme, withAlpha } from '../../lib/echarts-core';
 import { playMapTransition } from '../../lib/map-particles';
 import type { EChartsOption } from 'echarts';
@@ -232,11 +232,13 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
       animationEasingUpdate: 'cubicInOut',
       tooltip: {
         trigger: 'item',
+        confine: true,
         backgroundColor: tokens.surface,
-        borderColor: tokens.line,
+        borderColor: tokens.lineStrong,
         borderWidth: 1,
         padding: [8, 12],
-        textStyle: { color: tokens.ink, fontSize: 13 },
+        extraCssText: 'box-shadow: none; border-radius: 3px;',
+        textStyle: { color: tokens.ink, fontSize: 12, lineHeight: 18 },
         formatter: (params: any) => {
           const { name, data: itemData } = params;
           const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c: string) =>
@@ -251,14 +253,16 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
         },
       },
       // 固定三档：权重 1/2/3 与「低/中/高」一一对应，不随数据连续伸缩。
+      // show: false 只保留取色映射，视觉图例统一由工具栏顶部 <ul aria-label="热度图例"> 单源呈现。
       visualMap: {
+        show: false,
         type: 'piecewise',
         pieces: [
           { value: 1, label: '低', color: levelColor(0.7) },
           { value: 2, label: '中', color: levelColor(0.4) },
           { value: 3, label: '高', color: levelColor(0.08) },
         ],
-        textStyle: { color: tokens.ink3, fontSize: 11 },
+        textStyle: { color: tokens.ink3, fontSize: 12 },
         left: 16,
         bottom: 16,
         itemWidth: 12,
@@ -268,6 +272,8 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
       geo: {
         map: 'world',
         roam: true,
+        layoutCenter: ['50%', '52%'],
+        layoutSize: '104%',
         // 单选：ECharts 负责点击/动作时的互斥，select 样式见下。
         selectedMode: 'single',
         scaleLimit: { min: 0.8, max: 8 },
@@ -284,7 +290,7 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
           : {}),
         label: {
           show: false,
-          fontSize: 9,
+          fontSize: 12,
           color: tokens.ink2,
         },
         select: {
@@ -293,12 +299,12 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
             borderColor: tokens.accent,
             borderWidth: 1.5,
           },
-          label: { show: true, color: tokens.ink, fontWeight: 'bold' },
+          label: { show: false },
         },
         itemStyle: {
           areaColor: tokens.lineSoft,
           borderColor: tokens.lineStrong,
-          borderWidth: 0.5,
+          borderWidth: 0.6,
         },
         emphasis: {
           itemStyle: {
@@ -306,7 +312,7 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
             borderColor: tokens.accent,
             borderWidth: 1.5,
           },
-          label: { show: true, color: tokens.ink, fontWeight: 'bold' },
+          label: { show: false },
         },
       },
       series: [
@@ -551,75 +557,84 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
   const tab3dId = `${uid}-tab-3d`;
   const panel2dId = `${uid}-panel-2d`;
   const panel3dId = `${uid}-panel-3d`;
-  const mapHeight = 'h-[clamp(280px,60vw,520px)]';
+  const mapHeight = 'h-[clamp(260px,42vw,400px)]';
 
   const tabClass = (active: boolean) =>
-    `min-h-11 min-w-11 rounded-[2px] px-3 py-2 font-mono text-[11px] uppercase tracking-[0.14em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${
+    `inline-flex h-9 sm:h-8 min-w-[2.5rem] items-center justify-center rounded-[2px] px-3 font-mono text-xs uppercase tracking-[0.12em] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${
       active
         ? 'bg-[var(--sf-accent)] text-[var(--sf-on-accent)]'
         : 'text-[var(--sf-ink-2)] hover:text-[var(--sf-ink)]'
     }`;
 
   const controlClass =
-    'min-h-11 rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
+    'inline-flex h-9 sm:h-8 items-center justify-center rounded-[3px] border border-[var(--sf-line-control)] px-3 font-mono text-xs text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
+
+  const zoomBtnClass =
+    'inline-flex h-9 sm:h-8 items-center justify-center px-2.5 font-mono text-xs text-[var(--sf-ink-2)] transition-colors hover:bg-[var(--sf-canvas)] hover:text-[var(--sf-accent-ink)] focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--sf-accent)]';
 
   return (
     <div ref={rootRef} className="relative min-w-0">
       {/* 切换 / 缩放 / 图例 */}
-      <div className="mb-3 flex flex-wrap items-center gap-2 sm:gap-3">
-        {/* 2D/3D 切换 */}
-        <div className="flex rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-0.5" role="group" aria-label="渲染模式">
-          <div role="tablist" aria-label="地图模式切换" className="flex">
-            <button
-              ref={tab3dRef}
-              type="button"
-              role="tab"
-              id={tab3dId}
-              // aria-controls 只指向真实存在的面板：未激活的 tab 不引用不存在的 id。
-              aria-controls={renderMode === '3d' ? panel3dId : undefined}
-              aria-selected={renderMode === '3d'}
-              tabIndex={renderMode === '3d' ? 0 : -1}
-              onKeyDown={(event) => handleTabKeyDown(event, '3d')}
-              onClick={() => switchMode('3d')}
-              className={tabClass(renderMode === '3d')}
-            >
-              3D
-            </button>
-            <button
-              ref={tab2dRef}
-              type="button"
-              role="tab"
-              id={tab2dId}
-              aria-controls={renderMode === '2d' ? panel2dId : undefined}
-              aria-selected={renderMode === '2d'}
-              tabIndex={renderMode === '2d' ? 0 : -1}
-              onKeyDown={(event) => handleTabKeyDown(event, '2d')}
-              onClick={() => switchMode('2d')}
-              className={tabClass(renderMode === '2d')}
-            >
-              2D
-            </button>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 2D/3D 切换 */}
+          <div className="inline-flex rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-0.5" role="group" aria-label="渲染模式">
+            <div role="tablist" aria-label="地图模式切换" className="flex">
+              <button
+                ref={tab3dRef}
+                type="button"
+                role="tab"
+                id={tab3dId}
+                // aria-controls 只指向真实存在的面板：未激活的 tab 不引用不存在的 id。
+                aria-controls={renderMode === '3d' ? panel3dId : undefined}
+                aria-selected={renderMode === '3d'}
+                tabIndex={renderMode === '3d' ? 0 : -1}
+                onKeyDown={(event) => handleTabKeyDown(event, '3d')}
+                onClick={() => switchMode('3d')}
+                className={tabClass(renderMode === '3d')}
+              >
+                3D
+              </button>
+              <button
+                ref={tab2dRef}
+                type="button"
+                role="tab"
+                id={tab2dId}
+                aria-controls={renderMode === '2d' ? panel2dId : undefined}
+                aria-selected={renderMode === '2d'}
+                tabIndex={renderMode === '2d' ? 0 : -1}
+                onKeyDown={(event) => handleTabKeyDown(event, '2d')}
+                onClick={() => switchMode('2d')}
+                className={tabClass(renderMode === '2d')}
+              >
+                2D
+              </button>
+            </div>
           </div>
+
+          {renderMode === '2d' && mapReady && !loading && !error ? (
+            <div
+              className="inline-flex divide-x divide-[var(--sf-line)] overflow-hidden rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)]"
+              role="group"
+              aria-label="地图缩放"
+            >
+              <button type="button" onClick={() => zoomBy(ZOOM_STEP)} className={zoomBtnClass}>
+                放大
+              </button>
+              <button type="button" onClick={() => zoomBy(1 / ZOOM_STEP)} className={zoomBtnClass}>
+                缩小
+              </button>
+              <button type="button" onClick={resetView} className={zoomBtnClass}>
+                复位
+              </button>
+            </div>
+          ) : null}
         </div>
 
-        {renderMode === '2d' && mapReady && !loading && !error ? (
-          <div className="flex items-center gap-1" role="group" aria-label="地图缩放">
-            <button type="button" onClick={() => zoomBy(ZOOM_STEP)} className={controlClass}>
-              放大
-            </button>
-            <button type="button" onClick={() => zoomBy(1 / ZOOM_STEP)} className={controlClass}>
-              缩小
-            </button>
-            <button type="button" onClick={resetView} className={controlClass}>
-              复位
-            </button>
-          </div>
-        ) : null}
-
         {/* 热度图例：与 visualMap 三档一致，颜色只用强调色透明度区分 */}
-        <ul aria-label="热度图例" className="m-0 flex list-none flex-wrap items-center gap-3 p-0 sm:ml-auto">
+        <ul aria-label="热度图例" className="m-0 flex shrink-0 list-none flex-wrap items-center gap-3 p-0">
           {(['low', 'medium', 'high'] as const).map((level) => (
-            <li key={level} className="flex items-center gap-1.5 font-mono text-[10px] text-[var(--sf-ink-3)]">
+            <li key={level} className="flex items-center gap-1.5 font-mono text-xs text-[var(--sf-ink-3)]">
               <span
                 aria-hidden="true"
                 className={`h-2.5 w-2.5 rounded-[1px] bg-[var(--sf-accent)] ${
@@ -687,6 +702,13 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
           )}
         </div>
       ) : null}
+
+      <p className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs leading-relaxed text-[var(--sf-ink-3)]">
+        <span>{WORLD_MAP_STANDARD_META.basis}</span>
+        {WORLD_MAP_STANDARD_META.approvalNo ? (
+          <span className="shrink-0 font-mono">审图号：{WORLD_MAP_STANDARD_META.approvalNo}</span>
+        ) : null}
+      </p>
     </div>
   );
 }
