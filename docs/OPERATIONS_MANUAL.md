@@ -1,7 +1,7 @@
 # 胡巴博客运维手册
 
-**版本**: v1.0  
-**更新日期**: 2026年8月14日  
+**版本**: v1.1  
+**更新日期**: 2026年11月27日  
 **适用环境**: 生产服务器 (47.115.134.238)
 
 ---
@@ -649,7 +649,211 @@ curl -s https://hlydwz.com/
 
 ---
 
-## 九、联系信息
+## 九、分析数据运维（2026-11）
+
+> 适用对象：`page_views`（原始事件）与 `analytics_daily` / `analytics_daily_dimensions` /
+> `analytics_meta`（匿名日汇总），以及每天 03:17（Asia/Shanghai）的
+> `analytics-daily-finalize` cron。
+>
+> **本轮变更尚未在生产部署**：以下命令是操作步骤，不代表已经在生产执行过。
+
+### 9.1 生命周期总览
+
+| 数据 | 保留 | 说明 |
+|---|---|---|
+| `page_views` 原始事件 | 最近 90 个自然日（D-89..D-0） | 只保留 `pageview`/`link_click` 的匿名行；无 IP |
+| `analytics_daily` / `analytics_daily_dimensions` | 长期 | 日结派生数据；原始行清理后**不可重建** |
+| `analytics_meta` | 长期 | 单例水位，`source_min_day` + `last_finalized_day` |
+
+每天 cron 的处理顺序固定，不可交换：
+
+1. `backfill()`：从水位（或 `source_min_day`）连续日结到**昨天**；任何一天失败立即停止并保留水位。
+2. `retentionCleanup()`：只有在水位 ≥ `source_min_day`、且 `last_finalized_day` 确有汇总行时，才删除
+   `created < 今天上海日界 - 89 天` 的原始事件。
+
+一次查询的每个聚合项只有一个权威来源（rollup 或 raw），绝不把两套计数相加。
+
+### 9.2 部署前：先备份 `pb_data`，再应用迁移
+
+生产 `pb_data` 位于 Docker volume `blog_pb_data`（容器内 `/pb_data`）。**迁移前必须完成备份并验证可解包**：
+
+```bash
+cd /opt/hlydwz-blog/current
+./scripts/backup-pb-data.sh        # 项目既有备份脚本；若不存在则用下面的手动备份
+```
+
+没有备份脚本时的等价手动备份（SQLite 在线 tar 可能拿到不一致副本，建议低峰执行并短暂停止 `blog-pocketbase`）：
+
+```bash
+STAMP=$(date +%Y%m%d-%H%M%S)
+mkdir -p /opt/hlydwz-blog/backups/pb_data
+docker run --rm -v blog_pb_data:/data -v /opt/hlydwz-blog/backups/pb_data:/backup alpine \
+  tar -czf "/backup/pb_data-$STAMP.tar.gz" -C /data .
+tar -tzf "/opt/hlydwz-blog/backups/pb_data-$STAMP.tar.gz" >/dev/null && echo BACKUP_OK
+```
+
+只有看到 `BACKUP_OK` 才继续发布。备份文件包含用户邮箱、评论等个人信息，按现有备份保留策略存放，不要提交到仓库。
+
+### 9.3 部署与迁移校验
+
+发布新代码并重启 PocketBase 后，它会按文件名顺序应用两个新迁移：
+
+- `20261126183000_create_analytics_rollups`：建三个汇总集合、给 `page_views` 加
+  `post_id`（`cascadeDelete=false`）与 `geo_status`、补复合索引；
+- `20261127120000_backfill_page_views_post_id`：回填历史 `/posts/<slug>` 行的 `post_id`，
+  并重算受影响且已日结日期的 post 维度。
+
+校验（只读）：
+
+```bash
+# 1) 迁移已应用（PB 日志里应有对应 migrat 记录；失败时 PB 启动会报错）
+docker logs blog-pocketbase --since 30m | grep -i migrat
+
+# 2) 三个集合存在、规则关闭、水位行存在
+DB=/var/lib/docker/volumes/blog_pb_data/_data/data.db
+sqlite3 "$DB" "SELECT name FROM _collections WHERE name LIKE 'analytics%';"
+sqlite3 "$DB" "SELECT key, timezone, source_min_day, last_finalized_day FROM analytics_meta;"
+
+# 3) 回填后仍为空的 /posts/ 行：只应剩「已删除 / 歧义 / 非单段 slug」，0 不是目标
+sqlite3 "$DB" "SELECT COUNT(*) FROM page_views
+  WHERE event='pageview' AND (post_id IS NULL OR post_id='') AND substr(path,1,7)='/posts/';"
+```
+
+首次部署后、第一次日结完成前，`source_min_day` 为空是正常状态：此时 `range=all` 会返回
+`503 META_UNAVAILABLE`，`overview` 的环比也不可用。这属于「还没有可核验数据」，不是故障。
+
+**清理前对账（必须）**：在确认 raw 与 rollup 一致之前，不要执行任何手工删除。下面的查询按
+上海日界（+08:00）核对已日结日的日汇总与原始事件数：
+
+```bash
+sqlite3 "$DB" "
+SELECT d.day AS day,
+       d.page_views AS rollup_views,
+       (SELECT COUNT(*) FROM page_views p
+         WHERE p.event = 'pageview'
+           AND julianday(p.created) >= julianday(d.day || 'T00:00:00+08:00')
+           AND julianday(p.created) <  julianday(d.day || 'T00:00:00+08:00', '+1 day')) AS raw_views
+FROM analytics_daily d
+ORDER BY d.day DESC
+LIMIT 14;"
+```
+
+两个数字不一致时先排查（水位是否停滞后恢复、原始行是否已被清理、是否有跨日界边界问题），
+**不要**用 `DELETE` 或 `UPDATE` 把缺口抹平。
+
+### 9.4 日结 cron、水位与失败处理
+
+- 注册位置：`pb_hooks/stats_track.pb.js`，表达式 `17 3 * * *`，容器 `TZ=Asia/Shanghai`。
+- 进程内重入锁：上一轮未结束时本轮直接 `SKIPPED_OVERLAP`，不并发、不排队。
+- 日志标记：`[analytics-rollup] operation=daily-finalize result=OK|FAILED|SKIPPED_OVERLAP`，
+  失败时只带固定安全 code，不含 SQL、IP、visitor hash 或原始行。
+
+日结失败的安全码与含义：
+
+| code | 含义 | 处理 |
+|---|---|---|
+| `INVALID_DAY` | 日期不是合法 `YYYY-MM-DD` | 内部错误，查调用参数 |
+| `UNFINISHED_DAY` | 拒绝日结今天（自然日尚未结束） | 正常保护，不是故障 |
+| `SOURCE_BEFORE_MIN_DAY` | 早于 `source_min_day` 的伪零日 | 不重试伪造日期 |
+| `REBUILD_SOURCE_MISSING` | 该日已日结但原始行已被清理，拒绝重建 | **不要强推**；接受既有 rollup |
+| `ROLLUP_TX_FAILED` | 事务/未知错误（含 SQLite 约束） | 查磁盘、锁、日志；本轮不推进水位 |
+
+失败时的行为：当天原始事件全部保留（即使已超过 90 天），水位不前进，下一轮 cron 从失败日重试。
+没有手工触发的 HTTP 入口（设计如此），不要为了「补一天」去调用内部函数改库。
+
+### 9.5 backfill 与 cleanup 的失败边界
+
+- **backfill 失败**：连续水位停在失败日前一天。cron 每天重试；磁盘满、数据库锁、文件权限是最常见原因。
+- **cron 停摆超过 90 天**：恢复后 backfill 仍从水位继续；尚未日结的原始行不会被清理，
+  超过 90 天的部分作为补账保护数据保留。从未采集过的日期会进入 `coverage.missingDays`，不补 0。
+- **cleanup 被阻断**（不会删任何行，并记录日志）：
+  - `NO_WATERMARK`：还没有水位（首次部署），跳过；
+  - `RETENTION_SOURCE_MISSING`：找不到可核验的 `source_min_day`；
+  - `RETENTION_WATERMARK_BEFORE_SOURCE`：水位早于数据起点，说明水位不可信；
+  - `RETENTION_DAILY_MISSING`：`last_finalized_day` 没有对应汇总行。
+  修复 `analytics_meta`/日结后再等下一轮，**不要手工跳过守卫**。
+
+### 9.6 原始清理不可恢复
+
+`retentionCleanup` 的删除是**不可逆**的：rollup 不能把已删除的原始事件重建出来。恢复途径只有
+`pb_data` 备份（会同时回退备份之后的其它数据）。因此：
+
+- 不在分析保留期内手工 `DELETE FROM page_views`；
+- 不在未对账、未备份时执行「清理历史数据」类脚本；
+- 需要保留证据时，先导出/备份再操作。
+
+### 9.7 `missingDays` 诊断
+
+接口的 `coverage` 是唯一权威诊断入口（`overview` / `drilldown` 都返回）：
+
+```bash
+curl -s "https://hlydwz.com/api/analytics/overview?range=30d" | head -c 2000
+```
+
+判读顺序：
+
+1. `coverage.missingDays` 非空：水位内缺 `analytics_daily` 行 → 真实缺口，序列不会补 0；
+2. `coverage.detail` 为 `CROSS_FILTER_REQUIRES_RAW` / `POLICY_LIMITED`：能力边界，不是缺数；
+3. `coverage.metricEndDay < coverage.windowEndDay`：rollup 只到水位，之后的日子由 raw 回答；
+4. `metrics.todayPartial` 为 `null`：本次没有真正查询今天；为 0 表示今天确实还没有浏览。
+
+辅助只读检查：
+
+```bash
+sqlite3 "$DB" "SELECT COUNT(*) AS daily_rows, MIN(day), MAX(day) FROM analytics_daily;"
+sqlite3 "$DB" "SELECT day FROM analytics_daily ORDER BY day DESC LIMIT 10;"
+```
+
+如果水位之后的日期长期没有 `analytics_daily` 行，先看 cron 日志有没有 `FAILED` 与安全码，
+再按 §9.4 处理；不要用「按 0 补齐」掩盖缺口。
+
+### 9.8 回滚
+
+1. **代码回滚**：`git revert <部署提交>`（本轮文档提交无运行时影响），重新构建/重启；迁移不回滚也能运行
+   （旧代码不读取新字段/新集合）。
+2. **迁移 down**：
+   - `20261127120000_backfill_page_views_post_id` 的 down **有意 no-op**：数据迁移不做反向写回，
+     清空历史归属只会破坏正确数据；
+   - `20261126183000_create_analytics_rollups` 的 down 只删除本迁移新增的三个集合、两个字段与三个索引，
+     不删除 `page_views`/`posts` 历史行。
+3. **数据回滚**：按 §4.2 / §9.2 恢复备份。注意备份之后写入的评论、文章、分析数据都会回退；
+   若原始行已被清理，只有备份能恢复。
+4. **验证**：`curl -s http://127.0.0.1:8090/api/health`、`/admin/insights` 打开正常、
+   `node scripts/test-analytics-local.mjs`（本地）通过。
+
+### 9.9 GeoLite2 与分析地理状态
+
+GeoLite2 的放置、挂载与降级见 §2.4。分析侧的状态语义：
+
+- `geo_status=resolved`：已解析，`country` 非空；
+- `geo_status=unavailable`：**未配置数据库**（不是解析失败）；公开接口不输出国家等级；
+- `geo_status=unresolved`：数据库可用但该 IP 解析失败/无匹配。
+
+缺库时系统按设计降级，不伪造位置；不要把 `unavailable` 当成「地理已配置」。替换数据库后
+`docker compose restart admin-auth` 生效。本仓库没有真实 MMDB，未做生产验证。
+
+### 9.10 本地验收命令（开发机）
+
+2026-11-27 在本仓库实际执行（Linux，Node v22.22.1）：
+
+```bash
+cd astro && NODE_ENV=test npx vitest run                  # 104 files / 1301 tests passed
+cd astro && NODE_ENV=test npm run test:admin-auth          # 14/14 pass
+cd astro && npx tsc --noEmit                               # exit 0
+cd astro && ALLOW_LOCALHOST_SITE=1 NODE_ENV=production npm run build   # [build] Complete!
+node scripts/test-analytics-local.mjs                      # ANALYTICS SCHEMA + ROLLUP SUITE PASSED
+node scripts/test-pentest-remediation-local.mjs --suite abuse       # ABUSE SUITE PASSED
+node scripts/test-pentest-remediation-local.mjs --suite baseline    # BASELINE SUITE PASSED
+bash scripts/verify-pocketbase-migrations-linux.sh         # exit 1（既有 public_comments 陈旧断言）
+cd astro && NODE_ENV=development npx playwright test \
+  --config e2e/sci-fi-site/playwright.config.ts stats-observatory.spec.ts   # 12 passed
+```
+
+未执行：真实认证浏览器下的 admin 下钻/导出/step-up；真实 MMDB；PowerShell 套件；生产部署与生产迁移。
+
+---
+
+## 十、联系信息
 
 **技术支持**:
 - 阿里云技术支持: https://workorder.console.aliyun.com/
@@ -662,6 +866,6 @@ curl -s https://hlydwz.com/
 
 ---
 
-**文档版本**: v1.0  
-**最后更新**: 2026-08-14  
-**下次审核**: 2026-09-14
+**文档版本**: v1.1  
+**最后更新**: 2026-11-27  
+**下次审核**: 2026-12-27
