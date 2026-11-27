@@ -1,4 +1,4 @@
-import React, { useCallback, useId, useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 
 import { useAnalytics } from '../../hooks/domains/useAnalytics';
 import { useAdminAuth, type AdminRole } from '../../hooks/useAdminAuth';
@@ -31,6 +31,7 @@ import AnalyticsFilters, {
 } from './analytics/AnalyticsFilters';
 import DimensionExplorer from './analytics/DimensionExplorer';
 import DrilldownPanel from './analytics/DrilldownPanel';
+import ExportPanel from './analytics/ExportPanel';
 
 /**
  * 后台分析工作台 `/admin/insights`（计划 Task 9 / 设计 §3.2、§6.2、§8）。
@@ -57,9 +58,9 @@ import DrilldownPanel from './analytics/DrilldownPanel';
  *    激活态写进 URL（`dimension` + 筛选），刷新 / 后退 / 复制链接都能恢复；
  *    「退出维度分析 / 清除全部筛选」回到 idle 并停止请求。
  *
- * 未完成能力显式占位而不是伪造：CSV 导出（Task 11）只显示入口与说明，
- * 不展示任何未接入的假数据。
- */
+ * 未完成能力显式占位而不是伪造：CSV 导出由 <ExportPanel> 独立完成，
+ * 只对 admin / super_admin 挂载；它使用当前 query 的维度与筛选，不复用页面
+ * 上的 overview / drilldown 分页数据。 */
 
 const PANEL = 'min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]';
 const NOTE =
@@ -231,7 +232,7 @@ function WorkbenchSkeleton() {
  *   setDimension，dimension 与筛选写回 URL，刷新 / 后退 / 复制链接都能恢复；
  * - **对象详情**：当前维度选中对象后渲染 DrilldownPanel（对象标题、趋势、关联维度
  *   分布与返回上级），文章只有已发布且有 slug 才有站内链接；
- * - 导出（Task 11）仍是占位：不展示未接入的假数据。
+ * - 导出由同级的 ExportPanel 独立完成（只对 admin / super_admin 挂载）。
  */
 interface DrilldownSectionProps {
   query: AnalyticsQueryState;
@@ -287,7 +288,6 @@ function DrilldownSection({
 }: DrilldownSectionProps) {
   const dimension = query.dimension ?? 'post';
   const objectKey = selectedObjectKey(query, dimension);
-  const exportHintId = useId();
 
   return (
     <div data-testid="insights-drilldown" className="space-y-3">
@@ -325,19 +325,6 @@ function DrilldownSection({
             退出维度分析（清空筛选）
           </button>
         ) : null}
-        <button
-          type="button"
-          disabled
-          data-testid="export-placeholder"
-          aria-describedby={exportHintId}
-          className={BUTTON}
-        >
-          导出 CSV
-        </button>
-        <span id={exportHintId} className="min-w-0 flex-1 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
-          导出（Task 11）与下钻同权限：需要管理员二次验证，服务端强制 step-up；
-          只导出当前筛选的有界聚合，不含原始标识。
-        </span>
       </div>
     </div>
   );
@@ -647,6 +634,10 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
           onRetry={retryDrilldown}
         />
       ) : null}
+
+      {/* 导出只对 admin / super_admin 挂载；面板自己只信 URL query，
+          不复用上面的 overview / drilldown 分页结果。 */}
+      {canDrilldown ? <ExportPanel query={query} coverage={coverage} /> : null}
 
       {loading ? (
         <RankingsSkeleton />

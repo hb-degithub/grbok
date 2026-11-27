@@ -17,9 +17,10 @@ import type { AnalyticsOverview, AnalyticsRange } from '../../../lib/analytics/t
  * 4. 复用 MetricReadouts / TrendPanel：指标口径、覆盖率、趋势等价表格都在。
  */
 
-const { overviewMock, drilldownMock, authState, breakpoint } = vi.hoisted(() => ({
+const { overviewMock, drilldownMock, exportMock, authState, breakpoint } = vi.hoisted(() => ({
   overviewMock: vi.fn(),
   drilldownMock: vi.fn(),
+  exportMock: vi.fn(),
   authState: { role: 'admin' as 'author' | 'admin' | 'super_admin' | 'reader' | null, isLoading: false },
   breakpoint: { isMobile: false, isTablet: false, isDesktop: true },
 }));
@@ -28,7 +29,7 @@ vi.mock('../../../lib/services/analyticsService', () => ({
   analyticsService: {
     overview: overviewMock,
     drilldown: drilldownMock,
-    exportCsv: vi.fn(),
+    exportCsv: exportMock,
   },
 }));
 
@@ -223,7 +224,10 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
     expect(screen.getByLabelText('设备')).toBeTruthy();
     expect(screen.getByLabelText('地区')).toBeTruthy();
     expect(screen.getByTestId('dimension-explorer')).toBeTruthy();
-    expect(screen.getByTestId('export-placeholder')).toBeTruthy();
+    // Task 11：导出面板只对管理员渲染，且绝不自动导出。
+    expect(screen.getByTestId('export-panel')).toBeTruthy();
+    expect(screen.getByTestId('export-button')).toBeTruthy();
+    expect(exportMock).not.toHaveBeenCalled();
     // 设备分布属于管理数据，管理员可见
     expect(screen.getByText('设备分布')).toBeTruthy();
     // canonical 仍是总览链接，没有被下钻参数污染
@@ -260,7 +264,7 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
       expect.anything(),
     );
     // 刷新恢复：控件回读 URL
-    expect((screen.getByLabelText('文章') as HTMLSelectElement).value).toBe('post1');
+    expect((screen.getByLabelText('文章', { selector: 'select' }) as HTMLSelectElement).value).toBe('post1');
     expect(screen.getByTestId('active-filters').textContent).toContain('文章');
     // 地址栏保持 canonical（不丢 compare=0 / postId / 显式下钻维度）
     expect(window.location.search).toBe('?range=90d&compare=0&postId=post1&dimension=post');
@@ -271,7 +275,7 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
     render(<InsightsDashboard />);
 
     await screen.findByTestId('metric-readouts');
-    const postSelect = (await screen.findByLabelText('文章')) as HTMLSelectElement;
+    const postSelect = (await screen.findByLabelText('文章', { selector: 'select' })) as HTMLSelectElement;
     await waitFor(() => expect(postSelect.options.length).toBeGreaterThan(1));
 
     fireEvent.change(postSelect, { target: { value: 'post1' } });
@@ -299,7 +303,7 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
     render(<InsightsDashboard />);
 
     await screen.findByTestId('metric-readouts');
-    const postSelect = (await screen.findByLabelText('文章')) as HTMLSelectElement;
+    const postSelect = (await screen.findByLabelText('文章', { selector: 'select' })) as HTMLSelectElement;
     await waitFor(() => expect(postSelect.options.length).toBeGreaterThan(1));
 
     fireEvent.change(postSelect, { target: { value: 'post1' } });
@@ -314,7 +318,7 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
     });
 
     await waitFor(() => {
-      expect((screen.getByLabelText('文章') as HTMLSelectElement).value).toBe('');
+      expect((screen.getByLabelText('文章', { selector: 'select' }) as HTMLSelectElement).value).toBe('');
     });
     expect(window.location.search).toBe('?compare=1');
     await waitFor(() => {
@@ -426,7 +430,8 @@ describe('InsightsDashboard · 作者（author）只读总览', () => {
     expect(screen.queryByLabelText('地区')).toBeNull();
     expect(screen.queryByLabelText('设备')).toBeNull();
     expect(screen.queryByTestId('drilldown-placeholder')).toBeNull();
-    expect(screen.queryByTestId('export-placeholder')).toBeNull();
+    expect(screen.queryByTestId('export-panel')).toBeNull();
+    expect(screen.queryByTestId('export-button')).toBeNull();
     expect(screen.queryByText('设备分布')).toBeNull();
     // 明确说明作者权限范围，避免误以为页面缺失功能
     expect(screen.getByTestId('author-scope-note')).toBeTruthy();
@@ -481,5 +486,28 @@ describe('InsightsDashboard · 复用观测站原语', () => {
     expect(screen.getByTestId('metric-value-pageViews')).toBeTruthy();
     expect(screen.getByTestId('metric-coverage')).toBeTruthy();
     expect(screen.getByRole('table', { name: /访问趋势数据/ })).toBeTruthy();
+  });
+});
+
+describe('InsightsDashboard · 导出门（Task 11）', () => {
+  it('super_admin 也渲染导出面板，且不会在渲染时自动导出', async () => {
+    authState.role = 'super_admin';
+    goto('/admin/insights?range=7d&compare=1');
+    render(<InsightsDashboard />);
+
+    expect(await screen.findByTestId('export-panel')).toBeTruthy();
+    expect(screen.getByTestId('export-button')).toBeTruthy();
+    expect(exportMock).not.toHaveBeenCalled();
+  });
+
+  it('reader 不渲染导出面板（导出只对 admin / super_admin 开放）', async () => {
+    authState.role = 'reader';
+    goto('/admin/insights?range=7d&compare=1');
+    render(<InsightsDashboard />);
+
+    expect(await screen.findByTestId('metric-readouts')).toBeTruthy();
+    expect(screen.queryByTestId('export-panel')).toBeNull();
+    expect(screen.queryByTestId('export-button')).toBeNull();
+    expect(exportMock).not.toHaveBeenCalled();
   });
 });
