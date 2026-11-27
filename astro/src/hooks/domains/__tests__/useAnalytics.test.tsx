@@ -346,12 +346,13 @@ describe('useAnalytics · 历史导航与分页复位', () => {
     await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
 
     act(() => result.current.setFilter('postId', 'p2'));
-    await waitFor(() => expect(window.location.search).toBe('?compare=1&postId=p2'));
+    // 选中对象 = 显式下钻：canonical 里显式写出 dimension=post（刷新/后退可恢复）。
+    await waitFor(() => expect(window.location.search).toBe('?compare=1&postId=p2&dimension=post'));
     const pushesAfterNavigation = pushSpy.mock.calls.length;
 
-    // 浏览器后退：地址回到 p1（canonical 已带 compare=1），派发 popstate
+    // 浏览器后退：地址回到 p1（canonical 已带 compare=1 与 dimension=post），派发 popstate
     // （这次 replaceState 是测试替身，不是 hook）
-    window.history.replaceState(null, '', '/admin/insights?compare=1&postId=p1');
+    window.history.replaceState(null, '', '/admin/insights?compare=1&postId=p1&dimension=post');
     const replacesBeforeBack = replaceSpy.mock.calls.length;
     act(() => {
       window.dispatchEvent(new PopStateEvent('popstate'));
@@ -435,8 +436,9 @@ describe('useAnalytics · 维度与筛选契约（服务端 DIMENSION_FILTER_CON
       expect.objectContaining({ dimension: 'post', filters: {} }),
       signalMatcher,
     );
-    // 默认维度 post 不落 URL，冲突的 path 已被清掉；compare=1 是 canonical 的显式开启态。
-    expect(window.location.search).toBe('?compare=1');
+    // 激活态必须能从地址栏恢复：即使 dimension 是默认的 post 也显式写出；
+    // 冲突的 path 已被清掉，compare=1 是 canonical 的显式开启态。
+    expect(window.location.search).toBe('?compare=1&dimension=post');
   });
 
   it('初始 URL 未写 dimension 时由筛选推导：path → path，并写回 URL', async () => {
@@ -499,7 +501,7 @@ describe('useAnalytics · 维度与筛选契约（服务端 DIMENSION_FILTER_CON
       expect.objectContaining({ dimension: 'post', filters: { postId: 'p1' } }),
       signalMatcher,
     );
-    expect(window.location.search).toBe('?compare=1&postId=p1');
+    expect(window.location.search).toBe('?compare=1&postId=p1&dimension=post');
   });
 
   it('清除 path 筛选不反向切回 post 维度', async () => {
@@ -548,7 +550,7 @@ describe('useAnalytics · 维度与筛选契约（服务端 DIMENSION_FILTER_CON
         signalMatcher,
       ),
     );
-    expect(window.location.search).toBe('?compare=1');
+    expect(window.location.search).toBe('?compare=1&dimension=post');
   });
 
   it('公开 setFilter 防抖：连续输入只发最后一次请求，且 overview 不带 dimension', async () => {
@@ -709,7 +711,8 @@ describe('useAnalytics · URL 筛选镜像后端校验', () => {
       expect.objectContaining({ filters: { country: 'US' } }),
       signalMatcher,
     );
-    expect(window.location.search).toBe('?compare=1&country=US');
+    // country 是下钻信号：canonical 显式带 dimension=post，刷新后仍是同一下钻上下文。
+    expect(window.location.search).toBe('?compare=1&country=US&dimension=post');
   });
 
   it('清除非法条件后旧 issue 清空', async () => {
@@ -739,7 +742,7 @@ describe('useAnalytics · scope 切换与首屏稳定性', () => {
       ({ scope }: { scope: AnalyticsScope }) => useAnalytics({ scope }),
       { initialProps: { scope: 'admin' as AnalyticsScope } },
     );
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
     expect(result.current.query.filters).toEqual({ country: 'CN' });
 
     rerender({ scope: 'public' });
@@ -755,9 +758,14 @@ describe('useAnalytics · scope 切换与首屏稳定性', () => {
     );
     expect(window.location.search).toBe('?range=90d');
 
+    const drilldownCallsBeforeReturn = service.drilldown.mock.calls.length;
     rerender({ scope: 'admin' });
     await waitFor(() => expect(result.current.query.dimension).toBe('post'));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    // 公开范围写回的 URL 不带 dimension，切回 admin 也不会自动下钻：
+    // 首屏只取总览，用户显式点「进入分析 / 维度项」才请求 step-up 接口。
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('idle'));
+    expect(result.current.drilldownActive).toBe(false);
+    expect(service.drilldown.mock.calls.length).toBe(drilldownCallsBeforeReturn);
     expect(result.current.query.filters).toEqual({});
   });
 
@@ -808,7 +816,9 @@ describe('useAnalytics · 取消与非法 setter', () => {
     service.drilldown.mockResolvedValue(drilldownFixture());
 
     const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    // 首屏没有下钻信号：不会自动请求 drilldown。
+    expect(service.drilldown).not.toHaveBeenCalled();
 
     act(() => result.current.setLimit(0));
     expect(result.current.query.limit).toBe(20);
@@ -820,7 +830,8 @@ describe('useAnalytics · 取消与非法 setter', () => {
 
     act(() => result.current.setLimit(500));
     await waitFor(() => expect(result.current.query.limit).toBe(100));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(service.drilldown).not.toHaveBeenCalled();
   });
 
   it('PB 取消形状（isAbort）不落成 NETWORK 错误态，也不 setState', async () => {
@@ -892,8 +903,8 @@ describe('useAnalytics · setter 冲突规则（维度 / 国家-地区）', () =
       signalMatcher,
     );
     expect(result.current.drilldownError).toBeNull();
-    // 默认维度 post 不落 URL，冲突的 path 已被清掉；compare=1 为 canonical 显式开启态
-    expect(window.location.search).toBe('?compare=1');
+    // 激活态写回 canonical：默认维度 post 也显式落 URL，冲突的 path 已被清掉
+    expect(window.location.search).toBe('?compare=1&dimension=post');
   });
 
   it('setDimension("path") 丢弃 postId 筛选，与解析规则一致', async () => {
@@ -993,7 +1004,7 @@ describe('useAnalytics · setter 冲突规则（维度 / 国家-地区）', () =
       expect.objectContaining({ filters: { country: 'US' } }),
       signalMatcher,
     );
-    expect(window.location.search).toBe('?compare=1&country=US');
+    expect(window.location.search).toBe('?compare=1&country=US&dimension=post');
   });
 
   it('setFilter("region") 与现有 country 冲突：丢弃 country（region 自带国家前缀）', async () => {
@@ -1021,7 +1032,7 @@ describe('useAnalytics · setter 冲突规则（维度 / 国家-地区）', () =
       expect.objectContaining({ filters: { region: 'CN|beijing' } }),
       signalMatcher,
     );
-    expect(window.location.search).toBe('?compare=1&region=CN%7Cbeijing');
+    expect(window.location.search).toBe('?compare=1&region=CN%7Cbeijing&dimension=post');
   });
 
   it('country 与 region 自洽时同时保留', async () => {
@@ -1040,7 +1051,9 @@ describe('useAnalytics · setter 冲突规则（维度 / 国家-地区）', () =
 
     expect(result.current.query.filters).toEqual({ country: 'CN', region: 'CN|beijing' });
     expect(result.current.urlIssues).toHaveLength(0);
-    expect(window.location.search).toBe('?compare=1&country=CN&region=CN%7Cbeijing');
+    expect(window.location.search).toBe(
+      '?compare=1&country=CN&region=CN%7Cbeijing&dimension=post',
+    );
   });
 });
 
@@ -1189,17 +1202,15 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
     service.drilldown.mockResolvedValue(drilldownFixture());
 
     const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
 
     expect(result.current.query.compare).toBe(true);
     expect(service.overview).toHaveBeenCalledWith(
       { range: '30d', filters: {}, compare: true },
       signalMatcher,
     );
-    expect(service.drilldown).toHaveBeenLastCalledWith(
-      expect.objectContaining({ compare: true }),
-      signalMatcher,
-    );
+    // 总览首屏不下钻：没有 dimension / 对象筛选就不请求 step-up 接口。
+    expect(service.drilldown).not.toHaveBeenCalled();
     // canonical 显式开启态：地址栏能直接看出环比开着，刷新后仍是同一个链接。
     expect(window.location.search).toBe('?compare=1');
   });
@@ -1213,7 +1224,8 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
 
     const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
     await waitFor(() => expect(result.current.query.compare).toBe(true));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(service.drilldown).not.toHaveBeenCalled();
 
     expect(window.location.search).toBe('?compare=1');
     // 已经是 canonical：挂载时不重写地址栏，刷新往返保持同一个 URL。
@@ -1232,17 +1244,14 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
     service.drilldown.mockResolvedValue(drilldownFixture());
 
     const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
 
     expect(result.current.query.compare).toBe(false);
     expect(service.overview).toHaveBeenCalledWith(
       { range: '30d', filters: {}, compare: false },
       signalMatcher,
     );
-    expect(service.drilldown).toHaveBeenLastCalledWith(
-      expect.objectContaining({ compare: false }),
-      signalMatcher,
-    );
+    expect(service.drilldown).not.toHaveBeenCalled();
     expect(window.location.search).toBe('?compare=0');
     expect(result.current.urlIssues).toHaveLength(0);
   });
@@ -1330,14 +1339,14 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
     service.drilldown.mockResolvedValue(drilldownFixture());
 
     const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
     expect(window.location.search).toBe('?compare=1');
 
     await act(async () => {
       result.current.setCompare(false);
     });
     await waitFor(() => expect(result.current.query.compare).toBe(false));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
     expect(window.location.search).toBe('?compare=0');
     expect(service.overview).toHaveBeenLastCalledWith(
       { range: '30d', filters: {}, compare: false },
@@ -1348,7 +1357,7 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
       result.current.setCompare(true);
     });
     await waitFor(() => expect(result.current.query.compare).toBe(true));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
     // 显式开启写回 1（而不是删掉参数）：刷新/后退都保留 canonical。
     expect(window.location.search).toBe('?compare=1');
     expect(service.overview).toHaveBeenLastCalledWith(
@@ -1363,7 +1372,7 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
     service.drilldown.mockResolvedValue(drilldownFixture());
 
     const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
     const calls = service.overview.mock.calls.length;
 
     act(() => {
@@ -1413,7 +1422,7 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
       ({ scope }: { scope: AnalyticsScope }) => useAnalytics({ scope }),
       { initialProps: { scope: 'admin' as AnalyticsScope } },
     );
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
     expect(window.location.search).toBe('?compare=0');
 
     rerender({ scope: 'public' });
@@ -1442,5 +1451,150 @@ describe('useAnalytics · compare URL 口径（Task 9 canonical）', () => {
     rerender({ scope: 'admin' });
     await waitFor(() => expect(result.current.query.compare).toBe(true));
     expect(window.location.search).toBe('?compare=1');
+  });
+});
+
+describe('useAnalytics · 下钻显式激活（首屏绝不自动 step-up）', () => {
+  it('admin 总览首屏不请求 drilldown，也不触发 step-up 事件', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=1');
+    service.overview.mockResolvedValue(overviewFixture());
+    const stepUp = vi.fn();
+    const unsubscribe = onStepUpRequired(stepUp);
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    expect(service.drilldown).not.toHaveBeenCalled();
+    expect(result.current.drilldownStatus).toBe('idle');
+    expect(result.current.drilldownActive).toBe(false);
+    expect(stepUp).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?compare=1');
+    unsubscribe();
+  });
+
+  it('activateDrilldown 写入 dimension 并发起请求；deactivate 回到 idle 且停止请求', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=1');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    act(() => result.current.activateDrilldown());
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(result.current.drilldownActive).toBe(true);
+    expect(service.drilldown).toHaveBeenCalledWith(
+      expect.objectContaining({ dimension: 'post', page: 1, limit: 20 }),
+      signalMatcher,
+    );
+    // 激活态必须显式写进 URL：刷新 / 复制链接 / 后退都能恢复同一个下钻上下文。
+    expect(window.location.search).toBe('?compare=1&dimension=post');
+
+    const callsAfterActivate = service.drilldown.mock.calls.length;
+    act(() => result.current.deactivateDrilldown());
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('idle'));
+    expect(result.current.drilldownActive).toBe(false);
+    expect(window.location.search).toBe('?compare=1');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(service.drilldown.mock.calls.length).toBe(callsAfterActivate);
+  });
+
+  it('刷新/前进恢复：URL 带 dimension 时直接进入激活态并重新请求', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=1&dimension=referrer');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.drilldownActive).toBe(true);
+    expect(service.drilldown).toHaveBeenCalledWith(
+      expect.objectContaining({ dimension: 'referrer' }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?compare=1&dimension=referrer');
+  });
+
+  it('清除全部筛选回到 idle 且不再请求下钻', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=1&dimension=post&postId=p1');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    act(() => result.current.clearFilters());
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('idle'));
+    expect(result.current.drilldownActive).toBe(false);
+    expect(result.current.query.filters).toEqual({});
+    expect(window.location.search).toBe('?compare=1');
+  });
+
+  it('旧的下钻响应晚到不得覆盖新筛选的数据', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=1&dimension=post');
+    const first = deferred<AnalyticsDrilldown>();
+    const second = deferred<AnalyticsDrilldown>();
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(service.drilldown).toHaveBeenCalledTimes(1));
+
+    act(() => result.current.setFilter('country', 'CN'));
+    await waitFor(() => expect(service.drilldown).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      second.resolve(
+        drilldownFixture({
+          items: [{ key: 'CN', label: 'CN', views: 7, visitorDays: 7 }],
+          pagination: { total: 1, page: 1, limit: 20, totalPages: 1 },
+        }),
+      );
+      await second.promise;
+    });
+    await waitFor(() => expect(result.current.drilldown?.items[0]?.views).toBe(7));
+
+    await act(async () => {
+      first.resolve(
+        drilldownFixture({
+          items: [{ key: 'STALE', label: 'STALE', views: 999, visitorDays: 999 }],
+          pagination: { total: 1, page: 1, limit: 20, totalPages: 1 },
+        }),
+      );
+      await first.promise;
+    });
+
+    expect(result.current.drilldown?.items[0]?.views).toBe(7);
+    expect(result.current.query.filters).toEqual({ country: 'CN' });
+    expect(window.location.search).toBe('?compare=1&country=CN&dimension=post');
+  });
+
+  it('下钻 403 只触发一次 step-up 事件、保留 URL、不自动循环重试', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/admin/insights?compare=1&dimension=post&postId=p1&country=CN',
+    );
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockRejectedValue(serverError('ADMIN_STEP_UP_REQUIRED', 403));
+    const stepUp = vi.fn();
+    const unsubscribe = onStepUpRequired(stepUp);
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('error'));
+
+    expect(result.current.drilldownError?.code).toBe('ADMIN_STEP_UP_REQUIRED');
+    expect(stepUp).toHaveBeenCalledTimes(1);
+    // URL 保留原筛选：重验通过后回到同一个链接即可继续。
+    expect(window.location.search).toBe('?compare=1&postId=p1&country=CN&dimension=post');
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(service.drilldown).toHaveBeenCalledTimes(1);
+    expect(stepUp).toHaveBeenCalledTimes(1);
+    unsubscribe();
   });
 });
