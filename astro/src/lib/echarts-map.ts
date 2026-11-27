@@ -8,14 +8,15 @@
  * - 藏南/黑瞎子岛边界已按中国立场修正
  * - 过滤北塞浦路斯、索马里兰等不被中国承认的条目
  */
-import * as echarts from 'echarts/core';
+import { echarts } from './echarts-core';
 import { GeoComponent, TooltipComponent, VisualMapComponent } from 'echarts/components';
 import { MapChart } from 'echarts/charts';
 import { CanvasRenderer } from 'echarts/renderers';
 import type { GeoJSON, FeatureCollection, Feature } from 'geojson';
 
-// 注册必要组件
-echarts.use([GeoComponent, TooltipComponent, VisualMapComponent, MapChart, CanvasRenderer]);
+// 与趋势图共享同一个 ECharts 核心；这里只补地图需要的组件。
+// Tooltip / CanvasRenderer 已由 echarts-core 注册，重复 use 是幂等的。
+echarts.use([GeoComponent, VisualMapComponent, MapChart, TooltipComponent, CanvasRenderer]);
 
 // 地图注册状态（Promise 缓存防并发重复 fetch）
 let worldPromise: Promise<void> | null = null;

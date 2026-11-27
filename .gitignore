@@ -19,6 +19,11 @@ archive-remote.conf
 # Docker 数据卷（运行时生成）
 pb_data/
 
+# GeoLite2 许可数据库（MaxMind 许可，禁止入库/打包；compose 只 bind 宿主机目录）
+# 目录 bind 后宿主机在这里放 GeoLite2-City.mmdb，任何 *.mmdb 都不允许 git add。
+/data/geoip/
+*.mmdb
+
 # pb_hooks 需要提交（包含自定义 hooks 代码）
 
 # IDE

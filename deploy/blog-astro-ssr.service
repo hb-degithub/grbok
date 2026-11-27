@@ -18,7 +18,7 @@ Group=astro
 WorkingDirectory=/opt/hlydwz-blog/current/dist
 EnvironmentFile=/opt/hlydwz-blog/current/.env.ssr
 Environment=NODE_ENV=production
-ExecStart=/usr/bin/node /opt/hlydwz-blog/current/dist/server/entry.mjs
+ExecStart=/usr/local/node22/bin/node /opt/hlydwz-blog/current/dist/server/entry.mjs
 Restart=always
 RestartSec=3
 

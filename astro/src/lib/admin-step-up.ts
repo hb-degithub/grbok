@@ -107,8 +107,14 @@ export function installAdminStepUpHeaders(pb: PocketBase): void {
     // 2026-11-16：管理头只随「管理上下文或已存在 step-up 凭证」的请求发出。
     // 之前对匿名公开 GET 也附带 X-Admin-Session / 指纹 / X-Requested-With，
     // 一是把后台会话标识铺到所有公开请求上，二是这类组合更容易被边缘 WAF 判定为可疑流量。
+    //
+    // 2026-11-27 Task 4：分析下钻/导出同样走 requireAdminStepUp，step-up 过期时
+    // 也必须先带上 session / 指纹 / 客户端时间，服务端才能返回可恢复的 403
+    // ADMIN_STEP_UP_REQUIRED（而不是当成匿名请求 401 后被静默重试）。
     const stored = readAdminStepUp();
-    const isAdminApi = requestUrl.pathname.indexOf('/api/blog-admin') === 0;
+    const isAdminApi = requestUrl.pathname.indexOf('/api/blog-admin') === 0
+      || requestUrl.pathname.indexOf('/api/analytics/drilldown') === 0
+      || requestUrl.pathname.indexOf('/api/analytics/export') === 0;
     if (isAdminApi || stored) {
       headers.set('X-Admin-Session', getAdminClientSession());
       headers.set('X-Browser-Fingerprint', await getBrowserFingerprint());

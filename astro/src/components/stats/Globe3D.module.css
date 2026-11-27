@@ -47,7 +47,8 @@
 
 .canvas {
   width: 100%;
-  height: 420px;
+  /* 与 2D 地图同一 clamp：切换 2D/3D 时面板高度不跳变，窄屏也不会挤压视口。 */
+  height: clamp(280px, 60vw, 520px);
   outline: none;
 }
 
@@ -140,7 +141,7 @@
   font-size: 12px;
 }
 
-/* 单色强弱刻度：同一强调色的不透明度阶梯，替代旧的青绿渐变。 */
+/* 三档热度刻度：与 2D 地图的「低 / 中 / 高」一致，不暗示连续数值。 */
 .scale { display: flex; gap: 3px; }
 
 .scale i {
@@ -148,13 +149,11 @@
   height: 5px;
   border-radius: 1px;
   background: var(--sf-accent);
-  opacity: .24;
+  opacity: .3;
 }
 
-.scale i:nth-child(2) { opacity: .44; }
-.scale i:nth-child(3) { opacity: .62; }
-.scale i:nth-child(4) { opacity: .8; }
-.scale i:nth-child(5) { opacity: 1; }
+.scale i:nth-child(2) { opacity: .6; }
+.scale i:nth-child(3) { opacity: .95; }
 
 .legendEnd { margin-left: auto; font-variant-numeric: tabular-nums; }
 
@@ -199,7 +198,6 @@
 @keyframes orbit { to { transform: rotate(360deg); } }
 
 @media (max-width: 639px) {
-  .canvas { height: 340px; }
   .caption { top: 14px; left: 14px; right: 14px; font-size: 12px; }
   .hint span { display: none; }
   .legend { gap: 6px; }
@@ -207,7 +205,6 @@
 }
 
 @media (max-width: 359px) {
-  .canvas { height: 280px; }
   .control { min-width: 60px; padding: 0 9px; }
   .legendEnd { font-size: 12px; }
   .hint { font-size: 12px; }

@@ -16,7 +16,7 @@
 - Raw `page_views` remains HMAC-per-day, at most 90 natural days, Asia/Shanghai. No cross-day identifier, IP, city, UA, raw referrer, session or UTM is added.
 - `analytics_daily_dimensions` is not a cube. A request with two or more active dimensions (including object drilldown) uses raw exclusively; never add raw and rollup counts.
 - 90-day cross-filter comparison is unavailable. Do not extend raw retention to manufacture it.
-- Public small countries with `max(page_views, visitor_days) < 5` return no value and no map heat. Never expose a countable "other countries" bucket that permits subtraction.
+- Public country data is categorical only. Small countries with `max(page_views, visitor_days) < 5` return no value and no map heat. Other public countries expose only fixed levels (5–49 low, 50–499 medium, 500+ high), never exact views/visitorDays or a countable other bucket. Admin drilldown may expose exact aggregates after step-up.
 - Admin drilldown and export require `requireAdminStepUp({requireVerifiedEmail:true})` and reject role `author`. Do not reuse `stats_lib.isAdminRequest` as authorization.
 - No new chart or OLAP dependency. Default 2D; lazy 3D; preserve reduced motion, touch/keyboard alternatives and table equivalents.
 - Frontend and admin hard gates: `cd astro && npm run build`, `cd astro && npx vitest run`, `cd astro && npm run test:admin-auth`. PB changes also require the real PB fixture, migration apply, login and comment checks.
@@ -91,18 +91,20 @@ export interface AnalyticsOverview {
   meta: { range: AnalyticsRange; from: string; toExclusive: string; generatedAt: string };
   coverage: Coverage;
   metrics: {
-    pageViews: number;
-    visitorDays: number;
-    averageDaily: number;
-    completeDayAverage: number;
+    pageViews: number | null;
+    visitorDays: number | null;
+    averageDaily: number | null;
+    completeDayAverage: number | null;
     coveredDayAverage: number | null;
-    todayPartial: number;
-    interactions: number;
+    todayPartial: number | null;
+    interactions: number | null;
   };
   compare: { available: boolean; baseline: number | null; delta: number | null; reason?: string };
   series: { bucket: string; pageViews: number; visitorDays: number; complete: boolean }[];
-  countries: { key: string; views: number; visitorDays: number }[];
+  countries: { key: string; level: 'low' | 'medium' | 'high' }[];
   smallCountryCount: number;
+  geo: { status: 'ready' | 'empty' | 'unavailable' };
+  availability: { views: boolean; interactions: boolean; geo: boolean };
   topPosts: { key: string; title: string; slug: string; views: number }[];
   topReferrers: { key: string; views: number }[];
 }
@@ -235,15 +237,15 @@ function expectSchema(dao) {
 }
 ```
 
-- [ ] **Step 2: Run fixture through pinned PB 0.22.21.** Use the existing PowerShell harness pattern, but copy all dependent post/geo migrations and libs. Set `TZ=Asia/Shanghai` and a test `MAIL_HASH_SECRET`. Expect FAIL missing collection.
+- [ ] **Step 2: Run fixture through a real isolated PB 0.22.48 using the new Linux Node harness.** Reuse `scripts/test-pentest-remediation-local.mjs` bootstrap/lifecycle patterns, copying all production hooks and migrations plus the schema fixture. Set `TZ=Asia/Shanghai` and a test `MAIL_HASH_SECRET`. Expect FAIL missing collection. Then run `bash scripts/verify-pocketbase-migrations-linux.sh` against the pinned 0.22.21 production image. PowerShell scripts remain supplemental Windows checks, not evidence of local execution.
 
 - [ ] **Step 3: Implement additive migration using repository `Dao`, `Collection`, `SchemaField` patterns.** All analytics list/view/create/update/delete rules are null. `analytics_daily` fields: unique `day`, integer counts, `finalized_at`; dimensions unique logical `(day,dimension,value_key)` enforced by a SQLite unique index; meta has fixed singleton `key='analytics'`, timezone, source/watermark dates. Down removes only new collections and fields/indexes, never old rows.
 
-- [ ] **Step 4: Normalize collection input.** Validate full path before stripping `?` and `#`. Resolve article after normalization. Set post ID for any known post, not published only; public display filters publication later. Map unresolved `/posts/<slug>` to the unavailable-post bucket in rollup, not `path`. Keep `posts.views` behavior unchanged.
+- [ ] **Step 4: Normalize collection input without expanding collection policy.** Validate full path before stripping `?` and `#`. Resolve article after normalization. New `/posts/<slug>` events retain the existing privacy/anti-pollution boundary: only a published post writes `page_views` and increments `posts.views`; draft, archived and unknown slugs write neither. Set `post_id` for each admitted published event. Historical raw rows for later-unpublished/deleted posts retain their identity during Task 3 backfill and map to the unavailable-post bucket when no longer public; never reinterpret that backfill rule as permission to collect new non-published views. Keep `posts.views` behavior unchanged.
 
 - [ ] **Step 5: Fail closed for spoofed geo headers.** Only accept `ali-*` headers if `client_ip.js` trusted-proxy matching accepts the TCP peer. Caddy overwrites/removes incoming `Ali-Ip-Country`, `Ali-Geo-Country`, `Ali-Geo-Region`, `Ali-Geo-City`. Keep GeoLite2 fallback and set `resolved/unavailable/unresolved` explicitly. Historical empty country becomes unavailable only if configuration evidence exists; otherwise unresolved.
 
-- [ ] **Step 6: Remove legacy public city output without removing the server-side field.** `geo.regions` returns `{country,region,views,uniqueVisitors}` only. Anonymous cannot request admin region drilldown.
+- [ ] **Step 6: Remove legacy public city output without removing the server-side field.** Public `geo.regions` is removed entirely; anonymous clients cannot obtain region counts or city fields. Public `geo.countries` must suppress every country whose `max(views,uniqueVisitors)<5`, without a numeric other bucket. Admin region drilldown is deferred to the new step-up API. Update the PowerShell fixture assertion to assert this behavior directly rather than keying it off a migration filename.
 
 - [ ] **Step 7: Test spoofing and deletion.** Forge `ali-ip-country: US` from untrusted peer while GeoLite2 returns CN; stored country must not be US. Delete a post after view insert; page view remains. Run schema fixture and old stats fixture → PASS.
 
@@ -323,7 +325,7 @@ assert.equal(pathRows().length <= 101, true); // top 100 + other
 
 - [ ] **Step 5: Apply privacy and authorization.** Public country DTO omits any country where `max(views,visitorDays)<5`; it has no numeric other bucket. Protected endpoints call `stepUp.requireAdminStepUp(e,{requireVerifiedEmail:true})`, then require actor role exactly admin or super_admin. Return no raw records or sensitive fields. Frontend `installAdminStepUpHeaders` includes `/api/analytics/drilldown` and `/api/analytics/export` in `isAdminApi`, so session/fingerprint headers are sent even when step-up expired; test 403 recovery, not silent retry loops.
 
-- [ ] **Step 6: Implement bounded CSV.** Export current filter aggregate up to 10000 rows, include range/filter/timezone/definition header, `exportedRows` and `truncated`. Escape quotes, commas/newlines and prefix dangerous spreadsheet cells beginning `=,+,-,@` with `'`. No city/IP/visitor hash/UA/raw timestamps.
+- [ ] **Step 6: Implement bounded CSV.** Export current filter aggregate up to 10000 rows, include range/filter/timezone/definition header. Return `X-Exported-Rows`, `X-Truncated: true|false` and `Content-Disposition` response headers so the frontend can announce truncation without parsing sensitive content. Escape quotes, commas/newlines and prefix dangerous spreadsheet cells beginning `=,+,-,@` with `'`. No city/IP/visitor hash/UA/raw timestamps. `exportCsv` must explicitly carry PB `Authorization`, admin session, fingerprint, client time, X-Requested-With and optional step-up headers, plus a unique `_ts` cache buster; raw `fetch` does not inherit `pb.beforeSend`.
 
 - [ ] **Step 7: Verify and commit.** Run API fixture, old stats/friend fixture, and `docker compose config` because Caddy changed. Expected: all new matrix cases PASS; anonymous and role-only admin cannot export. Commit `feat: add secure analytics overview and drilldown API`.
 
@@ -409,8 +411,8 @@ expect(screen.getByText('0')).toBeTruthy();
 
 ```tsx
 fireEvent.click(screen.getByRole('button',{name:/中国/}));
-expect(screen.getByRole('region',{name:'全球足迹'})).toHaveAttribute('data-selected','CN');
-expect(latestOption().series[0].data.find((d:any)=>d.regionId==='CN').selected).toBe(true);
+expect(screen.getByRole('region',{name:'全球足迹'}).getAttribute('data-selected')).toBe('CN');
+expect(latestOption().geo.regions.find((d:any)=>d.name==='中国').selected).toBe(true);
 expect(latestOption().series[0].data.some((d:any)=>d.regionId==='SMALL')).toBe(false);
 fireEvent.keyDown(screen.getByRole('tab',{name:'2D'}),{key:'ArrowRight'});
 expect(screen.getByRole('tab',{name:'3D'})).toHaveAttribute('aria-selected','true');
@@ -459,7 +461,7 @@ expect(screen.getByRole('tab',{name:'3D'})).toHaveAttribute('aria-selected','tru
 
 **Interfaces:** Canonical `/admin/insights?range=30d&postId=...&country=...&device=...&compare=1`; `/admin/stats` redirects preserving query. Filter component emits a complete sanitized `AnalyticsQuery`, not independent local filters.
 
-- [ ] **Step 1: Failing tests.** Old links navigate to canonical page; selecting multiple filters updates URL atomically; refresh/back restores; `postId` and path conflict is prevented; unknown values removed; mobile drawer applies/cancels without losing prior URL; admin guard remains admin+.
+- [ ] **Step 1: Failing tests.** Old links navigate to canonical page; selecting multiple filters updates URL atomically; refresh/back restores; `postId` and path conflict is prevented; unknown values removed; mobile drawer applies/cancels without losing prior URL. The page keeps `requiredRole="author"` for overview access; region/device cross filtering, object drilldown and export are rendered only for admin/super_admin and remain server-enforced. Filter options come from the current overview Top N plus already-selected URL values, without adding a broad options endpoint.
 
 - [ ] **Step 2:** Focused Vitest → FAIL duplicate nav and no filter URL behavior.
 

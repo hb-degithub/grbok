@@ -54,9 +54,6 @@ export function sampleLand(feature: GlobeFeature, spacing: number): Location[] {
   }
   return points;
 }
-export function viewMaximum(data: Record<string, { views: number }>): number {
-  return Math.max(1, ...Object.values(data).map(item => Number.isFinite(item.views) ? item.views : 0));
-}
 export function representativePoint(feature: GlobeFeature, samples: Location[]): Location | undefined {
   const supplied = feature.properties?.centroid ?? feature.properties?.center;
   if (Array.isArray(supplied) && supplied.length >= 2 && containsLocation(feature, supplied[0], supplied[1])) return [supplied[0], supplied[1]];
