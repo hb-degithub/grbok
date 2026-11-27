@@ -6,15 +6,20 @@ import styles from './Globe3D.module.css';
 interface Globe3DProps {
   /** 公开热度数据：weight 是等级权重（1/2/3），不是浏览量 */
   worldData: Record<string, GeoMapDatum>;
+  /** WebGL / 初始化失败：调用方负责切回 2D，本组件不再整页刷新。 */
   onFallback?: () => void;
+  /** 引擎真正初始化成功：调用方据此清除"已回退到 2D"的提示。 */
+  onReady?: () => void;
 }
 interface TooltipState { data: GlobeHoverData; x: number; y: number }
 
-function Globe3D({ worldData, onFallback }: Globe3DProps) {
+function Globe3D({ worldData, onFallback, onReady }: Globe3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Globe3DEngine | null>(null);
   const fallbackRef = useRef(onFallback);
   fallbackRef.current = onFallback;
+  const readyRef = useRef(onReady);
+  readyRef.current = onReady;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -39,7 +44,12 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
       onError: handleError,
     });
     engineRef.current = engine;
-    engine.init().then(() => { if (!cancelled) setLoading(false); }).catch(() => {
+    engine.init().then(() => {
+      if (cancelled) return;
+      setLoading(false);
+      // 只有真正初始化成功才算"3D 可用"，清掉上一轮回退提示。
+      readyRef.current?.();
+    }).catch(() => {
       if (!cancelled) { engine.destroy(); handleError(); }
     });
     return () => {

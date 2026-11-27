@@ -10,10 +10,12 @@ import React, {
   Suspense,
 } from 'react';
 import { echarts, registerWorldMap, type EChartsInstance } from '../../lib/echarts-map';
+import { chartTokens, isReducedMotion, watchTheme, withAlpha } from '../../lib/echarts-core';
 import { playMapTransition } from '../../lib/map-particles';
 import type { EChartsOption } from 'echarts';
 import { ALPHA2_TO_ZH_NAME } from '../../lib/geoConstants';
 import { GEO_LEVEL_LABELS, isGeoLevel, type GeoMapDatum } from '../../lib/services/statsService';
+import ChartErrorBoundary from './ChartErrorBoundary';
 
 // 懒加载 3D 地球组件（Three.js ~600KB，避免阻塞首屏）
 const Globe3D = lazy(() => import('./Globe3D'));
@@ -25,20 +27,24 @@ const Globe3D = lazy(() => import('./Globe3D'));
  *
  * 技术：ECharts 地图渲染 + Three.js 粒子地球 + D3 辅助动画过渡
  *
- * 配色：ECharts 画布无法直接解析 CSS 变量，因此在构建 option 时从
- * document.documentElement 读取 --sf-* 令牌，得到与深浅主题一致的颜色；
- * 读取不到时退回令牌同值的字面量。
+ * 配色：ECharts 画布无法直接解析 CSS 变量，因此统一走 `echarts-core` 的
+ * `chartTokens()`（含浅色主题回退值），并用 `watchTheme()` 在主题令牌真的变化时
+ * 重画；画布颜色不能只算一次，否则切主题后地图仍是旧色。
  *
  * 2026-11 公开地理改为「低 / 中 / 高」三档热度：色阶用等级映射的固定权重
  * 1 / 2 / 3（不是浏览量），tooltip 只显示「热度：低 / 中 / 高」，不出现精确数字。
  *
  * 交互契约（设计 §4.2）：
  * - `selectedCountry` / `onSelect` 与国家排行共享同一个选中状态；
- * - 点击地图区域、点击排行、键盘操作都能联动，地图选中写进 `geo.regions[].selected`；
- * - 提供缩放 / 缩小 / 复位与固定三档热度图例；
- * - 2D 与 3D 是真正的 tab / tabpanel，方向键可切换；2D 往返不重复拉取地图数据；
- * - 3D 失败（WebGL 不可用 / 初始化异常）回到 2D，不整页刷新；
- * - `prefers-reduced-motion` 下关闭动画与粒子过渡。
+ * - 点击地图区域、点击排行、键盘操作都能联动；运行期选中用
+ *   `geoSelect` / `geoUnSelect` 动作同步（原因见 `buildOption` 注释）；
+ * - 提供缩放 / 缩小 / 复位与固定三档热度图例；数据或选中变化走 merge，
+ *   不重置用户缩放；
+ * - 2D 与 3D 是真正的 tab / tabpanel：`aria-controls` 只指向当前存在的面板，
+ *   方向键切换后焦点跟随选中项；切换动画可取消且有超时兜底，不会卡死；
+ * - 3D 懒加载 import 被拒绝或 3D 渲染失败时回到 2D（错误边界 + onFallback），
+ *   不整页刷新；再次成功挂载 3D 后清除回退提示；
+ * - 3D 容器高度与 2D 地图一致（同一 clamp），`prefers-reduced-motion` 下关闭动画。
  */
 
 /** `country` 是 ISO alpha-2 代码，用于把地图区域与排行选中状态对上号。 */
@@ -57,21 +63,14 @@ interface DualModeGeoMapProps {
 
 type RenderMode = '2d' | '3d';
 
-/** 令牌读取失败时的回退值：与 global.css 的浅色主题令牌一致。 */
-const TOKEN_FALLBACK = {
-  surface: '#ffffff',
-  ink: '#16191d',
-  ink2: '#454f59',
-  ink3: '#5f6a75',
-  line: '#d3d9df',
-  lineStrong: '#b3bcc5',
-  lineSoft: '#e3e7eb',
-  accent: '#0b6d76',
-} as const;
-
 /** 世界地图默认视野：复位按钮与 tooltip 都引用它，避免出现两套魔法数字。 */
 const DEFAULT_GEO_ZOOM = 1.2;
 const ZOOM_STEP = 1.4;
+/**
+ * 粒子过渡的硬超时。动画自身约 1.2s，超时只是兜底：即使 requestAnimationFrame
+ * 被节流 / 抛错，切换按钮也不会永远停在"进行中"而拒绝后续点击。
+ */
+const TRANSITION_TIMEOUT_MS = 2200;
 
 /**
  * 世界地图中文名 → ISO alpha-2。HK / TW / MO 在 geoConstants 里也映射到「中国」，
@@ -80,12 +79,6 @@ const ZOOM_STEP = 1.4;
 const NAME_TO_COUNTRY: Record<string, string> = {};
 for (const [key, name] of Object.entries(ALPHA2_TO_ZH_NAME)) {
   if (!NAME_TO_COUNTRY[name] || key === 'CN') NAME_TO_COUNTRY[name] = key;
-}
-
-function readToken(name: string, fallback: string): string {
-  if (typeof document === 'undefined') return fallback;
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return value || fallback;
 }
 
 function parseHex(value: string): [number, number, number] | null {
@@ -108,19 +101,29 @@ function mixHex(from: string, to: string, weight: number): string {
   return `#${mixed.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
 }
 
-/** 强调色的低透明度版本；令牌不是 6 位 hex 时原样返回。 */
-function withAlpha(value: string, alpha: number): string {
-  const rgb = parseHex(value);
-  return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})` : value;
-}
-
-/** 是否要求减少动态效果；SSR / 不支持 matchMedia 的环境一律 false。 */
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  } catch {
-    return false;
+/**
+ * 通过 ECharts 动作同步 geo 选中状态。
+ *
+ * 动作 handler 用 `ecModel.eachComponent({ mainType: 'geo', query: payload })`
+ * 找组件，而查询只认 `geoIndex` / `geoId` / `geoName`；`name` 只是要选中的
+ * 区域名。显式带 `geoIndex: 0` 把动作锁定到本组件，避免页面上出现多个 geo 时
+ * 一次动作命中全部实例。
+ *
+ * ECharts 6.1 实测（jsdom + SVG renderer）：`geoSelect` 更新 selectedMap、
+ * single 模式自动清掉上一次选中；`geoUnSelect` 清空；而运行期 merge 的
+ * `regions[].selected` 不会改动已建立的 selectedMap。
+ */
+function dispatchGeoSelection(
+  instance: EChartsInstance,
+  previous: string | null,
+  next: string | null,
+) {
+  if (previous === next) return;
+  if (previous) {
+    instance.dispatchAction({ type: 'geoUnSelect', name: previous, geoIndex: 0 });
+  }
+  if (next) {
+    instance.dispatchAction({ type: 'geoSelect', name: next, geoIndex: 0 });
   }
 }
 
@@ -134,11 +137,20 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
   const [attempt, setAttempt] = useState(0);
   const [fallbackNotice, setFallbackNotice] = useState(false);
   const [internalSelected, setInternalSelected] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
   const chartInstance = useRef<EChartsInstance | null>(null);
   const uid = useId();
   const tab2dRef = useRef<HTMLButtonElement>(null);
   const tab3dRef = useRef<HTMLButtonElement>(null);
+  const pendingFocusRef = useRef<RenderMode | null>(null);
+  // 新实例 / 复位后需要一次 resync（zoom + regions[].selected 的初始语义）。
+  const viewSyncedRef = useRef(false);
+  // 已经同步到 ECharts selectedMap 的区域名；用于计算"上一次选择"。
+  const appliedSelectionRef = useRef<string | null>(null);
+  const transitionRef = useRef<{ destroy: () => void } | null>(null);
+  const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transitionTokenRef = useRef(0);
 
   const controlled = selectedCountry !== undefined;
   const selected = controlled ? selectedCountry : internalSelected;
@@ -183,8 +195,22 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
     return () => { cancelled = true; };
   }, [renderMode, mapReady, attempt]);
 
-  // 构建 ECharts 配置
-  const buildOption = useCallback((): EChartsOption => {
+  /**
+   * 构建 ECharts 配置。
+   *
+   * 关于选中高亮（ECharts 6.1 的真实语义）：
+   * - `geo.selectedMode` 必须显式设为 `'single'`，否则 select 状态与点击都不生效；
+   * - `geo.regions[].selected` 只在 GeoModel 首次建立时写进内部的
+   *   `option.selectedMap`（`GeoModel.optionUpdated` 仅在 selectedMap 不存在时赋值）；
+   *   之后 merge 进来的 regions[].selected 会被缓存忽略，所以它**只作初始/复位语义**；
+   * - 运行期的受控选中变化必须 `dispatchAction('geoSelect' / 'geoUnSelect')`（见上方
+   *   `dispatchGeoSelection`），否则排行选中了、地图高亮却不跟着走。
+   *
+   * `resync=true` 只用于首次渲染与"复位"（notMerge 重建）：写入 zoom 与
+   * regions[].selected，让视图和 selectedMap 同时回到确定状态；普通数据 / 选中
+   * 变化用 merge，因此不会把用户缩放、平移重置掉。
+   */
+  const buildOption = useCallback((resync: boolean): EChartsOption => {
     // value 使用固定等级权重（1/2/3），仅供 visualMap 取色，不代表浏览量。
     const seriesData = Object.entries(worldData).map(([id, data]) => ({
       name: data.name,
@@ -194,20 +220,11 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
       country: data.country ?? NAME_TO_COUNTRY[data.name],
     }));
 
-    const reduced = prefersReducedMotion();
-
-    // 从 CSS 令牌解析画布颜色（画布不解析 var()，必须取计算值）。
-    const surface = readToken('--sf-surface', TOKEN_FALLBACK.surface);
-    const ink = readToken('--sf-ink', TOKEN_FALLBACK.ink);
-    const ink2 = readToken('--sf-ink-2', TOKEN_FALLBACK.ink2);
-    const ink3 = readToken('--sf-ink-3', TOKEN_FALLBACK.ink3);
-    const line = readToken('--sf-line', TOKEN_FALLBACK.line);
-    const lineStrong = readToken('--sf-line-strong', TOKEN_FALLBACK.lineStrong);
-    const lineSoft = readToken('--sf-line-soft', TOKEN_FALLBACK.lineSoft);
-    const accent = readToken('--sf-accent', TOKEN_FALLBACK.accent);
+    const reduced = isReducedMotion();
+    const tokens = chartTokens();
 
     // 三档热度的固定颜色：权重越接近强调色越热，中性灰阶表示无数据。
-    const levelColor = (weight: number) => mixHex(accent, surface, weight);
+    const levelColor = (weight: number) => mixHex(tokens.accent, tokens.surface, weight);
 
     return {
       animation: !reduced,
@@ -215,11 +232,11 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
       animationEasingUpdate: 'cubicInOut',
       tooltip: {
         trigger: 'item',
-        backgroundColor: surface,
-        borderColor: line,
+        backgroundColor: tokens.surface,
+        borderColor: tokens.line,
         borderWidth: 1,
         padding: [8, 12],
-        textStyle: { color: ink, fontSize: 13 },
+        textStyle: { color: tokens.ink, fontSize: 13 },
         formatter: (params: any) => {
           const { name, data: itemData } = params;
           const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c: string) =>
@@ -241,7 +258,7 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
           { value: 2, label: '中', color: levelColor(0.4) },
           { value: 3, label: '高', color: levelColor(0.08) },
         ],
-        textStyle: { color: ink3, fontSize: 11 },
+        textStyle: { color: tokens.ink3, fontSize: 11 },
         left: 16,
         bottom: 16,
         itemWidth: 12,
@@ -251,38 +268,45 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
       geo: {
         map: 'world',
         roam: true,
-        zoom: DEFAULT_GEO_ZOOM,
+        // 单选：ECharts 负责点击/动作时的互斥，select 样式见下。
+        selectedMode: 'single',
         scaleLimit: { min: 0.8, max: 8 },
+        ...(resync
+          ? {
+              zoom: DEFAULT_GEO_ZOOM,
+              // 初始 / 复位时把选中写进 option，建立 GeoModel 的 selectedMap；
+              // 后续选中变化改用动作，不再依赖这里（ECharts 会缓存 selectedMap）。
+              regions: seriesData.map((datum) => ({
+                name: datum.name,
+                selected: Boolean(selectedName) && datum.name === selectedName,
+              })),
+            }
+          : {}),
         label: {
           show: false,
           fontSize: 9,
-          color: ink2,
+          color: tokens.ink2,
         },
-        // 选中状态与排行共享：写进 option 的 regions[].selected，ECharts 负责高亮。
-        regions: seriesData.map((datum) => ({
-          name: datum.name,
-          selected: Boolean(selectedName) && datum.name === selectedName,
-        })),
         select: {
           itemStyle: {
-            areaColor: withAlpha(accent, 0.32),
-            borderColor: accent,
+            areaColor: withAlpha(tokens.accent, 0.32),
+            borderColor: tokens.accent,
             borderWidth: 1.5,
           },
-          label: { show: true, color: ink, fontWeight: 'bold' },
+          label: { show: true, color: tokens.ink, fontWeight: 'bold' },
         },
         itemStyle: {
-          areaColor: lineSoft,
-          borderColor: lineStrong,
+          areaColor: tokens.lineSoft,
+          borderColor: tokens.lineStrong,
           borderWidth: 0.5,
         },
         emphasis: {
           itemStyle: {
-            areaColor: withAlpha(accent, 0.18),
-            borderColor: accent,
+            areaColor: withAlpha(tokens.accent, 0.18),
+            borderColor: tokens.accent,
             borderWidth: 1.5,
           },
-          label: { show: true, color: ink, fontWeight: 'bold' },
+          label: { show: true, color: tokens.ink, fontWeight: 'bold' },
         },
       },
       series: [
@@ -308,6 +332,9 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
       useDirtyRect: true,
     });
     chartInstance.current = instance;
+    // 新实例还没有任何视图状态：下一次绘制必须 resync。
+    viewSyncedRef.current = false;
+    appliedSelectionRef.current = null;
 
     let disposed = false;
     const resizeObserver = new ResizeObserver(() => {
@@ -321,18 +348,42 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
     const handleClick = (params: unknown) => {
       const name = (params as { name?: string } | null)?.name;
       if (!name) return;
-      // 只允许选中当前有热度数据的区域：没有等级的国家不虚构档位。
-      const key = Object.values(worldDataRef.current).find((datum) => datum.name === name);
-      if (!key) return;
-      const countryKey = key.country ?? NAME_TO_COUNTRY[name];
+      const datum = Object.values(worldDataRef.current).find((item) => item.name === name);
+      const current = chartInstance.current;
+      // ECharts 在 selectedMode 开启时会自己 toggle：再次点击已选区域会让它取消选中，
+      // 而地图点击的产品语义是「选中该地区」。这里按结果校正，保证与排行一致。
+      if (!datum) {
+        // 没有热度数据的区域：ECharts 可能已把它选中，恢复成受控选中。
+        if (current) {
+          dispatchGeoSelection(current, name, appliedSelectionRef.current);
+        }
+        return;
+      }
+      const countryKey = datum.country ?? NAME_TO_COUNTRY[name];
       if (!countryKey) return;
       selectRef.current(countryKey);
+      if (current) {
+        current.dispatchAction({ type: 'geoSelect', name, geoIndex: 0 });
+        appliedSelectionRef.current = name;
+      }
     };
     instance.on('click', handleClick);
+
+    // 主题令牌变化才重画；merge 不重建 geo，保留缩放 / 平移与已选状态。
+    const unwatchTheme = watchTheme(() => {
+      const current = chartInstance.current;
+      if (!current) return;
+      try {
+        current.setOption(buildRef.current(false), { notMerge: false });
+      } catch {
+        // 主题刷新失败时保留上一帧，不把地图清空。
+      }
+    });
 
     return () => {
       disposed = true;
       resizeObserver.disconnect();
+      unwatchTheme?.();
       instance.off('click', handleClick);
       instance.dispose();
       chartInstance.current = null;
@@ -340,21 +391,49 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
   }, [loading, error, mapReady, renderMode]);
 
   // 数据 / 选中状态变化时重画；merge 保留用户的缩放与平移。
+  // 只有"新实例 / 复位后"的第一次绘制会带 zoom 与 regions[].selected。
   useEffect(() => {
-    if (renderMode !== '2d' || !chartInstance.current || loading || error) return;
-    chartInstance.current.setOption(buildOption(), { notMerge: false });
-  }, [buildOption, loading, error, renderMode]);
+    const instance = chartInstance.current;
+    if (!instance || renderMode !== '2d' || loading || error || !mapReady) return;
+    const resync = !viewSyncedRef.current;
+    instance.setOption(buildOption(resync), { notMerge: resync });
+    if (resync) {
+      viewSyncedRef.current = true;
+      appliedSelectionRef.current = selectedName;
+    }
+  }, [buildOption, loading, error, mapReady, renderMode, selectedName]);
 
-  // 模式切换（粒子破碎→聚合过渡动画）
-  const [transitioning, setTransitioning] = useState(false);
-  const transitionRef = useRef<{ destroy: () => void } | null>(null);
+  // 受控选中变化：用动作同步 ECharts 的 selectedMap（regions[].selected 会被缓存忽略）。
+  useEffect(() => {
+    const instance = chartInstance.current;
+    if (!instance || renderMode !== '2d' || loading || error) return;
+    dispatchGeoSelection(instance, appliedSelectionRef.current, selectedName);
+    appliedSelectionRef.current = selectedName;
+  }, [selectedName, renderMode, loading, error, mapReady]);
+
+  // 面板切换后焦点跟随选中项：aria-selected 与实际焦点保持一致（roving tabindex）。
+  useEffect(() => {
+    if (pendingFocusRef.current !== renderMode) return;
+    pendingFocusRef.current = null;
+    (renderMode === '3d' ? tab3dRef : tab2dRef).current?.focus();
+  }, [renderMode]);
+
+  // 卸载时清理残留的粒子过渡与计时器，避免 await 永久挂起 / 后置 setState。
+  const disposeTransition = useCallback(() => {
+    if (transitionTimerRef.current !== null) {
+      clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    transitionRef.current?.destroy();
+    transitionRef.current = null;
+  }, []);
 
   useEffect(() => {
     return () => {
-      transitionRef.current?.destroy();
-      transitionRef.current = null;
+      transitionTokenRef.current += 1;
+      disposeTransition();
     };
-  }, []);
+  }, [disposeTransition]);
 
   const enterMode = useCallback((newRenderMode: RenderMode) => {
     setRenderMode(newRenderMode);
@@ -364,59 +443,63 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
     }
   }, [mapReady]);
 
-  // 渲染模式切换（带粒子过渡动画；减少动效时直接切换）
-  const handleRenderModeSwitch = useCallback(async (newRenderMode: RenderMode) => {
-    if (newRenderMode === renderMode || transitioning) return;
-
-    if (prefersReducedMotion()) {
-      enterMode(newRenderMode);
+  /**
+   * 切换 2D / 3D。
+   *
+   * 选中状态先同步落定（aria-selected 与焦点立即正确），粒子过渡只是装饰：
+   * - 可取消：新的切换会 destroy 旧动画并作废旧 token；
+   * - 有超时兜底：动画挂起时也会清理覆盖层，不会让按钮永久失效；
+   * - 不把根节点设成透明：只在根节点上叠加 pointer-events:none 的粒子画布。
+   */
+  const switchMode = useCallback((next: RenderMode) => {
+    if (next === renderMode) {
+      pendingFocusRef.current = null;
+      (next === '3d' ? tab3dRef : tab2dRef).current?.focus();
       return;
     }
 
-    // 找到当前渲染的容器元素用于粒子采样
-    const currentContainer = chartRef.current?.closest('.relative') as HTMLElement | null;
-    const sourceCanvas = currentContainer?.querySelector('canvas');
+    // 先取消上一次可能仍在跑的过渡（否则连续点击会让两个动画互相覆盖）。
+    transitionTokenRef.current += 1;
+    disposeTransition();
 
-    if (sourceCanvas && currentContainer) {
-      // 有 Canvas 可采样，使用粒子过渡动画
-      setTransitioning(true);
-      currentContainer.style.opacity = '0';
-      currentContainer.style.transition = 'none';
+    const canvas = renderMode === '2d' ? chartRef.current?.querySelector('canvas') ?? null : null;
+    const root = rootRef.current;
+    enterMode(next);
 
-      try {
-        const handle = playMapTransition(sourceCanvas, currentContainer, () => {
-          enterMode(newRenderMode);
-        }, {
-          onGatherNearComplete: () => {
-            currentContainer.style.transition = 'opacity 0.3s ease-in';
-            currentContainer.style.opacity = '1';
-          },
-        });
-        transitionRef.current = handle;
-        await handle.promise;
-      } catch {
-        enterMode(newRenderMode);
-      } finally {
-        transitionRef.current = null;
-        currentContainer.style.opacity = '1';
-        currentContainer.style.transition = '';
-        setTransitioning(false);
-      }
-    } else {
-      // 无 Canvas 可采样，直接切换
-      enterMode(newRenderMode);
+    if (isReducedMotion() || !canvas || !root || typeof requestAnimationFrame !== 'function') return;
+
+    const token = transitionTokenRef.current;
+    const finish = () => {
+      if (token !== transitionTokenRef.current) return;
+      transitionTokenRef.current += 1;
+      disposeTransition();
+    };
+    try {
+      const handle = playMapTransition(canvas, root, () => {});
+      transitionRef.current = handle;
+      transitionTimerRef.current = setTimeout(finish, TRANSITION_TIMEOUT_MS);
+      handle.promise.then(finish, finish);
+    } catch {
+      disposeTransition();
     }
-  }, [enterMode, renderMode, transitioning]);
+  }, [disposeTransition, enterMode, renderMode]);
 
-  // WebGL 不可用 / 3D 初始化失败时回退到 2D（绝不 window.location.reload）
-  const handleWebGLFallback = useCallback(() => {
+  const cancelTransition = useCallback(() => {
+    transitionTokenRef.current += 1;
+    disposeTransition();
+  }, [disposeTransition]);
+
+  // WebGL 不可用 / 3D 初始化失败 / 3D chunk 加载失败：回到 2D，绝不 window.location.reload。
+  const handle3DFailure = useCallback(() => {
+    cancelTransition();
     setFallbackNotice(true);
-    setRenderMode('2d');
-    if (!mapReady) {
-      setLoading(true);
-      setError(null);
-    }
-  }, [mapReady]);
+    enterMode('2d');
+  }, [cancelTransition, enterMode]);
+
+  // 3D 真正初始化成功后才清掉回退提示（切回 3D 成功 = 提示消失）。
+  const handle3DReady = useCallback(() => {
+    setFallbackNotice(false);
+  }, []);
 
   // 方向键在 2D / 3D 之间切换（WAI-ARIA tabs 键盘交互）
   const handleTabKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>, current: RenderMode) => {
@@ -429,9 +512,9 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
     else if (event.key === 'End') next = order[order.length - 1];
     if (!next) return;
     event.preventDefault();
-    void handleRenderModeSwitch(next);
-    (next === '3d' ? tab3dRef : tab2dRef).current?.focus();
-  }, [handleRenderModeSwitch]);
+    pendingFocusRef.current = next;
+    switchMode(next);
+  }, [switchMode]);
 
   // 重试地图：只重建 2D 地图，不刷新整页。
   const retryMap = useCallback(() => {
@@ -458,9 +541,11 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
   const resetView = useCallback(() => {
     const instance = chartInstance.current;
     if (!instance) return;
-    // notMerge 重建 geo 组件，回到默认 zoom / 中心；选中状态仍在 option 里。
-    instance.setOption(buildOption(), { notMerge: true });
-  }, [buildOption]);
+    // notMerge 重建 geo 组件，回到默认 zoom / 中心；选中状态按 resync 语义重放。
+    instance.setOption(buildOption(true), { notMerge: true });
+    viewSyncedRef.current = true;
+    appliedSelectionRef.current = selectedName;
+  }, [buildOption, selectedName]);
 
   const tab2dId = `${uid}-tab-2d`;
   const tab3dId = `${uid}-tab-3d`;
@@ -479,7 +564,7 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
     'min-h-11 rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1.5 font-mono text-[11px] text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]';
 
   return (
-    <div className="relative min-w-0">
+    <div ref={rootRef} className="relative min-w-0">
       {/* 切换 / 缩放 / 图例 */}
       <div className="mb-3 flex flex-wrap items-center gap-2 sm:gap-3">
         {/* 2D/3D 切换 */}
@@ -490,11 +575,12 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
               type="button"
               role="tab"
               id={tab3dId}
-              aria-controls={panel3dId}
+              // aria-controls 只指向真实存在的面板：未激活的 tab 不引用不存在的 id。
+              aria-controls={renderMode === '3d' ? panel3dId : undefined}
               aria-selected={renderMode === '3d'}
               tabIndex={renderMode === '3d' ? 0 : -1}
               onKeyDown={(event) => handleTabKeyDown(event, '3d')}
-              onClick={() => handleRenderModeSwitch('3d')}
+              onClick={() => switchMode('3d')}
               className={tabClass(renderMode === '3d')}
             >
               3D
@@ -504,11 +590,11 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
               type="button"
               role="tab"
               id={tab2dId}
-              aria-controls={panel2dId}
+              aria-controls={renderMode === '2d' ? panel2dId : undefined}
               aria-selected={renderMode === '2d'}
               tabIndex={renderMode === '2d' ? 0 : -1}
               onKeyDown={(event) => handleTabKeyDown(event, '2d')}
-              onClick={() => handleRenderModeSwitch('2d')}
+              onClick={() => switchMode('2d')}
               className={tabClass(renderMode === '2d')}
             >
               2D
@@ -548,26 +634,29 @@ function DualModeGeoMap({ worldData, selectedCountry, onSelect }: DualModeGeoMap
 
       {fallbackNotice ? (
         <p role="status" className="mb-3 text-xs text-[var(--sf-ink-2)]">
-          当前环境无法显示 3D 地球，已切换回 2D 地图。
+          3D 地球暂时无法显示，已切换回 2D 地图。
         </p>
       ) : null}
 
-      {/* 3D 模式 */}
+      {/* 3D 模式：懒加载 chunk 用错误边界兜住 import reject / 渲染异常，失败自动回 2D */}
       {renderMode === '3d' ? (
         <div role="tabpanel" id={panel3dId} aria-labelledby={tab3dId} tabIndex={0}>
-          <Suspense
-            fallback={
-              <div className={`flex ${mapHeight} items-center justify-center`} role="status" aria-label="3D 地球加载中">
-                <div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--sf-accent)] border-t-transparent" />
-                <span className="ml-3 text-sm text-[var(--sf-ink-2)]">3D 地球加载中…</span>
-              </div>
-            }
-          >
-            <Globe3D
-              worldData={worldData}
-              onFallback={handleWebGLFallback}
-            />
-          </Suspense>
+          <ChartErrorBoundary onError={handle3DFailure} resetKey={renderMode}>
+            <Suspense
+              fallback={
+                <div className={`flex ${mapHeight} items-center justify-center`} role="status" aria-label="3D 地球加载中">
+                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--sf-accent)] border-t-transparent" />
+                  <span className="ml-3 text-sm text-[var(--sf-ink-2)]">3D 地球加载中…</span>
+                </div>
+              }
+            >
+              <Globe3D
+                worldData={worldData}
+                onFallback={handle3DFailure}
+                onReady={handle3DReady}
+              />
+            </Suspense>
+          </ChartErrorBoundary>
         </div>
       ) : null}
 

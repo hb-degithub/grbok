@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import React from 'react';
 
 /**
@@ -8,12 +8,13 @@ import React from 'react';
  * 这里不渲染真实 ECharts / Three.js：canvas 与 WebGL 在 jsdom 都不可用，
  * 测试锁定的是「组件如何调用渲染层」以及公开数据的诚实性：
  * 1. 默认 2D，3D 只在用户主动切换后按需加载（Three.js 不阻塞首屏）；
- * 2. 地图与排行共享同一个 selectedCountry：点击排行、点击地图都能双向联动；
+ * 2. 地图与排行共享同一个 selectedCountry：点击排行、点击地图都能双向联动，
+ *    运行期选中通过 geoSelect / geoUnSelect 动作同步（ECharts 会缓存 selectedMap）；
  * 3. 公开数据只有 { key, level }，tooltip / 排行都不出现国家精确数字，
  *    smallCountryCount 只提示「存在」，不显示个数；
  * 4. 排行完整不依赖 numeric：无法绘制的国家仍出现在排行里，但绝不编造地图区域；
  * 5. ready / empty / unavailable / error 四种状态是四条不同文案，区块始终保留，
- *    错误重试只回调 onRetry，绝不整页 reload；
+ *    error / unavailable 不显示国家数；未知状态不进入 data-status；
  * 6. 2D/3D 是真正的 tab/tabpanel，方向键可切换；2D 往返不重复拉取世界地图；
  *    3D 失败回到 2D；prefers-reduced-motion 下不启用动画。
  */
@@ -54,6 +55,7 @@ const env = vi.hoisted(() => {
     factoryCalls: 0,
     mounts: 0,
     lastProps: null as any,
+    throwOnRender: false,
   };
 
   return { instances, make, globe };
@@ -65,24 +67,61 @@ vi.mock('../../../lib/echarts-map', () => ({
   registerChinaMap: vi.fn(() => Promise.resolve()),
 }));
 
+// 组件用 echarts-core 的 chartTokens/watchTheme 取画布颜色；单测固定令牌值。
+vi.mock('../../../lib/echarts-core', () => ({
+  chartTokens: vi.fn(() => ({
+    surface: '#f9fbfc',
+    ink: '#0f1720',
+    ink2: '#3c4a55',
+    ink3: '#56646f',
+    line: '#ccd6dd',
+    lineStrong: '#a6b3bd',
+    lineSoft: '#dde4e9',
+    accent: '#0b6382',
+    accentInk: '#084a61',
+    danger: '#b42318',
+    warning: '#7a5200',
+    success: '#0d6b46',
+    mono: 'monospace',
+  })),
+  watchTheme: vi.fn(() => () => {}),
+  isReducedMotion: vi.fn(
+    () =>
+      typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  ),
+  withAlpha: vi.fn((color: string, alpha: number) => {
+    const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
+    if (!match) return color;
+    const value = parseInt(match[1], 16);
+    return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+  }),
+}));
+
 // 用工厂函数计数证明：3D 组件在被渲染前不会被加载（React.lazy 的 import 是惰性的）。
+// onReady 在真正挂载成功后触发（模拟引擎初始化完成，用于清除回退提示）。
 vi.mock('../Globe3D', () => {
   env.globe.factoryCalls += 1;
-  return {
-    default: (props: any) => {
-      env.globe.mounts += 1;
-      env.globe.lastProps = props;
-      return React.createElement(
-        'div',
-        { 'data-testid': 'globe-3d' },
-        React.createElement(
-          'button',
-          { type: 'button', onClick: () => props.onFallback?.() },
-          '模拟 3D 渲染失败',
-        ),
-      );
-    },
-  };
+  function MockGlobe3D(props: any) {
+    env.globe.mounts += 1;
+    env.globe.lastProps = props;
+    React.useEffect(() => {
+      if (!env.globe.throwOnRender) props.onReady?.();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    if (env.globe.throwOnRender) throw new Error('Failed to fetch dynamically imported module');
+    return React.createElement(
+      'div',
+      { 'data-testid': 'globe-3d' },
+      React.createElement(
+        'button',
+        { type: 'button', onClick: () => props.onFallback?.() },
+        '模拟 3D 渲染失败',
+      ),
+    );
+  }
+  return { default: MockGlobe3D };
 });
 
 // jsdom 没有 ResizeObserver；ECharts 容器用它做尺寸同步。
@@ -117,6 +156,10 @@ function latestSetOptionCall(): any[] {
   return lastInstance().setOption.mock.calls.at(-1)!;
 }
 
+function dispatchedPayloads(): any[] {
+  return lastInstance().dispatchAction.mock.calls.map((call) => call[0]);
+}
+
 async function waitForMap() {
   await waitFor(() => expect(env.instances.length).toBeGreaterThan(0));
   await waitFor(() => expect(lastInstance().setOption).toHaveBeenCalled());
@@ -124,7 +167,11 @@ async function waitForMap() {
 }
 
 function fireMapEvent(name: string, event = 'click') {
-  lastInstance().handlers.get(event)?.({ name });
+  // 直接调用 ECharts 事件处理器（不是 DOM 事件）：必须自己包 act，
+  // 否则「地图点击 → 父组件 setState」会以 act 警告的形式漏到输出里。
+  act(() => {
+    lastInstance().handlers.get(event)?.({ name });
+  });
 }
 
 function selectedKey() {
@@ -138,8 +185,11 @@ function renderObservatory(props: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   env.instances.length = 0;
+  // 每个用例都从「3D 尚未被 import」开始，断言不依赖用例顺序。
+  env.globe.factoryCalls = 0;
   env.globe.mounts = 0;
   env.globe.lastProps = null;
+  env.globe.throwOnRender = false;
 });
 
 afterEach(() => {
@@ -160,7 +210,7 @@ describe('GeoObservatory', () => {
     expect(screen.getByRole('img', { name: '国际访客地理分布地图' })).toBeTruthy();
   });
 
-  it('点击排行：地图选中数据、region data-selected 与详情同步更新', async () => {
+  it('点击排行：地图派发 geoSelect、region data-selected 与详情同步更新', async () => {
     renderObservatory();
     await waitForMap();
 
@@ -168,9 +218,10 @@ describe('GeoObservatory', () => {
     fireEvent.click(screen.getByRole('button', { name: /中国/ }));
     await waitFor(() => expect(selectedKey()).toBe('CN'));
 
-    const option = latestOption();
-    expect(option.geo.regions.find((d: any) => d.name === '中国').selected).toBe(true);
-    expect(option.series[0].data.some((d: any) => d.regionId === 'SM')).toBe(false);
+    // 真实 ECharts 用 selectedMap 缓存选中，运行期必须靠动作同步。
+    expect(dispatchedPayloads()).toContainEqual({ type: 'geoSelect', name: '中国', geoIndex: 0 });
+    expect(latestOption().geo.selectedMode).toBe('single');
+    expect(latestOption().series[0].data.some((d: any) => d.regionId === 'SM')).toBe(false);
 
     const detail = screen.getByTestId('geo-detail');
     expect(within(detail).getByText('已选中：')).toBeTruthy();
@@ -185,7 +236,7 @@ describe('GeoObservatory', () => {
     fireMapEvent('美国');
     await waitFor(() => expect(selectedKey()).toBe('US'));
 
-    expect(latestOption().geo.regions.find((d: any) => d.name === '美国').selected).toBe(true);
+    expect(dispatchedPayloads()).toContainEqual({ type: 'geoSelect', name: '美国', geoIndex: 0 });
     expect(screen.getByRole('button', { name: /美国/ }).getAttribute('aria-pressed')).toBe('true');
     expect(within(screen.getByTestId('geo-detail')).getByText('热度：中')).toBeTruthy();
   });
@@ -197,6 +248,8 @@ describe('GeoObservatory', () => {
     fireMapEvent('蒙古');
     await waitFor(() => expect(screen.getByTestId('geo-detail')).toBeTruthy());
     expect(selectedKey()).toBe('none');
+    // ECharts 自行 toggle 的状态会被纠正回「未选中」。
+    expect(dispatchedPayloads()).toContainEqual({ type: 'geoUnSelect', name: '蒙古', geoIndex: 0 });
   });
 
   it('排行完整不依赖 numeric：无映射国家仍在排行，只是不画地图', async () => {
@@ -238,20 +291,22 @@ describe('GeoObservatory', () => {
     expect(within(screen.getByTestId('geo-ranking')).getByText('热度：高')).toBeTruthy();
   });
 
-  it('2D/3D 是 tab/tabpanel 关联，方向键可切换且不会自动进入 3D', async () => {
+  it('2D/3D 是 tab/tabpanel 关联（aria-controls 只指向存在面板），方向键切换且不会自动进入 3D', async () => {
     renderObservatory();
     await waitForMap();
 
     const tab2d = screen.getByRole('tab', { name: '2D' });
     const tab3d = screen.getByRole('tab', { name: '3D' });
     expect(tab2d.getAttribute('aria-controls')).toBeTruthy();
-    expect(tab3d.getAttribute('aria-controls')).toBeTruthy();
-    expect(tab2d.getAttribute('aria-controls')).not.toBe(tab3d.getAttribute('aria-controls'));
     expect(document.getElementById(tab2d.getAttribute('aria-controls')!)?.getAttribute('role')).toBe('tabpanel');
+    // 未激活的 3D tab 不能引用不存在的面板。
+    expect(tab3d.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.keyDown(tab2d, { key: 'ArrowRight' });
     await waitFor(() => expect(screen.getByRole('tab', { name: '3D' }).getAttribute('aria-selected')).toBe('true'));
     await waitFor(() => expect(screen.getByTestId('globe-3d')).toBeTruthy());
+    // 焦点跟随选中项。
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: '3D' }));
 
     fireEvent.keyDown(screen.getByRole('tab', { name: '3D' }), { key: 'ArrowRight' });
     await waitFor(() => expect(screen.getByRole('tab', { name: '2D' }).getAttribute('aria-selected')).toBe('true'));
@@ -270,7 +325,7 @@ describe('GeoObservatory', () => {
     expect(vi.mocked(registerWorldMap)).toHaveBeenCalledTimes(1);
   });
 
-  it('3D 渲染失败时回到 2D，不整页刷新', async () => {
+  it('3D 渲染失败时回到 2D，不整页刷新，地图与排行都还在', async () => {
     renderObservatory();
     await waitForMap();
 
@@ -281,9 +336,31 @@ describe('GeoObservatory', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name: '2D' }).getAttribute('aria-selected')).toBe('true'));
     await waitForMap();
     expect(screen.queryByText('重新加载')).toBeNull();
+    // 回退只影响地图模式：排行仍然完整。
+    expect(screen.getByTestId('geo-ranking')).toBeTruthy();
+    expect(screen.getByRole('img', { name: '国际访客地理分布地图' })).toBeTruthy();
   });
 
-  it('支持缩放与复位：缩放走 geoRoam，复位重建默认视野', async () => {
+  it('3D chunk 渲染异常由错误边界兜住：自动回 2D，保留地图与排行', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    env.globe.throwOnRender = true;
+    try {
+      renderObservatory();
+      await waitForMap();
+
+      fireEvent.click(screen.getByRole('tab', { name: '3D' }));
+      await waitFor(() => expect(screen.getByRole('tab', { name: '2D' }).getAttribute('aria-selected')).toBe('true'));
+      await waitForMap();
+
+      expect(screen.getByRole('img', { name: '国际访客地理分布地图' })).toBeTruthy();
+      expect(screen.getByTestId('geo-ranking')).toBeTruthy();
+      expect(screen.getByRole('status').textContent).toContain('已切换回 2D');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('支持缩放与复位：缩放走 geoRoam，复位重建默认视野且重放选中', async () => {
     renderObservatory();
     const initial = await waitForMap();
     expect(initial.geo.zoom).toBe(1.2);
@@ -325,6 +402,8 @@ describe('GeoObservatory', () => {
   it('选择详情只在有权限时暴露下钻入口，且回调携带国家代码', async () => {
     const onDrilldown = vi.fn();
     renderObservatory({ canDrilldown: true, onDrilldown });
+    // 先等异步地图注册落地：它的 setState 若发生在断言之后就会变成 act 警告。
+    await waitForMap();
 
     fireEvent.click(screen.getByRole('button', { name: /美国/ }));
     fireEvent.click(screen.getByRole('button', { name: '查看明细' }));
@@ -333,13 +412,14 @@ describe('GeoObservatory', () => {
 
   it('公开用户看不到下钻入口，但详情仍保留', async () => {
     renderObservatory({ canDrilldown: false });
+    await waitForMap();
     fireEvent.click(screen.getByRole('button', { name: /美国/ }));
 
     expect(within(screen.getByTestId('geo-detail')).getByText('热度：中')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '查看明细' })).toBeNull();
   });
 
-  it('清除选中后地图与排行同时回到未选中状态', async () => {
+  it('清除选中后地图收到 geoUnSelect，排行同时回到未选中状态', async () => {
     renderObservatory();
     await waitForMap();
 
@@ -348,7 +428,7 @@ describe('GeoObservatory', () => {
     fireEvent.click(screen.getByRole('button', { name: '清除选中' }));
 
     await waitFor(() => expect(selectedKey()).toBe('none'));
-    expect(latestOption().geo.regions.every((d: any) => d.selected === false)).toBe(true);
+    expect(dispatchedPayloads()).toContainEqual({ type: 'geoUnSelect', name: '中国', geoIndex: 0 });
     expect(screen.getByRole('button', { name: /中国/ }).getAttribute('aria-pressed')).toBe('false');
   });
 
@@ -366,6 +446,43 @@ describe('GeoObservatory', () => {
     expect(screen.getByRole('region', { name: '全球足迹' })).toBeTruthy();
     expect(screen.getByText(/没有可展示的国家/)).toBeTruthy();
     expect(screen.queryByText(/当前范围无地理数据/)).toBeNull();
+  });
+
+  it('status 只暴露合法枚举；error / unavailable 不显示国家数', () => {
+    const { rerender } = render(
+      <GeoObservatory countries={COUNTRIES} status={'loading' as string} />,
+    );
+    const region = screen.getByRole('region', { name: '全球足迹' });
+    // 未知状态不落进 data-status（只允许四态枚举）。
+    expect(region.getAttribute('data-status')).toBe('ready');
+
+    rerender(<GeoObservatory countries={COUNTRIES} status="error" onRetry={vi.fn()} />);
+    expect(screen.getByRole('region', { name: '全球足迹' }).getAttribute('data-status')).toBe('error');
+    expect(screen.queryByText(/个国家 \/ 地区/)).toBeNull();
+
+    rerender(<GeoObservatory countries={COUNTRIES} status="unavailable" />);
+    expect(screen.getByRole('region', { name: '全球足迹' }).getAttribute('data-status')).toBe('unavailable');
+    expect(screen.queryByText(/个国家 \/ 地区/)).toBeNull();
+  });
+
+  it('heading id 按实例唯一（同页出现多个观测站不会重复 id）', async () => {
+    render(
+      <>
+        <GeoObservatory countries={COUNTRIES} status="ready" />
+        <GeoObservatory countries={COUNTRIES} status="ready" />
+      </>,
+    );
+    // 两个实例都完成异步地图注册，避免断言后落下的 setState 变成 act 警告。
+    await waitFor(() => {
+      expect(env.instances.length).toBe(2);
+      expect(env.instances.every((instance) => instance.setOption.mock.calls.length > 0)).toBe(true);
+    });
+    const headings = screen.getAllByRole('heading', { name: '全球足迹' });
+    expect(headings).toHaveLength(2);
+    expect(headings[0].id).not.toBe(headings[1].id);
+    for (const heading of headings) {
+      expect(document.getElementById(heading.id)).toBe(heading);
+    }
   });
 
   it('错误状态保留区块并可重试，重试只回调 onRetry、不刷新页面', async () => {
