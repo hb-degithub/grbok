@@ -9,6 +9,9 @@
  * - 切换筛选时中止或丢弃旧响应，旧响应永远不能覆盖新条件；
  * - overview 与 drilldown 是两套独立状态：一侧失败保留上一次成功数据，
  *   并各自有 retry，不强制整页刷新；
+ * - **下钻是显式能力，不是首屏副作用**：只有用户点「进入分析 / 维度项」或用带
+ *   `dimension`（/对象筛选）的链接进入时才请求 drilldown。admin 总览首屏绝不
+ *   自动打 step-up 接口，也就不会自己弹出二次验证；
  * - 后退/前进（popstate）恢复 URL 状态，不产生重复历史条目。
  *
  * DTO 里的 null 原样保留（能力限制/不可用），由 format.ts 显示成「—」而不是 0。
@@ -68,6 +71,16 @@ export interface UseAnalyticsResult {
   /** 被丢弃的 URL 参数（非法值 / 越权参数），供 UI 解释「链接里的条件没生效」。 */
   urlIssues: AnalyticsUrlIssue[];
   activeFilterCount: number;
+  /**
+   * 下钻是否被显式激活。`false` 时 drilldown 状态恒为 `idle`、绝不发请求
+   * （首屏不自动弹 step-up）；激活态由 URL 的 `dimension` / 对象筛选表达，
+   * 刷新、复制链接、后退都能恢复。
+   */
+  drilldownActive: boolean;
+  /** 显式进入某个维度的下钻（「进入分析」/维度项点击）。 */
+  activateDrilldown: (dimension?: AnalyticsDimension) => void;
+  /** 退出下钻：清空筛选回到 idle 并停止请求（保持时间范围与环比开关）。 */
+  deactivateDrilldown: () => void;
   setRange: (range: AnalyticsRange) => void;
   setFilter: (name: AnalyticsFilterName, value: string | null) => void;
   clearFilters: () => void;
@@ -87,7 +100,26 @@ export interface UseAnalyticsResult {
 export interface ParsedAnalyticsUrl {
   query: AnalyticsQueryState;
   issues: AnalyticsUrlIssue[];
+  /**
+   * URL 是否表达了「我要下钻」：显式 `dimension`，或对象/管理维度筛选。
+   * 只有它才允许发 drilldown 请求——普通总览链接不会在首屏触发 step-up。
+   */
+  drilldownActive: boolean;
 }
+
+/**
+ * 哪些筛选值意味着「用户已经选中了某个维度对象」。
+ *
+ * `referrerOrigin` 不在其中：它同时是公开 overview 允许的对象筛选，
+ * 单看一个来源链接只是「筛过总览」，不是下钻意图。
+ */
+const DRILLDOWN_ACTIVATING_FILTERS: readonly AnalyticsFilterName[] = [
+  'postId',
+  'path',
+  'country',
+  'region',
+  'device',
+];
 
 const RANGE_VALUES: readonly string[] = ANALYTICS_RANGES;
 const DIMENSION_VALUES: readonly string[] = ANALYTICS_DIMENSIONS;
@@ -261,6 +293,15 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
     }
   }
 
+  // 下钻激活态：显式 dimension，或已经选中了某个维度对象（postId / path /
+  // country / region / device）。没有这两类信号的普通总览链接保持 idle，
+  // 首屏不会为它请求 step-up 接口。
+  let drilldownActive = false;
+  if (scope === 'admin') {
+    drilldownActive = explicitDimension
+      || DRILLDOWN_ACTIVATING_FILTERS.some((name) => filters[name] !== undefined);
+  }
+
   return {
     query: {
       range,
@@ -271,11 +312,28 @@ export function parseAnalyticsUrl(search: string, scope: AnalyticsScope): Parsed
       compare,
     },
     issues,
+    drilldownActive,
   };
 }
 
+export interface BuildAnalyticsSearchOptions {
+  /**
+   * 下钻激活态。admin canonical 里：
+   * - `true` ⇒ 显式写 `dimension`（**包括默认的 post**），因为「正在下钻」
+   *   必须能从地址栏恢复；刷新 / 复制链接 / 后退都得到同一下钻上下文；
+   * - `false` ⇒ 不写 dimension / page / limit，只保留总览条件。
+   *
+   * 不传时退化为旧语义（有 dimension 就写），保证导出的纯函数仍可独立使用。
+   */
+  drilldownActive?: boolean;
+}
+
 /** 规范 URL：只写白名单参数，缺省值不落 URL（避免每次加载都多一条历史）。 */
-export function buildAnalyticsSearch(query: AnalyticsQueryState, scope: AnalyticsScope): string {
+export function buildAnalyticsSearch(
+  query: AnalyticsQueryState,
+  scope: AnalyticsScope,
+  options: BuildAnalyticsSearchOptions = {},
+): string {
   const params = new URLSearchParams();
   if (query.range !== DEFAULT_ANALYTICS_RANGE) params.set('range', query.range);
   // 环比是「显式状态」而不是「缺省值」：
@@ -295,19 +353,28 @@ export function buildAnalyticsSearch(query: AnalyticsQueryState, scope: Analytic
     if (value !== undefined && value !== '') params.set(name, value);
   }
   if (scope === 'admin') {
-    if (query.dimension && query.dimension !== DEFAULT_ADMIN_DIMENSION) {
+    const drilldownActive = options.drilldownActive ?? query.dimension !== undefined;
+    if (drilldownActive && query.dimension) {
+      // 默认维度 post 也要写：激活态是 URL 状态，删掉它刷新后就退回 idle 了。
       params.set('dimension', query.dimension);
     }
-    if (query.page !== DEFAULT_ANALYTICS_PAGE) params.set('page', String(query.page));
-    if (query.limit !== DEFAULT_ANALYTICS_LIMIT) params.set('limit', String(query.limit));
+    if (drilldownActive) {
+      if (query.page !== DEFAULT_ANALYTICS_PAGE) params.set('page', String(query.page));
+      if (query.limit !== DEFAULT_ANALYTICS_LIMIT) params.set('limit', String(query.limit));
+    }
   }
   const text = params.toString();
   return text ? `?${text}` : '';
 }
 
-function writeAnalyticsUrl(query: AnalyticsQueryState, scope: AnalyticsScope, mode: 'push' | 'replace'): void {
+function writeAnalyticsUrl(
+  query: AnalyticsQueryState,
+  scope: AnalyticsScope,
+  mode: 'push' | 'replace',
+  drilldownActive?: boolean,
+): void {
   if (typeof window === 'undefined') return;
-  const search = buildAnalyticsSearch(query, scope);
+  const search = buildAnalyticsSearch(query, scope, { drilldownActive });
   if ((window.location.search || '') === search) return;
   const url = `${window.location.pathname}${search}${window.location.hash}`;
   if (mode === 'push') window.history.pushState(null, '', url);
@@ -429,6 +496,12 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const queryRef = useRef<AnalyticsQueryState>(initial.query);
   const [urlIssues, setUrlIssues] = useState<AnalyticsUrlIssue[]>([]);
   /**
+   * 下钻激活态：首屏默认 idle（SSR 与客户端一致），真实 URL 在挂载后解析。
+   * `drilldownActiveRef` 供同步写入 URL 使用，避免闭包拿到上一帧的 state。
+   */
+  const [drilldownActive, setDrilldownActive] = useState<boolean>(initial.drilldownActive);
+  const drilldownActiveRef = useRef<boolean>(initial.drilldownActive);
+  /**
    * 已为哪个 scope 完成 URL 解析（null = 首屏尚未解析）。
    * 数据 effect 只在 parsedScope === scope 时发请求：它同时承担「首屏等待」
    * 和「scope 切换过渡渲染不得用旧筛选取数」两个职责。
@@ -443,7 +516,8 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   }));
   const [drilldownSection, setDrilldownSection] = useState<AnalyticsSectionState<AnalyticsDrilldown>>(() => ({
     scope,
-    status: scope === 'admin' && initial.query.dimension ? 'loading' : 'idle',
+    // 只有带显式下钻信号的初始 URL 才预置 loading；否则保持 idle 不取数。
+    status: scope === 'admin' && initial.drilldownActive && initial.query.dimension ? 'loading' : 'idle',
     data: null,
     error: null,
   }));
@@ -463,18 +537,28 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const pendingIssuesRef = useRef<AnalyticsUrlIssue[]>([]);
 
   const applyQuery = useCallback(
-    (patch: Partial<AnalyticsQueryState>, mode: 'push' | 'replace' = 'push', issues: AnalyticsUrlIssue[] = []) => {
+    (
+      patch: Partial<AnalyticsQueryState>,
+      mode: 'push' | 'replace' = 'push',
+      issues: AnalyticsUrlIssue[] = [],
+      nextActive?: boolean,
+    ) => {
       const next: AnalyticsQueryState = {
         ...queryRef.current,
         ...patch,
         filters: orderAnalyticsFilters(patch.filters ?? queryRef.current.filters),
       };
+      // 激活态与 query 同步落盘：URL 写入必须带上本次动作后的激活态，
+      // 否则 deactivate 会被旧的 ref 值写回 dimension。
+      const active = nextActive === undefined ? drilldownActiveRef.current : nextActive;
       queryRef.current = next;
+      drilldownActiveRef.current = active;
       setQuery(next);
+      setDrilldownActive(active);
       // 用户动作会重写查询：上一轮从 URL 解析出来的非法值 issue 不再适用，
       // 必须清空（“非法值清除后旧 issue 清空”），除非本次动作本身产生了新 issue。
       setUrlIssues(issues);
-      writeAnalyticsUrl(next, scope, mode);
+      writeAnalyticsUrl(next, scope, mode, active);
     },
     [scope],
   );
@@ -520,9 +604,11 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     takePendingFilters();
     const parsed = parseAnalyticsUrl(currentSearch(), scope);
     queryRef.current = parsed.query;
+    drilldownActiveRef.current = parsed.drilldownActive;
     setQuery(parsed.query);
+    setDrilldownActive(parsed.drilldownActive);
     setUrlIssues(parsed.issues);
-    writeAnalyticsUrl(parsed.query, scope, 'replace');
+    writeAnalyticsUrl(parsed.query, scope, 'replace', parsed.drilldownActive);
     setParsedScope(scope);
     // scope 变化：立即把数据分区切到新 scope（清空旧数据 + 回到 loading/idle），
     // 过渡帧不会再把 admin 的 topDevices / 精确 geo 交给 public UI；
@@ -532,7 +618,9 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       setOverviewSection({ scope, status: 'loading', data: null, error: null });
       setDrilldownSection({
         scope,
-        status: scope === 'admin' && parsed.query.dimension !== undefined ? 'loading' : 'idle',
+        status: scope === 'admin' && parsed.drilldownActive && parsed.query.dimension !== undefined
+          ? 'loading'
+          : 'idle',
         data: null,
         error: null,
       });
@@ -547,9 +635,11 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
       takePendingFilters();
       const parsed = parseAnalyticsUrl(window.location.search || '', scope);
       queryRef.current = parsed.query;
+      drilldownActiveRef.current = parsed.drilldownActive;
       setQuery(parsed.query);
+      setDrilldownActive(parsed.drilldownActive);
       setUrlIssues(parsed.issues);
-      writeAnalyticsUrl(parsed.query, scope, 'replace');
+      writeAnalyticsUrl(parsed.query, scope, 'replace', parsed.drilldownActive);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -608,7 +698,8 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     return () => controller.abort();
   }, [overviewKey, overviewToken, scope, parsedScope]);
 
-  const drilldownEnabled = scope === 'admin' && query.dimension !== undefined;
+  // 只有显式激活后才允许请求 drilldown：首屏总览不会自动打 step-up 接口。
+  const drilldownEnabled = scope === 'admin' && drilldownActive && query.dimension !== undefined;
   const drilldownKey = drilldownEnabled
     ? `${query.range}|${query.compare ? '1' : '0'}|${JSON.stringify(query.filters)}|${query.dimension}|${query.page}|${query.limit}`
     : 'disabled';
@@ -687,7 +778,7 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const drilldownError = drilldownScopeMatches ? drilldownSection.error : null;
   const drilldownStatus: AnalyticsSectionStatus = drilldownScopeMatches
     ? drilldownSection.status
-    : (scope === 'admin' && query.dimension !== undefined ? 'loading' : 'idle');
+    : (scope === 'admin' && drilldownActive && query.dimension !== undefined ? 'loading' : 'idle');
 
   const setRange = useCallback(
     (range: AnalyticsRange) => {
@@ -772,16 +863,63 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         return;
       }
 
-      applyQuery(patch, 'push', issues);
+      // 用户在管理范围里选中了某个筛选值 = 明确的维度项点击：同时激活下钻。
+      // 清除单个筛选（value 为空）不反向退出，避免「删掉一个筛选就丢失详情」。
+      applyQuery(patch, 'push', issues, trimmed ? true : undefined);
     },
     [applyQuery, scope],
   );
 
   const clearFilters = useCallback(() => {
     // 清除是立即动作：丢弃挂起的防抖输入，避免 250ms 后又被旧值覆盖。
+    // 清空筛选同时退出下钻：没有筛选就没有下钻上下文，回到 idle 并停止请求。
     takePendingFilters();
-    applyQuery({ filters: {}, page: DEFAULT_ANALYTICS_PAGE });
+    applyQuery({ filters: {}, page: DEFAULT_ANALYTICS_PAGE }, 'push', [], false);
   }, [applyQuery, takePendingFilters]);
+
+  /**
+   * 显式进入下钻（「进入分析」按钮 / 维度项点击）。
+   * 会写回 canonical URL（含默认维度 post），刷新/后退/复制链接都能恢复同一个上下文。
+   */
+  const activateDrilldown = useCallback(
+    (dimension?: AnalyticsDimension) => {
+      if (scope !== 'admin') {
+        setUrlIssues([{ param: 'dimension', value: 'dimension', code: 'ADMIN_ONLY_PARAM' }]);
+        return;
+      }
+      const requested = dimension ?? queryRef.current.dimension ?? DEFAULT_ADMIN_DIMENSION;
+      if (!DIMENSION_VALUES.includes(requested)) {
+        setUrlIssues([{ param: 'dimension', value: String(requested), code: 'INVALID_FILTER' }]);
+        return;
+      }
+      const filters: AnalyticsFilters = { ...queryRef.current.filters };
+      const issues: AnalyticsUrlIssue[] = [];
+      // 与 setDimension 共用同一张冲突表：新维度决定对象分区，另一分区残留筛选会 400。
+      for (const name of dimensionFilterConflicts(requested, filters)) {
+        issues.push({ param: name, value: String(filters[name]), code: 'DIMENSION_FILTER_CONFLICT' });
+        delete filters[name];
+      }
+      applyQuery(
+        { dimension: requested, filters, page: DEFAULT_ANALYTICS_PAGE },
+        'push',
+        issues,
+        true,
+      );
+    },
+    [applyQuery, scope],
+  );
+
+  /**
+   * 退出下钻：回到 idle 并停止请求。
+   *
+   * 同时清空筛选——否则 URL 里残留的管理筛选（country / region / device）在刷新后
+   * 会被解析成新的下钻意图，用户「退出」后一刷新又被拉回下钻并可能再弹 step-up。
+   */
+  const deactivateDrilldown = useCallback(() => {
+    if (scope !== 'admin') return;
+    takePendingFilters();
+    applyQuery({ filters: {}, page: DEFAULT_ANALYTICS_PAGE }, 'push', [], false);
+  }, [applyQuery, scope, takePendingFilters]);
 
   const setDimension = useCallback(
     (dimension: AnalyticsDimension) => {
@@ -799,7 +937,8 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         issues.push({ param: name, value: String(filters[name]), code: 'DIMENSION_FILTER_CONFLICT' });
         delete filters[name];
       }
-      applyQuery({ dimension, filters, page: DEFAULT_ANALYTICS_PAGE }, 'push', issues);
+      // 选择维度本身就是「进入分析」动作：写入激活态，URL 显式带 dimension。
+      applyQuery({ dimension, filters, page: DEFAULT_ANALYTICS_PAGE }, 'push', issues, true);
     },
     [applyQuery, scope],
   );
@@ -877,6 +1016,9 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
     error: overviewError,
     urlIssues,
     activeFilterCount,
+    drilldownActive,
+    activateDrilldown,
+    deactivateDrilldown,
     setRange,
     setFilter,
     clearFilters,

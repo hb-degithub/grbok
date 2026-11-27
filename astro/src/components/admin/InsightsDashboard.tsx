@@ -6,17 +6,19 @@ import {
   ANALYTICS_FILTER_NAMES,
   ANALYTICS_RANGES,
   type AnalyticsDimension,
+  type AnalyticsDrilldown,
+  type AnalyticsError,
   type AnalyticsFilterName,
   type AnalyticsOverview,
   type AnalyticsQueryState,
   type AnalyticsRange,
   type AnalyticsScope,
+  type AnalyticsSectionStatus,
   type AnalyticsSeriesPoint,
   type AnalyticsUrlIssue,
 } from '../../lib/analytics/types';
 import {
   analyticsErrorText,
-  formatNumber,
   rangeLabel,
   sectionUnavailableText,
 } from '../../lib/analytics/format';
@@ -27,6 +29,8 @@ import AnalyticsFilters, {
   buildInsightsFilterOptions,
   type AnalyticsFilterOptions,
 } from './analytics/AnalyticsFilters';
+import DimensionExplorer from './analytics/DimensionExplorer';
+import DrilldownPanel from './analytics/DrilldownPanel';
 
 /**
  * 后台分析工作台 `/admin/insights`（计划 Task 9 / 设计 §3.2、§6.2、§8）。
@@ -48,12 +52,16 @@ import AnalyticsFilters, {
  * 3. **复用公开观测站原语**：指标卡、趋势图（含等价数据表）与排行都来自
  *    Task 6/7 的组件，口径说明与公开页完全一致，不复制一套数字。
  *
- * 未完成能力显式占位而不是伪造：维度下钻数据表（Task 10）与 CSV 导出（Task 11）
- * 只显示入口与状态，不展示任何未接入的假数据。
+ * 4. **下钻是显式动作**：admin 总览首屏只取 overview，绝不自动请求 step-up 的
+ *    drilldown（否则打开页面就弹二次验证）。用户点「进入分析 / 维度项」后才激活，
+ *    激活态写进 URL（`dimension` + 筛选），刷新 / 后退 / 复制链接都能恢复；
+ *    「退出维度分析 / 清除全部筛选」回到 idle 并停止请求。
+ *
+ * 未完成能力显式占位而不是伪造：CSV 导出（Task 11）只显示入口与说明，
+ * 不展示任何未接入的假数据。
  */
 
 const PANEL = 'min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]';
-const PANEL_HEAD = 'flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--sf-line)] px-3 py-2';
 const NOTE =
   'm-0 rounded-[3px] border border-[var(--sf-line-soft)] bg-[var(--sf-canvas)] px-3 py-2 text-[11px] leading-relaxed text-[var(--sf-ink-2)]';
 const BUTTON =
@@ -64,15 +72,6 @@ const ROLE_RANK: Record<AdminRole, number> = {
   author: 1,
   admin: 2,
   super_admin: 3,
-};
-
-const DIMENSION_LABELS: Record<AnalyticsDimension, string> = {
-  post: '文章',
-  path: '页面',
-  referrer: '来源',
-  country: '国家/地区',
-  region: '地区',
-  device: '设备',
 };
 
 /** 设备值的可读名称（与筛选器同一套口径，不改服务端 key）。 */
@@ -205,69 +204,124 @@ function WorkbenchSkeleton() {
   );
 }
 
-interface DrilldownPlaceholderProps {
+/**
+ * 维度分析区（Task 10）。
+ *
+ * - **首屏不取数**：`drilldownActive === false` 时只显示入口与说明，
+ *   DimensionExplorer 不请求、不弹 step-up；
+ * - **用户显式进入**：点「进入分析」或某个维度 tab 才调用 activateDrilldown /
+ *   setDimension，dimension 与筛选写回 URL，刷新 / 后退 / 复制链接都能恢复；
+ * - **对象详情**：当前维度选中对象后渲染 DrilldownPanel（对象标题、趋势、关联维度
+ *   分布与返回上级），文章只有已发布且有 slug 才有站内链接；
+ * - 导出（Task 11）仍是占位：不展示未接入的假数据。
+ */
+interface DrilldownSectionProps {
   query: AnalyticsQueryState;
-  status: string;
-  error: unknown;
-  total: number | null | undefined;
+  drilldown: AnalyticsDrilldown | null;
+  drilldownActive: boolean;
+  status: AnalyticsSectionStatus;
+  error: AnalyticsError | null;
+  onActivate: () => void;
+  onDimension: (dimension: AnalyticsDimension) => void;
+  onSelect: (key: string) => void;
+  onPage: (page: number) => void;
+  onFilter: (name: AnalyticsFilterName, value: string | null) => void;
+  onBack: () => void;
+  onExit: () => void;
+  onRetry: () => void;
 }
 
-/**
- * 下钻 / 导出占位（Task 10、Task 11 接入）。
- *
- * 不渲染假表格、不猜数字：只说明当前维度、真实请求状态与权限要求。
- * 403 的 step-up 错误由 `analyticsErrorText` 直接翻译，并保留 URL 供重验后回来。
- */
-function DrilldownPlaceholder({ query, status, error, total }: DrilldownPlaceholderProps) {
-  const headingId = useId();
-  const exportHintId = `${headingId}-export-hint`;
-  const dimension = query.dimension ?? 'post';
+const DIMENSION_OBJECT_FILTER: Record<AnalyticsDimension, AnalyticsFilterName> = {
+  post: 'postId',
+  path: 'path',
+  referrer: 'referrerOrigin',
+  country: 'country',
+  region: 'region',
+  device: 'device',
+};
 
-  const statusText = status === 'loading'
-    ? '正在请求下钻聚合…'
-    : status === 'error'
-      ? analyticsErrorText(error as never)
-      : status === 'ready'
-        ? `已返回 ${formatNumber(total)} 条聚合（可排序、分页的数据表在 Task 10 接入）`
-        : '尚未请求下钻';
+/** 当前维度已经选中的对象键（用于表格高亮与详情面板是否出现）。 */
+function selectedObjectKey(
+  query: AnalyticsQueryState,
+  dimension: AnalyticsDimension,
+): string | null {
+  const name = dimension === 'country' && query.filters.region
+    ? 'region'
+    : DIMENSION_OBJECT_FILTER[dimension];
+  const value = query.filters[name];
+  return typeof value === 'string' && value ? value : null;
+}
+
+function DrilldownSection({
+  query,
+  drilldown,
+  drilldownActive,
+  status,
+  error,
+  onActivate,
+  onDimension,
+  onSelect,
+  onPage,
+  onFilter,
+  onBack,
+  onExit,
+  onRetry,
+}: DrilldownSectionProps) {
+  const dimension = query.dimension ?? 'post';
+  const objectKey = selectedObjectKey(query, dimension);
+  const exportHintId = useId();
 
   return (
-    <section aria-labelledby={headingId} data-testid="drilldown-placeholder" className={PANEL}>
-      <div className={PANEL_HEAD}>
-        <span className="font-mono text-[10px] tracking-[0.2em] text-[var(--sf-ink-3)]">05</span>
-        <h3 id={headingId} className="text-[13px] font-semibold tracking-tight text-[var(--sf-ink)]">
-          维度下钻
-        </h3>
-        <span className="ml-1 h-px min-w-4 flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
-        <span className="font-mono text-[10px] tracking-[0.12em] text-[var(--sf-ink-3)]">
-          当前维度：{DIMENSION_LABELS[dimension]}
+    <div data-testid="insights-drilldown" className="space-y-3">
+      <DimensionExplorer
+        dimension={dimension}
+        items={drilldown?.items ?? []}
+        pagination={drilldown?.pagination ?? null}
+        active={drilldownActive}
+        status={status}
+        error={error}
+        detail={drilldown?.coverage?.detail ?? null}
+        selectedKey={objectKey}
+        onSelect={onSelect}
+        onPage={onPage}
+        onDimension={onDimension}
+        onActivate={onActivate}
+        onRetry={onRetry}
+      />
+
+      {drilldownActive && objectKey ? (
+        <DrilldownPanel
+          query={query}
+          drilldown={drilldown}
+          status={status}
+          error={error}
+          onFilter={onFilter}
+          onBack={onBack}
+          onRetry={onRetry}
+        />
+      ) : null}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {drilldownActive ? (
+          <button type="button" onClick={onExit} data-testid="drilldown-exit" className={BUTTON}>
+            退出维度分析（清空筛选）
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled
+          data-testid="export-placeholder"
+          aria-describedby={exportHintId}
+          className={BUTTON}
+        >
+          导出 CSV
+        </button>
+        <span id={exportHintId} className="min-w-0 flex-1 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
+          导出（Task 11）与下钻同权限：需要管理员二次验证，服务端强制 step-up；
+          只导出当前筛选的有界聚合，不含原始标识。
         </span>
       </div>
-      <div className="space-y-2 px-3 py-2.5">
-        <p className="m-0 text-xs text-[var(--sf-ink-2)]" data-testid="drilldown-status">
-          {statusText}
-        </p>
-        <p className="m-0 text-[11px] leading-relaxed text-[var(--sf-ink-3)]">
-          文章、来源、国家 / 地区、设备共用同一套服务端过滤模型；切换维度会丢弃冲突的页面对象筛选，
-          交叉筛选不会在前端拼合不同窗口的数据。完整表格、排序、分页与返回上级的筛选恢复在 Task 10 接入。
-        </p>
-        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--sf-line-soft)] pt-2">
-          <button
-            type="button"
-            disabled
-            data-testid="export-placeholder"
-            aria-describedby={exportHintId}
-            className={BUTTON}
-          >
-            导出 CSV
-          </button>
-          <span id={exportHintId} className="min-w-0 flex-1 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
-            导出（Task 11）与下钻同权限：需要管理员二次验证，服务端强制 step-up；
-            只导出当前筛选的有界聚合，不含原始标识。
-          </span>
-        </div>
-      </div>
-    </section>
+    </div>
   );
 }
 
@@ -286,11 +340,17 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
     drilldown,
     drilldownStatus,
     drilldownError,
+    drilldownActive,
+    activateDrilldown,
+    deactivateDrilldown,
     setRange,
     setFilter,
     clearFilters,
     setCompare,
+    setDimension,
+    setPage,
     retryOverview,
+    retryDrilldown,
   } = useAnalytics({ scope });
 
   const loading = overview === null && overviewStatus !== 'error';
@@ -340,9 +400,32 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
   const selectRankingFilter = useCallback(
     (name: AnalyticsFilterName) => (key: string) => {
       // 排行点击是单次动作：直接交给 hook 的 setter（互斥与维度跟随都在 hook 内）。
+      // hook 会把这次显式选择视为下钻激活，并写回 URL。
       setFilter(name, key);
     },
     [setFilter],
+  );
+
+  /**
+   * 「返回上级」：只清掉当前维度的对象筛选，保留时间范围与维度（回到维度列表）。
+   * 退出整个下钻由「退出维度分析」负责（清空筛选并回到 idle、停止请求）。
+   */
+  const backToDimensionList = useCallback(() => {
+    const dimension = query.dimension ?? 'post';
+    const name = dimension === 'country' && query.filters.region
+      ? 'region'
+      : DIMENSION_OBJECT_FILTER[dimension];
+    setFilter(name, null);
+  }, [query.dimension, query.filters.region, setFilter]);
+
+  /** 维度表里点选对象：按当前维度换成对应筛选键（同一次动作里激活下钻）。 */
+  const selectDimensionObject = useCallback(
+    (key: string) => {
+      const dimension = query.dimension ?? 'post';
+      const name = DIMENSION_OBJECT_FILTER[dimension];
+      setFilter(name, key);
+    },
+    [query.dimension, setFilter],
   );
 
   const coverage = overview?.coverage ?? null;
@@ -525,11 +608,20 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
       )}
 
       {canDrilldown ? (
-        <DrilldownPlaceholder
+        <DrilldownSection
           query={query}
+          drilldown={drilldown}
+          drilldownActive={drilldownActive}
           status={drilldownStatus}
           error={drilldownError}
-          total={drilldown?.pagination?.total}
+          onActivate={() => activateDrilldown()}
+          onDimension={setDimension}
+          onSelect={selectDimensionObject}
+          onPage={setPage}
+          onFilter={setFilter}
+          onBack={backToDimensionList}
+          onExit={deactivateDrilldown}
+          onRetry={retryDrilldown}
         />
       ) : null}
 

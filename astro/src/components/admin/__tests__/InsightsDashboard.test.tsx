@@ -205,7 +205,7 @@ afterEach(() => {
 });
 
 describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
-  it('用 admin scope 取数，canonical URL 显式 compare=1，并渲染下钻 / 导出占位', async () => {
+  it('用 admin scope 取数，canonical URL 显式 compare=1；首屏不下钻、只给入口', async () => {
     goto('/admin/insights?range=7d&compare=1');
     render(<InsightsDashboard />);
 
@@ -215,33 +215,34 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
       { range: '7d', filters: {}, compare: true },
       expect.anything(),
     );
-    // admin scope 默认下钻维度是 post → 真实调用 drilldown（服务端仍会强制 step-up）
-    expect(drilldownMock).toHaveBeenCalledWith(
-      expect.objectContaining({ range: '7d', dimension: 'post', compare: true }),
-      expect.anything(),
-    );
+    // Task 10：首屏没有显式下钻信号，绝不自动请求 step-up 接口、也不弹二次验证。
+    expect(drilldownMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('dimension-idle')).toBeTruthy();
 
-    // 管理员才有：地区 / 设备交叉筛选、维度下钻、导出
+    // 管理员才有：地区 / 设备交叉筛选、维度入口、导出
     expect(screen.getByLabelText('设备')).toBeTruthy();
     expect(screen.getByLabelText('地区')).toBeTruthy();
-    expect(screen.getByTestId('drilldown-placeholder')).toBeTruthy();
+    expect(screen.getByTestId('dimension-explorer')).toBeTruthy();
     expect(screen.getByTestId('export-placeholder')).toBeTruthy();
     // 设备分布属于管理数据，管理员可见
     expect(screen.getByText('设备分布')).toBeTruthy();
+    // canonical 仍是总览链接，没有被下钻参数污染
+    expect(window.location.search).toBe('?range=7d&compare=1');
   });
 
-  it('下钻被 step-up 拒绝时按真实错误说明，不提供虚假数据', async () => {
-    goto('/admin/insights?range=7d&compare=1');
+  it('显式进入下钻后被 step-up 拒绝：按真实错误说明，不提供虚假数据', async () => {
+    goto('/admin/insights?range=7d&compare=1&dimension=post');
     drilldownMock.mockRejectedValue(
-      Object.assign(new Error('step up required'), {
+      Object.assign(new Error('ADMIN_STEP_UP_REQUIRED'), {
         code: 'ADMIN_STEP_UP_REQUIRED',
         status: 403,
+        response: { data: { code: 'ADMIN_STEP_UP_REQUIRED' } },
       }),
     );
     render(<InsightsDashboard />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('drilldown-status').textContent).toContain(
+      expect(screen.getByTestId('dimension-error').textContent).toContain(
         '管理验证已过期，请重新验证后再试',
       );
     });
@@ -261,8 +262,8 @@ describe('InsightsDashboard · 管理员（admin / super_admin）', () => {
     // 刷新恢复：控件回读 URL
     expect((screen.getByLabelText('文章') as HTMLSelectElement).value).toBe('post1');
     expect(screen.getByTestId('active-filters').textContent).toContain('文章');
-    // 地址栏保持 canonical（不丢 compare=0，也不丢 postId）
-    expect(window.location.search).toBe('?range=90d&compare=0&postId=post1');
+    // 地址栏保持 canonical（不丢 compare=0 / postId / 显式下钻维度）
+    expect(window.location.search).toBe('?range=90d&compare=0&postId=post1&dimension=post');
   });
 
   it('连续选择多个筛选后，URL 是同一份完整查询（不残留旧参数）', async () => {
