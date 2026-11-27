@@ -32,9 +32,17 @@
 // analytics_daily 的浏览/访客数不受 post_id 影响，因此不需要（也不应该）改动。
 // 原始事件已被 retention 清理的日期无法重算，保持原样（不伪造）。
 //
-// 回滚（down）：数据迁移不做反向写回 —— 把已归属的历史重新清空既无法恢复
-// “当时未知”的原始语义，也可能覆盖后续产生的正确归属。需要撤销时按 AGENTS.md
-// 恢复 pb_data 备份。
+// 失败语义（2026-11-27 最终审查修复）：重算某日 post 维度是「先 DELETE 本日
+// post 行、再逐条 INSERT」。任何失败都必须让迁移整体失败，绝不能吞错后提交 ——
+// 否则该日 post 维度会在删除后缺失，而迁移却被记为已应用。PB 的迁移执行器把整批
+// pending 迁移放在同一个事务里（tools/migrate/runner.go 的 Runner.Up 使用
+// db.Transactional；0.22.21 与 0.22.48 一致），因此这里让错误向上抛即可回滚整条
+// 迁移（含前面的 post_id 回填）。真实 PB 0.22.48 实测：迁移内 INSERT 后抛错 →
+// 行回滚且 _migrations 不写入；重跑时迁移尚未记录，会从头幂等重做。
+//
+// 回滚（down）：数据迁移，down 明确为 no-op —— 不反向写回 post_id、不删除或重建
+// 任何 dimension 行。把已归属的历史重新清空既无法恢复“当时未知”的原始语义，
+// 也可能覆盖后续产生的正确归属。需要撤销时按 AGENTS.md 恢复 pb_data 备份。
 //
 // PB JSVM 兼容：不使用原生数组方法（map/filter/forEach 等），循环一律用 for。
 
@@ -215,6 +223,8 @@ migrate((db) => {
       { value_key: '', page_views: 0, visitor_days: 0 },
     );
 
+    // DELETE 与 INSERT 必须同属迁移事务：任何 INSERT 失败都要抛给 PB 整体回滚
+    // （见文件头「失败语义」），不能在这里吞错留下「已删除」的中间状态。
     dao.db().newQuery(
       'DELETE FROM ' + DIMENSIONS_TABLE + " WHERE day = {:day} AND dimension = 'post'",
     ).bind({ day: day }).execute();
@@ -280,15 +290,23 @@ migrate((db) => {
 
   // 受影响日期重算 post 维度：让历史排行立刻拿回归属，而不是等下一次日结
   // （日结只向前推进，不会重算历史日）。
+  //
+  // 失败必须向上抛出，由 PB 的迁移事务整体回滚（含前面的 post_id 回填）：
+  // 吞掉错误会让迁移在 DELETE 之后缺失 post 维度却仍被记为已应用；抛出错则
+  // 重跑时迁移尚未记录，会从头幂等重做。错误信息只带日期与数据库错误，
+  // 不含 slug / post id 等业务数据。
   for (let d = 0; d < days.length; d++) {
+    const day = days[d];
     try {
-      refinalizePostDimension(days[d]);
-    } catch (_) {
-      // 单日重算失败不阻塞回填本身：post_id 已写入，接口的 raw 维度立即可用；
-      // 该日 rollup 保持原样，等待人工/下一次受控重算。
-      console.error('[analytics-post-id-backfill] refinalize failed day=' + String(days[d]));
+      refinalizePostDimension(day);
+    } catch (error) {
+      throw new Error(
+        '[analytics-post-id-backfill] refinalize failed day=' + String(day)
+        + ': ' + String((error && error.message) || error),
+      );
     }
   }
 }, (db) => {
-  // 数据迁移，不做反向写回（见文件头「回滚」说明）。
+  // 数据迁移，down 明确为 no-op（见文件头「回滚（down）」）：不反向写回 post_id，
+  // 也不删除/重建 dimension 行。需要撤销时按 AGENTS.md 恢复 pb_data 备份。
 });
