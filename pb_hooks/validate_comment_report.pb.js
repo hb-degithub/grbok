@@ -56,13 +56,31 @@ onRecordBeforeCreateRequest((e) => {
   record.set('reporter_ip', String(ip || 'unknown').slice(0, 45));
 
   // 审核状态属于管理端字段：创建阶段强制 pending，客户端提交的
-  // dismissed/reviewed/actioned 一律丢弃（createRule 对匿名开放）。
+  // dismissed/reviewed/actioned 一律丢弃。
   record.set('status', 'pending');
 
-  // 验证举报理由非空
-  if (!String(record.get('reason') || '').trim()) {
+  // 2026-11-27 F22 修复：校验 comment_id 对应真实存在且未删除的已通过评论。
+  const commentId = String(record.get('comment_id') || '').trim();
+  if (!commentId) {
+    throw new BadRequestError('目标评论不存在或不可举报');
+  }
+  let targetComment = null;
+  try {
+    targetComment = $app.dao().findRecordById('comments', commentId);
+  } catch (_) {
+    targetComment = null;
+  }
+  if (!targetComment || targetComment.get('status') !== 'approved' || targetComment.getBool('deleted')) {
+    throw new BadRequestError('目标评论不存在或不可举报');
+  }
+
+  // 2026-11-27 F39/L1 修复：举报理由循环清洗至不动点后校验非空。
+  const sanitize = require(__hooks + '/lib/text_sanitize.js');
+  const cleanReason = sanitize.stripHtmlToFixedPoint(record.get('reason'));
+  if (!cleanReason) {
     throw new BadRequestError('请填写举报理由');
   }
+  record.set('reason', cleanReason.slice(0, 500));
 
   if (typeof e.next === 'function') e.next();
 }, 'comment_reports');

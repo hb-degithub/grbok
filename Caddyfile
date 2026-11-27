@@ -180,8 +180,15 @@ http://img.hlydwz.com {
         respond "Not Found" 404
     }
 
-    # Astro 内置图片优化端点:前端未使用(图片走 PB 文件域名),
-    # 且当前 astro 7.2.x（<7.2.8）受 GHSA-26w7-cxv4-gfx2(AVIF RCE)影响——在升级到 7.2.8+ 之前直接 404 封堵
+    # 2026-11-27 F42/L3 加固：Astro 内置图片优化端点前端未使用（应用层已改 passthroughImageService）。
+    # Caddy 的 path 匹配器只解码一层，/%255fimage 会绕过字面 handle /_image*；
+    # 用正则同时拦截 /_image*、/%5fimage* 与 /%25xx 双重编码变体。
+    @blocked_image_endpoint {
+        path_regexp (?i)^/(?:_|%5f|%25[0-9a-f]{2})(?:image|%69mage)
+    }
+    handle @blocked_image_endpoint {
+        respond "Not Found" 404
+    }
     handle /_image* {
         respond "Not Found" 404
     }

@@ -1,5 +1,5 @@
 // @ts-check
-import { defineConfig } from 'astro/config';
+import { defineConfig, passthroughImageService } from 'astro/config';
 import { loadEnv } from 'vite';
 import node from '@astrojs/node';
 
@@ -50,6 +50,10 @@ if (nodeEnv === 'production' && /localhost|127\.0\.0\.1/.test(site) && !process.
 export default defineConfig({
   site,
   output: 'server', // 启用SSR模式
+  // 2026-11-27 F42/L3 纵深加固：前端图片走 PocketBase 缩略图，应用层禁用 Sharp ImageService。
+  image: {
+    service: passthroughImageService(),
+  },
   adapter: node({
     mode: 'standalone', // 独立模式，生成自包含的Node.js服务器
   }),

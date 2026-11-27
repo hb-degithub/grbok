@@ -123,15 +123,17 @@ if command -v age >/dev/null 2>&1 && [ -n "${BACKUP_AGE_RECIPIENT:-}" ]; then
     log "已生成加密备份: ${ARCHIVE}.age ($(du -h "${ARCHIVE}.age" | cut -f1))"
     # 更新 ARCHIVE 变量指向加密文件，供后续完整性检查使用
     ARCHIVE="${ARCHIVE}.age"
-else
+elif [ "${BACKUP_ALLOW_UNENCRYPTED:-0}" = "1" ]; then
     if ! tar czf "${ARCHIVE}" -C "${TMPDIR_BAK}" .; then
         log "[ERROR] tar 打包失败"
         rm -f "${ARCHIVE}"
         exit 1
     fi
     chmod 600 "${ARCHIVE}"   # 收紧文件权限（含 TOTP 密钥、SMTP 密码等敏感数据）
-    log "已生成: ${ARCHIVE} ($(du -h "${ARCHIVE}" | cut -f1))"
-    log "[WARN] 备份未加密，仅依赖文件权限保护。建议安装 age 并设置 BACKUP_AGE_RECIPIENT 启用加密。"
+    log "已生成明文备份（已显式设置 BACKUP_ALLOW_UNENCRYPTED=1）: ${ARCHIVE} ($(du -h "${ARCHIVE}" | cut -f1))"
+else
+    log "[ERROR] 未检测到 age 或未设置 BACKUP_AGE_RECIPIENT，拒绝生成明文备份（R4）。请安装 age 并配置公钥，或仅在本地排障时显式传入 BACKUP_ALLOW_UNENCRYPTED=1。"
+    exit 1
 fi
 
 # 抽查包内包含 data.db（防止空包/损坏包未被发现）

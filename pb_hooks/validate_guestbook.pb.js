@@ -1,8 +1,9 @@
 /// <reference path="../pb_data/types.d.ts" />
 
 onRecordBeforeCreateRequest(function (e) {
+  var sanitize = require(__hooks + '/lib/text_sanitize.js');
   function stripTags(value) {
-    return String(value || '').replace(/<\/?[A-Za-z][^<>]*>/g, '').trim();
+    return sanitize.stripHtmlToFixedPoint(value);
   }
 
   function validNickname(value) {
@@ -60,8 +61,19 @@ onRecordBeforeCreateRequest(function (e) {
     throw detailedError(429, 'GUESTBOOK_RATE_LIMITED', decision.retryAfterSeconds);
   }
 
+  var isAdmin = false;
+  try {
+    var reqInfo = typeof $apis !== 'undefined' && e.httpContext ? $apis.requestInfo(e.httpContext) : null;
+    var authed = e.auth || (reqInfo && (reqInfo.auth || reqInfo.authRecord)) || null;
+    if (authed) {
+      var role = String(authed.get('role') || '').trim();
+      isAdmin = role === 'admin' || role === 'super_admin';
+    }
+  } catch (_) {}
+
   e.record.set('nickname', nickname);
   e.record.set('content', content);
-  e.record.set('status', 'show');
+  // 2026-11-27 F25 修复：普通留言强制落库 pending 进入审核队列，仅管理员自建直接展示。
+  e.record.set('status', isAdmin ? 'show' : 'pending');
   if (typeof e.next === 'function') e.next();
 }, 'guestbook_messages');

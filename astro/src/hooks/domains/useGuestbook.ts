@@ -69,7 +69,6 @@ export function useGuestbook(): UseGuestbookReturn {
       const pb = getPocketBase();
       await pb.collection('guestbook_messages').create({
         ...data,
-        status: 'show',
       });
       // 重新加载第一页
       await fetchMessages(1);

@@ -214,6 +214,18 @@ function headerValue(header) {
   return text;
 }
 
+// 判断当前请求是否来自 PB_TRUSTED_PROXY_IPS 白名单内的可信反代（如 Caddy 容器）。
+function isTrustedPeer(c) {
+  try {
+    var h = c && c.httpContext ? c.httpContext : c;
+    var req = h.request();
+    var peer = remoteHost(req.remoteAddr);
+    return Boolean(peer && isTrustedProxyHost(peer));
+  } catch (_) {
+    return false;
+  }
+}
+
 // 兼容调用方传入 core.RequestEvent（含 httpContext）或 http.Context。
 function clientIp(c) {
   try {
@@ -232,6 +244,7 @@ function clientIp(c) {
 
 module.exports = {
   clientIp: clientIp,
+  isTrustedPeer: isTrustedPeer,
   // 仅测试/诊断用的内部解析器（不参与生产取值）。
   _remoteHost: remoteHost,
   _parseIpBytes: parseIpBytes,

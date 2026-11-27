@@ -44,12 +44,12 @@ export default function GuestbookForm({ onPosted }: GuestbookFormProps) {
     try {
       const success = await postMessage({ nickname: trimmedNickname, content: trimmedContent });
       if (success) {
-        showToast('留言成功，感谢你的到访！', 'success');
+        showToast('留言已提交，审核通过后公开展示', 'success');
         setNickname('');
         setContent('');
         onPosted({ id: '', nickname: trimmedNickname, content: trimmedContent, created: new Date().toISOString() });
       } else {
-        showToast('提交失败，可能是太频繁了，请稍后再试', 'error');
+        showToast('提交失败，请确认已登录且未触发频控后重试', 'error');
       }
     } catch {
       showToast('提交失败，可能是太频繁了，请稍后再试', 'error');
@@ -62,7 +62,7 @@ export default function GuestbookForm({ onPosted }: GuestbookFormProps) {
     <motion.form variants={fadeUp} initial="hidden" animate="visible" onSubmit={handleSubmit} noValidate
       className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 sm:p-6">
       <div className="border-b border-[var(--sf-line)] pb-3">
-        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Guestbook / write</p>
+        <p className="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Guestbook / write</p>
         <h2 className="mt-1 text-lg font-semibold tracking-tight text-[var(--sf-ink)]">写下留言</h2>
         <p className="mt-1 text-xs text-[var(--sf-ink-3)]">匿名留言，昵称会公开展示</p>
       </div>
@@ -91,7 +91,7 @@ export default function GuestbookForm({ onPosted }: GuestbookFormProps) {
             required
             className={textareaClass}
           />
-          <div className="mt-1 flex justify-end font-mono text-[11px] text-[var(--sf-ink-3)]">
+          <div className="mt-1 flex justify-end font-mono text-caption text-[var(--sf-ink-3)]">
             {trimmedContent.length}/{CONTENT_MAX}
           </div>
         </div>

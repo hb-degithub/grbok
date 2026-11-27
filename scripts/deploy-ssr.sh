@@ -1,27 +1,43 @@
 #!/bin/bash
 # SSR 前端部署：静态资产 → Caddy /srv + Astro SSR（client+server）→ 重启 ssr 服务
 # 严禁 rm -rf 重建目录（bind mount inode 悬空事故教训），一律 rsync 原地更新
-set -e
+set -euo pipefail
 CUR=/opt/hlydwz-blog/current
+PKG_TAR="${DIST_PKG_TAR:-/tmp/dist_pkg.tar.gz}"
+DIST_TMP="$(mktemp -d /tmp/dist_pkg.XXXXXX)"
+chmod 700 "$DIST_TMP"
+cleanup_deploy() {
+  rm -rf "$DIST_TMP" "$PKG_TAR" 2>/dev/null || true
+}
+trap cleanup_deploy EXIT
 
 echo "=== 1. 解压构建产物 ==="
-rm -rf /tmp/dist_pkg && mkdir -p /tmp/dist_pkg
-tar xzf /tmp/dist_pkg.tar.gz -C /tmp/dist_pkg
-ls /tmp/dist_pkg/client | head -3
-ls /tmp/dist_pkg/server | head -3
+tar xzf "$PKG_TAR" -C "$DIST_TMP"
+ls "$DIST_TMP/client" | head -3
+ls "$DIST_TMP/server" | head -3
 
 echo ""
 echo "=== 2. 同步 Caddy 静态目录（/srv bind mount 源）==="
 # 排除 404.html（Caddy handle_errors 依赖，构建不产出）与 pagefind（独立生成的搜索索引）
-rsync -a --delete --exclude='404.html' --exclude='404.html.bak*' --exclude='pagefind/' /tmp/dist_pkg/client/ $CUR/astro/dist/
+rsync -a --delete --exclude='404.html' --exclude='404.html.bak*' --exclude='pagefind/' "$DIST_TMP/client/" "$CUR/astro/dist/"
 echo "astro/dist OK"
 
 echo ""
 echo "=== 3. 同步 SSR 应用目录 ==="
-rsync -a --delete /tmp/dist_pkg/client/ $CUR/dist/client/
-rsync -a --delete /tmp/dist_pkg/server/ $CUR/dist/server/
+rsync -a --delete "$DIST_TMP/client/" "$CUR/dist/client/"
+rsync -a --delete "$DIST_TMP/server/" "$CUR/dist/server/"
 # 顶层静态文件副本（现状结构）：只增不删，保护 node_modules/package.json/client/server
-rsync -a /tmp/dist_pkg/client/ $CUR/dist/
+rsync -a "$DIST_TMP/client/" "$CUR/dist/"
+# 2026-11-27 R3/R6 加固：确保生产环境密钥文件权限收敛，且非 root astro 用户可读 dist
+if id -u astro >/dev/null 2>&1; then
+  chown -R root:astro "$CUR/dist" 2>/dev/null || true
+  chmod -R g+rX "$CUR/dist" 2>/dev/null || true
+fi
+for env_file in "$CUR/.env" "$CUR/.env.ssr"; do
+  if [ -f "$env_file" ]; then
+    chmod 600 "$env_file" 2>/dev/null || true
+  fi
+done
 echo "dist OK"
 
 echo ""
@@ -46,6 +62,9 @@ SSR_ENV=$(systemctl show -p Environment blog-astro-ssr 2>/dev/null || true)
 # 最后按空白拆词取 HOST= 的值;多行时取最后一个匹配。
 SSR_HOST=$(printf '%s\n' "$SSR_ENV" | tr -d "\"'" | sed -n 's/^Environment=//p' \
   | tr ' ' '\n' | sed -n 's/^HOST=//p' | tail -1)
+if [ -z "$SSR_HOST" ] && [ -f "$CUR/.env.ssr" ]; then
+  SSR_HOST=$(sed -n 's/^[[:space:]]*HOST=[[:space:]]*//p' "$CUR/.env.ssr" | tr -d "\"'" | tail -1)
+fi
 # 空值或通配绑定(0.0.0.0/::/*)一律走 loopback 访问
 case "$SSR_HOST" in ''|0.0.0.0|::|'*') SSR_HOST=127.0.0.1 ;; esac
 echo "SSR 监听地址: ${SSR_HOST}:4321"
@@ -104,6 +123,5 @@ fi
 
 
 echo ""
-echo "=== 清理 ==="
-rm -rf /tmp/dist_pkg /tmp/dist_pkg.tar.gz
+echo "=== 清理（由 EXIT trap 自动执行） ==="
 echo "ALL DONE"

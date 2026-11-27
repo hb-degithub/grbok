@@ -1,0 +1,41 @@
+# 2026-11-27 渗透测试 R3 加固：非 root 最小权限 systemd 服务单元模板
+# 部署步骤（宿主机）：
+#   1. useradd --system --no-create-home --shell /usr/sbin/nologin astro
+#   2. chown -R root:astro /opt/hlydwz-blog/current/dist
+#   3. install -m 0600 -o root -g root /path/to/.env.ssr /opt/hlydwz-blog/current/.env.ssr
+#   4. cp deploy/blog-astro-ssr.service /etc/systemd/system/blog-astro-ssr.service
+#   5. systemctl daemon-reload && systemctl enable --now blog-astro-ssr
+
+[Unit]
+Description=Huba Blog Astro SSR Server
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=astro
+Group=astro
+WorkingDirectory=/opt/hlydwz-blog/current/dist
+EnvironmentFile=/opt/hlydwz-blog/current/.env.ssr
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/hlydwz-blog/current/dist/server/entry.mjs
+Restart=always
+RestartSec=3
+
+# 沙箱与最小权限加固
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadOnlyPaths=/opt/hlydwz-blog/current/dist
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
