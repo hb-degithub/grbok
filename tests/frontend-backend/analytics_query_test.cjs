@@ -396,7 +396,15 @@ test('previousSeries keeps finalized zero-view days and never fabricates missing
 
 test('previousSeries marks raw days final only when raw is the planned source', () => {
   const rows = [{ day: '2026-12-20', pageViews: 3, visitorDays: 3, source: 'raw' }];
-  const rawPlan = { monthly: false, yesterday: '2026-12-30', mode: 'raw', today: '2026-12-31' };
+  // raw 覆盖起点（保留期 + source_min_day）必须真实覆盖该日，才允许标 complete。
+  const rawPlan = {
+    monthly: false,
+    yesterday: '2026-12-30',
+    mode: 'raw',
+    today: '2026-12-31',
+    rawFromDay: '2026-10-03',
+    sourceMinDay: '2026-11-01',
+  };
   assert.deepEqual(query.buildPreviousSeries(rawPlan, { rows, missing: [] }), [
     { bucket: '2026-12-20', pageViews: 3, visitorDays: 3, complete: true },
   ]);
@@ -423,4 +431,143 @@ test('previousSeries uses month buckets for monthly ranges', () => {
     // 当月尚未结束：即使有日结行也不能标记为完整月（complete 必须按覆盖真实）。
     { bucket: '2026-01', pageViews: 1, visitorDays: 1, complete: false },
   ]);
+});
+
+// ---------------------------------------------------------------- 2026-11-27 数据完整性修复
+// 最终审查发现的三个数据问题：
+//   1) 历史 /posts/<slug> 行缺 post_id（本文件的纯函数层不涉及，真实 PB 夹具覆盖）；
+//   2) raw 请求里「过去的完整日」被错误标成 complete=false，前端无法渲染环比日；
+//   3) 首次部署（source_min_day 缺失）时用 previousStart 零填上周期，伪造环比；
+//      且只有两侧完整日数量一致、都没有缺日才允许 available。
+// 另外锁定：reader 也限流、admin 豁免（429 行为由真实 PB 夹具验证）。
+
+test('raw series marks past covered days complete and today incomplete', () => {
+  const plan = query.planQuery(base({ filters: { postId: 'p1' } }), 'overview', MATURE);
+  assert.equal(plan.mode, 'raw');
+  const rows = [
+    { day: '2026-11-24', pageViews: 4, visitorDays: 4, source: 'raw' },
+    { day: '2026-11-25', pageViews: 0, visitorDays: 0, source: 'raw' },
+    { day: TODAY, pageViews: 5, visitorDays: 5, source: 'raw' },
+  ];
+  const series = query.buildSeries(plan, { rows, missing: [] });
+  assert.equal(series[0].complete, true, 'a past raw day inside coverage is final');
+  assert.equal(series[1].complete, true, 'a past raw zero-view day is final too');
+  assert.equal(series[2].complete, false, 'today is never a complete day');
+});
+
+test('raw series never labels days before the collected source as complete', () => {
+  // 站点 2026-11-20 才开始有可核验数据：更早的日期不是「完整 0 浏览」。
+  const young = { today: TODAY, sourceMinDay: '2026-11-20', lastFinalizedDay: '2026-11-25' };
+  const plan = query.planQuery(base({ filters: { postId: 'p1' } }), 'overview', young);
+  assert.equal(plan.mode, 'raw');
+  const rows = [
+    { day: '2026-11-19', pageViews: 0, visitorDays: 0, source: 'raw' },
+    { day: '2026-11-20', pageViews: 2, visitorDays: 2, source: 'raw' },
+    { day: TODAY, pageViews: 1, visitorDays: 1, source: 'raw' },
+  ];
+  const series = query.buildSeries(plan, { rows, missing: [] });
+  assert.equal(series[0].complete, false, 'pre-source days are not covered by raw data');
+  assert.equal(series[1].complete, true);
+  assert.equal(series[2].complete, false);
+});
+
+test('raw series without any source evidence is never complete', () => {
+  const fresh = { today: TODAY, sourceMinDay: '', lastFinalizedDay: '' };
+  const plan = query.planQuery(base({ filters: { postId: 'p1' } }), 'overview', fresh);
+  const rows = [
+    { day: '2026-11-25', pageViews: 0, visitorDays: 0, source: 'raw' },
+    { day: TODAY, pageViews: 1, visitorDays: 1, source: 'raw' },
+  ];
+  const series = query.buildSeries(plan, { rows, missing: [] });
+  assert.equal(series[0].complete, false);
+  assert.equal(series[1].complete, false);
+});
+
+test('previousSeries reuses the same complete-day rule as the current series', () => {
+  const plan = query.planQuery(
+    base({ compare: true, filters: { postId: 'p1' } }),
+    'overview',
+    MATURE,
+  );
+  assert.equal(plan.mode, 'raw');
+  const rows = [
+    { day: '2026-09-29', pageViews: 3, visitorDays: 3, source: 'raw' },
+    { day: '2026-09-30', pageViews: 0, visitorDays: 0, source: 'raw' },
+  ];
+  const current = query.buildSeries(plan, { rows, missing: [] });
+  const previous = query.buildPreviousSeries(plan, { rows, missing: [] });
+  assert.deepEqual(previous, current);
+  assert.equal(current[0].complete, true);
+  assert.equal(current[1].complete, true);
+});
+
+test('fresh deployment without source evidence is never comparable', () => {
+  const fresh = { today: TODAY, sourceMinDay: '', lastFinalizedDay: '' };
+  const plan = query.planQuery(base({ compare: true }), 'overview', fresh);
+  assert.equal(plan.compareEligible, false, 'a fresh deploy must not zero-fill the previous window');
+  const compare = query.compareOf(
+    plan,
+    { completeDays: 29, missingDays: [], completeAverage: 5 },
+    null,
+  );
+  assert.equal(compare.available, false);
+  assert.equal(compare.baseline, null);
+  assert.equal(compare.delta, null);
+  assert.equal(compare.reason, 'PREVIOUS_WINDOW_NOT_COVERED');
+});
+
+test('compare requires the previous window inside verifiable coverage', () => {
+  // source_min_day 晚于 30d 上周期起点 → 上周期没有可核验证据，不可比。
+  const late = { today: TODAY, sourceMinDay: '2026-10-15', lastFinalizedDay: '2026-11-25' };
+  assert.equal(query.planQuery(base({ compare: true }), 'overview', late).compareEligible, false);
+  // 数据起点足够早、raw 保留边界也覆盖上周期 → 可比。
+  assert.equal(query.planQuery(base({ compare: true }), 'overview', MATURE).compareEligible, true);
+});
+
+test('compare is available only when both windows have the same complete-day count', () => {
+  const plan = query.planQuery(base({ compare: true }), 'overview', MATURE);
+  const previous = { days: 29, pageViews: 145, series: [] };
+  const healthy = { completeDays: 29, missingDays: [], completeAverage: 5 };
+  const ok = query.compareOf(plan, healthy, previous);
+  assert.equal(ok.available, true);
+  assert.equal(ok.baseline, 5);
+  assert.equal(ok.delta, 0);
+
+  const shorter = query.compareOf(
+    plan,
+    { completeDays: 28, missingDays: [], completeAverage: 5 },
+    previous,
+  );
+  assert.equal(shorter.available, false);
+  assert.equal(shorter.baseline, null);
+  assert.equal(shorter.delta, null);
+  assert.equal(shorter.reason, 'CURRENT_WINDOW_NOT_COVERED');
+
+  const gap = query.compareOf(
+    plan,
+    { completeDays: 29, missingDays: ['2026-11-20'], completeAverage: 5 },
+    previous,
+  );
+  assert.equal(gap.available, false);
+  assert.equal(gap.reason, 'CURRENT_WINDOW_NOT_COVERED');
+
+  const noPrevious = query.compareOf(plan, healthy, null);
+  assert.equal(noPrevious.available, false);
+  assert.equal(noPrevious.baseline, null);
+  assert.equal(noPrevious.reason, 'PREVIOUS_WINDOW_NOT_COVERED');
+});
+
+test('overview rate plan keeps readers at 30/min and exempts admins', () => {
+  const anonymous = query.overviewRatePlan('');
+  assert.equal(anonymous.exempt, false);
+  assert.equal(anonymous.limit, 30);
+  const reader = query.overviewRatePlan('reader');
+  assert.equal(reader.exempt, false);
+  assert.equal(reader.limit, 30);
+  assert.equal(reader.scope, 'reader');
+  const author = query.overviewRatePlan('author');
+  assert.equal(author.exempt, false);
+  assert.ok(author.limit > 30, 'authors keep a higher threshold than readers');
+  assert.equal(query.overviewRatePlan('admin').exempt, true);
+  assert.equal(query.overviewRatePlan('super_admin').exempt, true);
 });

@@ -1992,6 +1992,28 @@ async function runAnalyticsApiFlow(pb) {
     withGap.series.every((bucket) => bucket.bucket !== d10),
     'a missing day must not be replaced by a zero-filled series bucket',
   );
+
+  log('[api] a missing current-window day disables compare instead of faking a delta');
+  const gapCompare = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'),
+    '30d compare with a current-window gap',
+  );
+  assert(
+    gapCompare.compare.available === false,
+    `compare with a current-window gap must be unavailable, got ${JSON.stringify(gapCompare.compare)}`,
+  );
+  assert(
+    gapCompare.compare.baseline === null && gapCompare.compare.delta === null,
+    'a current-window gap must not produce a baseline/delta',
+  );
+  assert(
+    gapCompare.compare.reason === 'CURRENT_WINDOW_NOT_COVERED',
+    `compare reason=${gapCompare.compare.reason}, expected CURRENT_WINDOW_NOT_COVERED`,
+  );
+  assert(
+    Array.isArray(gapCompare.previousSeries) && gapCompare.previousSeries.length === 0,
+    `previousSeries with a current-window gap=${JSON.stringify(gapCompare.previousSeries)} (must be empty)`,
+  );
   const restored = apiJson(
     await request(pb, 'POST', `/api/test/analytics-api/restore-day?day=${encodeURIComponent(d10)}`),
     'restore day',
@@ -2121,6 +2143,25 @@ async function runAnalyticsApiFlow(pb) {
   assert(filteredPrevSum === 116, `filtered previousSeries sum=${filteredPrevSum}, expected 116`);
   ratioClose(filteredCompare.compare.baseline, { numerator: filteredPrevSum, denominator: 29 }, 'filtered compare baseline vs previousSeries');
 
+  // raw 模式：保留期内「过去的日子」原始记录就是该日终值，必须 complete=true，
+  // 前端才能渲染上一周期的完整日；今天永远不是完整日。
+  log('[api] raw series marks every covered past day complete and today partial');
+  const filteredSeries = filteredCompare.series || [];
+  let filteredCompleteDays = 0;
+  for (const bucket of filteredSeries) {
+    if (bucket.bucket === today) {
+      assert(bucket.complete === false, 'today must never be complete inside a raw series');
+      continue;
+    }
+    assert(bucket.complete === true, `raw series ${bucket.bucket} must be complete (raw is final inside retention)`);
+    filteredCompleteDays += 1;
+  }
+  assert(filteredCompleteDays === 29, `raw series complete days=${filteredCompleteDays}, expected 29`);
+  assert(
+    filteredCompleteDays === filteredCompare.previousSeries.length,
+    'raw current and previous complete-day counts must match',
+  );
+
   // ---------------------------------------------------------------- 设备分布（author+）
   log('[api] author overview exposes the device distribution, reader does not');
   const authorOverview = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.author }), 'author overview');
@@ -2228,6 +2269,22 @@ async function runAnalyticsApiFlow(pb) {
   apiError(await apiCall(pb, '/api/analytics/overview?range=all'), 503, 'META_UNAVAILABLE', 'all overview without meta');
   const withoutMeta30 = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d'), '30d overview without meta');
   assert(withoutMeta30.metrics.pageViews === e30.pageViews, `30d without meta pageViews=${withoutMeta30.metrics.pageViews}, expected ${e30.pageViews}`);
+
+  log('[api] a fresh deployment without meta never fabricates a comparison');
+  const freshCompare = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'),
+    '30d compare without meta',
+  );
+  assert(freshCompare.compare.available === false, `fresh compare availability=${JSON.stringify(freshCompare.compare)}`);
+  assert(
+    freshCompare.compare.baseline === null && freshCompare.compare.delta === null,
+    'a fresh deploy must not zero-fill the previous window',
+  );
+  assert(freshCompare.compare.reason === 'PREVIOUS_WINDOW_NOT_COVERED', `fresh compare reason=${freshCompare.compare.reason}`);
+  assert(
+    Array.isArray(freshCompare.previousSeries) && freshCompare.previousSeries.length === 0,
+    `fresh previousSeries=${JSON.stringify(freshCompare.previousSeries)} (must be empty)`,
+  );
   apiJson(await request(pb, 'POST', '/api/test/analytics-api/break-meta?mode=table'), 'rename the analytics_meta table');
   apiError(await apiCall(pb, '/api/analytics/overview?range=all'), 503, 'META_UNAVAILABLE', 'all overview with an unreadable meta table');
   apiJson(await request(pb, 'POST', '/api/test/analytics-api/restore-meta'), 'restore the analytics meta');
@@ -2283,6 +2340,143 @@ async function runAnalyticsApiFlow(pb) {
   // 限流只针对匿名公开查询：带 admin token 的 overview 不受影响。
   const adminAfterLimit = await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin });
   assert(adminAfterLimit.status === 200, `authenticated overview returned ${brief(adminAfterLimit)} after the anonymous bucket was exhausted`);
+
+  // ---------------------------------------------------------------- 认证 reader 同样限流
+  // 匿名桶只约束未认证请求时，reader 可以无限放大查询成本（每次都是新权限范围 +
+  // 新的缓存条目）。这里锁定：reader 30 次/分钟（与匿名同阈值，按用户身份分桶），
+  // admin / super_admin 豁免；reader 的桶不消耗匿名桶。
+  log('[api] authenticated readers are rate limited (30/min); admins stay exempt');
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/reset-caches'), 'reset the rate buckets before the reader test');
+  for (let i = 1; i <= 30; i++) {
+    const readerRes = await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.reader });
+    assert(readerRes.status === 200, `reader overview #${i} returned ${brief(readerRes)} (must stay within 30/min)`);
+  }
+  const readerLimited = await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.reader });
+  apiError(readerLimited, 429, 'RATE_LIMITED', 'reader overview #31');
+  assert(Number(readerLimited.headers.get('retry-after')) >= 1, 'a reader 429 must send Retry-After');
+  const anonymousAfterReader = await apiCall(pb, '/api/analytics/overview?range=7d');
+  assert(
+    anonymousAfterReader.status === 200,
+    `anonymous overview after the reader bucket was exhausted returned ${brief(anonymousAfterReader)}`,
+  );
+  const adminAfterReader = await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin });
+  assert(
+    adminAfterReader.status === 200,
+    `admin overview after the reader bucket was exhausted returned ${brief(adminAfterReader)}`,
+  );
+
+  // ---------------------------------------------------------------- 历史 post_id 回填
+  // 历史 /posts/<slug> 行（post_id 迁移之前写入）必须按规范化 path + 当前 posts
+  // 的唯一 slug 恢复文章归属：published / draft / archived 都算；已删除/不存在的
+  // slug 保持空值（绝不伪造），已有 post_id 的行一律不改。回填幂等，可重复执行。
+  log('[api] historical /posts/<slug> rows recover post identity; deleted slugs stay unavailable');
+  function viewsOfPostDrill(body, key) {
+    const row = (body.items || []).find((item) => item.key === key);
+    return row ? row.views : 0;
+  }
+  const postDimBefore = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=post&limit=100', { token: auth.admin, stepUp: adminStepUp }),
+    'post drilldown before the post_id backfill',
+  );
+  const p1ViewsBefore = viewsOfPostDrill(postDimBefore, posts.p1);
+  const p2ViewsBefore = viewsOfPostDrill(postDimBefore, posts.p2);
+  const unavailableBefore = viewsOfPostDrill(postDimBefore, 'unavailable');
+
+  const seededHistory = apiJson(
+    await request(pb, 'POST', '/api/test/analytics-api/history-post-ids?mode=seed'),
+    'seed historical post_id rows',
+  );
+  assert(seededHistory.inserted === 5, `seeded history rows=${seededHistory.inserted}, expected 5`);
+  const historyDay = seededHistory.day;
+  assert(seededHistory.posts.published === posts.p1, `published fixture post=${seededHistory.posts.published}`);
+  assert(seededHistory.posts.archived === posts.p4, `archived fixture post=${seededHistory.posts.archived}`);
+  assert(seededHistory.posts.draft === posts.p5, `draft fixture post=${seededHistory.posts.draft}`);
+  assert(seededHistory.posts.deleted === '', 'the deleted slug must not resolve to any post');
+
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/reset-caches'), 'reset caches before the post_id backfill');
+  const backfillFirst = apiJson(
+    await request(pb, 'POST', '/api/test/analytics-api/history-post-ids?mode=backfill'),
+    'backfill historical post ids',
+  );
+  const firstReport = backfillFirst.report || {};
+  assert(
+    backfillFirst.result.updatedRows === 3,
+    `updatedRows=${backfillFirst.result.updatedRows}, expected 3 (published + archived + draft)`,
+  );
+  assert(
+    backfillFirst.result.missingPaths === 1,
+    `missingPaths=${backfillFirst.result.missingPaths}, expected 1 (the deleted slug)`,
+  );
+  assert(backfillFirst.result.ambiguousPaths === 0, `ambiguousPaths=${backfillFirst.result.ambiguousPaths}, expected 0`);
+  assert(
+    firstReport['hist-postid-published'] === posts.p1,
+    `published history post_id=${firstReport['hist-postid-published']}, expected ${posts.p1}`,
+  );
+  assert(firstReport['hist-postid-archived'] === posts.p4, 'archived history rows must keep their post identity');
+  assert(firstReport['hist-postid-draft'] === posts.p5, 'draft history rows must keep their post identity');
+  assert(firstReport['hist-postid-deleted'] === '', 'a deleted slug must stay unresolved (never fabricated)');
+  assert(
+    firstReport['hist-postid-existing'] === posts.p2,
+    'a row with an existing post_id must never be rewritten',
+  );
+  assert(
+    backfillFirst.refinalized.includes(historyDay),
+    `refinalized=${JSON.stringify(backfillFirst.refinalized)}, expected ${historyDay}`,
+  );
+  assert(backfillFirst.refinalizeError === '', `refinalizeError=${backfillFirst.refinalizeError}`);
+
+  // 幂等：第二次执行不扫描、不更新、不改写任何已有归属。
+  const backfillAgain = apiJson(
+    await request(pb, 'POST', '/api/test/analytics-api/history-post-ids?mode=backfill'),
+    'backfill historical post ids again',
+  );
+  assert(
+    backfillAgain.result.updatedRows === 0,
+    `second backfill updatedRows=${backfillAgain.result.updatedRows}, expected 0 (idempotent)`,
+  );
+  // 已删除的 slug 永远无法解析，因此每次都会重新扫描这一条（0 行更新）；
+  // 已回填的路径不再出现在扫描结果里，证明不会累加或改写已有归属。
+  assert(
+    backfillAgain.result.scannedPaths === 1,
+    `second backfill scannedPaths=${backfillAgain.result.scannedPaths}, expected 1 (the unresolved deleted slug)`,
+  );
+  assert(
+    backfillAgain.result.resolvedPaths === 0,
+    `second backfill resolvedPaths=${backfillAgain.result.resolvedPaths}, expected 0`,
+  );
+  assert(
+    (backfillAgain.report || {})['hist-postid-published'] === posts.p1,
+    'the second backfill must not change the resolved identity',
+  );
+
+  // 回填 + 日结重算之后：文章排行拿回历史浏览，unavailable 只保留真正不可见的行。
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/reset-caches'), 'reset caches after the post_id backfill');
+  const postDimAfter = apiJson(
+    await apiCall(pb, '/api/analytics/drilldown?range=30d&dimension=post&limit=100', { token: auth.admin, stepUp: adminStepUp }),
+    'post drilldown after the post_id backfill',
+  );
+  assert(
+    viewsOfPostDrill(postDimAfter, posts.p1) === p1ViewsBefore + 1,
+    `p1 views=${viewsOfPostDrill(postDimAfter, posts.p1)}, expected ${p1ViewsBefore + 1} (the recovered historical row)`,
+  );
+  assert(
+    viewsOfPostDrill(postDimAfter, posts.p2) === p2ViewsBefore + 1,
+    `p2 views=${viewsOfPostDrill(postDimAfter, posts.p2)}, expected ${p2ViewsBefore + 1} (pre-existing id left untouched)`,
+  );
+  assert(
+    viewsOfPostDrill(postDimAfter, 'unavailable') === unavailableBefore + 3,
+    `unavailable views=${viewsOfPostDrill(postDimAfter, 'unavailable')}, expected ${unavailableBefore + 3} (archived + draft + deleted)`,
+  );
+  // 混合来源的 overview 排行来自重算后的 rollup：恢复归属的已发布文章必须显示
+  // 真实标题/slug，不能再被标成「已下架文章」。
+  const overviewAfterBackfill = apiJson(
+    await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.admin }),
+    '30d admin overview after the post_id backfill',
+  );
+  const p1Top = (overviewAfterBackfill.topPosts || []).find((row) => row.key === posts.p1);
+  assert(p1Top, 'the recovered published post must stay in the rollup top posts');
+  assert(p1Top.title === 'Fixture One', `recovered post title=${p1Top.title}, expected Fixture One`);
+  assert(p1Top.slug === 'api-fixture-one', `recovered post slug=${p1Top.slug}`);
 
   log('[api] PASS');
 }

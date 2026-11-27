@@ -230,6 +230,9 @@ routerAdd('POST', '/api/test/analytics-api/setup', function (e) {
     var p2 = createPost('api-fixture-two', '=SUM(1,2) "quoted"', 'published');
     var p3 = createPost('api-fixture-three', 'line1\nline2', 'published');
     var p4 = createPost('api-fixture-archived', 'Fixture Archived', 'archived');
+    // 历史 slug 回填必须覆盖「当前任意状态」的文章，不只是 published：
+    // draft 文章的历史行也要恢复归属（可见性/排行仍由 post 维度的 status 规则决定）。
+    var p5 = createPost('api-fixture-draft', 'Fixture Draft', 'draft');
 
     // ------------------------------------------------------------ raw seeds
     stage = 'raw-seeds';
@@ -445,7 +448,9 @@ routerAdd('POST', '/api/test/analytics-api/setup', function (e) {
         p2: String(p2.id),
         p3: String(p3.id),
         p4: String(p4.id),
+        p5: String(p5.id),
         p1Slug: 'api-fixture-one',
+        deletedSlug: 'api-fixture-deleted',
         p2Title: '=SUM(1,2) "quoted"',
         p3Title: 'line1\nline2',
         unavailableLabel: '已下架文章',
@@ -704,6 +709,135 @@ routerAdd('POST', '/api/test/analytics-api/restore-meta', function (e) {
     lastFinalizedDay: yesterday,
     meta: require(__hooks + '/lib/analytics_rollup.js').readMeta(),
   });
+});
+
+// ---------------------------------------------------------------- 历史 post_id 回填
+// 模拟「post_id 迁移之前写入的历史 /posts/<slug> 行」：path 正常、post_id 为空。
+// 生产部署路径是新增迁移 pb_migrations/20261127120000_backfill_page_views_post_id.pb.js
+// （迁移内自带同规则实现）；这里显式调用 pb_hooks/lib/analytics_post_identity.js
+// 的同一套规则并断言结果，绝不在请求路径里隐式改写历史行。
+routerAdd('POST', '/api/test/analytics-api/history-post-ids', function (e) {
+  var mode = String(e.queryParam('mode') || 'seed');
+  var time = require(__hooks + '/lib/analytics_time.js');
+  var dao = $app.dao();
+  var today = time.localDay(new Date());
+  var day = time.shiftDay(today, -4);
+
+  function dayStartMs(d) {
+    var parts = String(d).split('-');
+    return Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) - 8 * 3600000;
+  }
+
+  function stamp(ms) {
+    return new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + '.000Z';
+  }
+
+  function newId() {
+    return $security.randomStringWithAlphabet(15, 'abcdefghijklmnopqrstuvwxyz0123456789');
+  }
+
+  function insertRow(visitorHash, path, postId, offsetMs) {
+    var at = stamp(dayStartMs(day) + 9 * 3600000 + offsetMs);
+    dao.db().newQuery(
+      'INSERT INTO page_views (id, created, updated, path, referrer, ua_category,'
+      + ' visitor_hash, event, country, region_code, city, post_id, geo_status)'
+      + ' VALUES ({:id}, {:created}, {:updated}, {:path}, {:referrer}, {:ua},'
+      + ' {:vh}, {:event}, {:country}, {:region}, {:city}, {:postId}, {:geo})',
+    ).bind({
+      id: newId(),
+      created: at,
+      updated: at,
+      path: path,
+      referrer: '',
+      ua: 'desktop',
+      vh: visitorHash,
+      event: 'pageview',
+      country: 'CN',
+      region: 'beijing',
+      city: '',
+      postId: postId || '',
+      geo: 'resolved',
+    }).execute();
+  }
+
+  function reportRows() {
+    var rows = arrayOf(new DynamicModel({ visitor_hash: '', post_id: '' }));
+    dao.db().newQuery(
+      "SELECT visitor_hash, post_id FROM page_views WHERE visitor_hash LIKE 'hist-postid-%'"
+      + ' ORDER BY visitor_hash ASC',
+    ).all(rows);
+    var report = {};
+    for (var i = 0; i < rows.length; i++) {
+      report[String(rows[i].visitor_hash)] = String(rows[i].post_id || '');
+    }
+    return report;
+  }
+
+  function postIdBySlug(slug) {
+    try {
+      return String(dao.findFirstRecordByFilter('posts', 'slug = {:slug}', { slug: slug }).id);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  if (mode === 'seed') {
+    dao.db().newQuery("DELETE FROM page_views WHERE visitor_hash LIKE 'hist-postid-%'").execute();
+    insertRow('hist-postid-published', '/posts/api-fixture-one', '', 1000);
+    insertRow('hist-postid-archived', '/posts/api-fixture-archived', '', 1100);
+    insertRow('hist-postid-draft', '/posts/api-fixture-draft', '', 1200);
+    insertRow('hist-postid-deleted', '/posts/api-fixture-deleted', '', 1300);
+    // 已有 post_id 的行绝不被改写：即使 path 的 slug 指向另一篇文章。
+    insertRow('hist-postid-existing', '/posts/api-fixture-one', postIdBySlug('api-fixture-two'), 1400);
+    return e.json(200, {
+      ok: true,
+      mode: mode,
+      day: day,
+      inserted: 5,
+      posts: {
+        published: postIdBySlug('api-fixture-one'),
+        archived: postIdBySlug('api-fixture-archived'),
+        draft: postIdBySlug('api-fixture-draft'),
+        deleted: postIdBySlug('api-fixture-deleted'),
+        existing: postIdBySlug('api-fixture-two'),
+      },
+    });
+  }
+
+  if (mode === 'backfill') {
+    var identity = require(__hooks + '/lib/analytics_post_identity.js');
+    var rollup = require(__hooks + '/lib/analytics_rollup.js');
+    var result = identity.backfillPostIds(dao);
+    var refinalized = [];
+    var refinalizeError = '';
+    // 回填后按真实日结重算受影响日期：rollup 才能把历史浏览还给文章，
+    // 而不是继续停在 post/unavailable。
+    if (result.updatedRows > 0) {
+      var meta = rollup.readMeta();
+      for (var d = 0; d < result.days.length; d++) {
+        var affected = result.days[d];
+        if (!time.isValidDay(affected) || affected >= today) continue;
+        if (!time.isValidDay(meta.last_finalized_day) || affected > meta.last_finalized_day) continue;
+        try {
+          rollup.finalizeDay(affected);
+          refinalized.push(affected);
+        } catch (error) {
+          refinalizeError = String((error && error.code) || 'ROLLUP_FAILED');
+        }
+      }
+    }
+    return e.json(200, {
+      ok: true,
+      mode: mode,
+      day: day,
+      result: result,
+      report: reportRows(),
+      refinalized: refinalized,
+      refinalizeError: refinalizeError,
+    });
+  }
+
+  return e.json(400, { ok: false, code: 'INVALID_MODE' });
 });
 
 // 模拟「排行查询失败」：只允许把 posts 表临时改名（导出后必须 500 QUERY_FAILED，
