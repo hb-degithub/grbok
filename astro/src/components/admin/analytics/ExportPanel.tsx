@@ -33,8 +33,14 @@ import {
  *   `ADMIN_STEP_UP_REQUIRED` 只通知现有重验模态，保留查询，不自动重试；
  * - **不泄漏旧下载**：筛选 / 范围 / 维度变化会中止进行中的请求并清空上一份
  *   文件名、行数与时间；权限被移除时组件卸载，副作用同样中止；
- * - **1y / all**：对象明细在服务端是 `POLICY_LIMITED`。若返回 0 行，UI 明确
- *   标记「历史导出受限」，绝不把空文件说成成功；
+ * - **1y / all 的能力边界有两种原因**（服务端规划见 `analytics_query.planQuery`）：
+ *   无筛选时是 `POLICY_LIMITED`（只给汇总/单维度排行，不做对象明细导出）；
+ *   带任何筛选时需要原始事件，而 1y/all 的窗口必然早于 90 天原始事件保留期，
+ *   因此是 `CROSS_FILTER_REQUIRES_RAW`。两者都按「历史导出受限」呈现、都不是
+ *   成功，也都不建议「增加筛选」（那只会把一种边界换成另一种，解除不了限制）；
+ * - **窗口归属可核验**：`coverageRange` 是产生 `coverage` 的那次 overview 查询的
+ *   range。概览还在加载旧范围时，绝不把新 range 配旧窗口，而是明确
+ *   「按当前筛选导出；窗口由服务端 CSV 定义」；导出窗口的最终权威始终是服务端 CSV；
  * - 下载 Blob 与 revoke 由 `analyticsService.exportCsv` 完成，测试锁定该链路。
  */
 
@@ -99,10 +105,15 @@ function formatExportedAt(iso: string, timeZone: string): string {
   }
 }
 
-function filterSummary(query: AnalyticsQueryState): string {
-  const parts = ANALYTICS_FILTER_NAMES
-    .filter((name) => typeof query.filters[name] === 'string' && query.filters[name] !== '')
-    .map((name) => `${FILTER_LABELS[name]}：${query.filters[name]}`);
+/** 当前查询里真正生效的筛选名（空字符串 / 非字符串都不算）。 */
+function activeFilterNames(query: AnalyticsQueryState): AnalyticsFilterName[] {
+  return ANALYTICS_FILTER_NAMES.filter(
+    (name) => typeof query.filters[name] === 'string' && query.filters[name] !== '',
+  );
+}
+
+function filterSummary(names: readonly AnalyticsFilterName[], query: AnalyticsQueryState): string {
+  const parts = names.map((name) => `${FILTER_LABELS[name]}：${query.filters[name]}`);
   return parts.length > 0 ? parts.join('；') : '无';
 }
 
@@ -110,14 +121,51 @@ function isLimitedRange(range: string): boolean {
   return range === '1y' || range === 'all';
 }
 
+type LimitedExportReason = 'POLICY_LIMITED' | 'CROSS_FILTER_REQUIRES_RAW';
+
+/**
+ * 历史明细导出受限的**真实原因**（纯函数，测试直接锁定）。
+ *
+ * - 1y/all 的规划是确定的：带任何筛选都需要原始事件 → `CROSS_FILTER_REQUIRES_RAW`；
+ *   没有筛选才只是「不提供对象明细」→ `POLICY_LIMITED`；
+ * - 其它范围只有 `coverage` 与当前查询**同范围**、且服务端明确报了能力代码时才采信；
+ * - 证据不足或与筛选状态矛盾时返回 `null`：UI 只说中性的「历史导出受限」，
+ *   绝不为了凑一句话编一个具体原因。
+ */
+export function limitedExportReason(input: {
+  range: string;
+  hasFilters: boolean;
+  coverageDetail?: string | null;
+}): LimitedExportReason | null {
+  const { range, hasFilters } = input;
+  const coverageDetail = input.coverageDetail ?? null;
+  if (isLimitedRange(range)) {
+    return hasFilters ? 'CROSS_FILTER_REQUIRES_RAW' : 'POLICY_LIMITED';
+  }
+  if (coverageDetail === 'CROSS_FILTER_REQUIRES_RAW' && hasFilters) return 'CROSS_FILTER_REQUIRES_RAW';
+  if (coverageDetail === 'POLICY_LIMITED') return 'POLICY_LIMITED';
+  return null;
+}
+
 export interface ExportPanelProps {
   query: AnalyticsQueryState;
   /** 当前窗口来自总览 coverage；没有加载完成前不伪造窗口日期。 */
   coverage?: AnalyticsCoverage | null;
+  /**
+   * 产生 `coverage` 的那次 overview 查询的 range（取 `overview.meta.range`）。
+   * 与 `query.range` 不一致说明概览仍是旧范围的 loading 数据，此时不能把
+   * 新范围配旧窗口。
+   */
+  coverageRange?: string | null;
   disabled?: boolean;
 }
 
-export default function ExportPanel({ query, coverage = null, disabled = false }: ExportPanelProps) {
+export default function ExportPanel({
+  query,
+  coverage = null,
+  coverageRange = null,
+  disabled = false,
+}: ExportPanelProps) {
   const uid = useId();
   const headingId = `${uid}-heading`;
   const helpId = `${uid}-help`;
@@ -134,11 +182,33 @@ export default function ExportPanel({ query, coverage = null, disabled = false }
   const limitedRange = isLimitedRange(query.range);
   const timeZone = coverage?.timezone || 'Asia/Shanghai';
 
-  const windowLabel = coverage?.windowStartDay && coverage?.metricEndDay
-    ? `${coverage.windowStartDay} 至 ${coverage.metricEndDay}`
-    : `${rangeLabel(query.range)}（窗口以服务端返回为准）`;
+  /**
+   * 窗口归属：只有 coverage 与当前 query 同范围时才敢把它的日期当成导出窗口。
+   * 概览加载新范围时仍保留上一份数据（loading 旧数据），此时新 range 配旧窗口
+   * 会直接误导用户，因此改成「按当前筛选导出；窗口由服务端 CSV 定义」。
+   */
+  const windowRange = typeof coverageRange === 'string' && coverageRange !== '' ? coverageRange : null;
+  const windowMismatch = windowRange !== null && windowRange !== query.range;
+  const windowLabel = windowMismatch
+    ? `按当前筛选导出；窗口由服务端 CSV 定义（概览仍为${rangeLabel(windowRange ?? query.range)}）`
+    : coverage?.windowStartDay && coverage?.metricEndDay
+      ? `${coverage.windowStartDay} 至 ${coverage.metricEndDay}`
+      : `${rangeLabel(query.range)}（窗口以服务端 CSV 为准）`;
 
-  const filters = useMemo(() => filterSummary(query), [query]);
+  const activeFilters = activeFilterNames(query);
+  const hasActiveFilters = activeFilters.length > 0;
+  const filters = filterSummary(activeFilters, query);
+
+  // coverage 只有同范围时才是当前查询的证据；旧范围的 detail 不能拿来解释新导出。
+  const coverageDetail = windowMismatch ? null : coverage?.detail ?? null;
+  const capabilityLimited = limitedRange
+    || coverageDetail === 'POLICY_LIMITED'
+    || coverageDetail === 'CROSS_FILTER_REQUIRES_RAW';
+  const limitedReason = limitedExportReason({
+    range: query.range,
+    hasFilters: hasActiveFilters,
+    coverageDetail,
+  });
   /**
    * 查询签名只包含导出真正使用的字段：range / filters / dimension。
    * compare 只影响总览环比，导出不发送 compare，因此不触发无意义的清理。
@@ -201,9 +271,9 @@ export default function ExportPanel({ query, coverage = null, disabled = false }
       if (controller.signal.aborted || abortRef.current !== controller) return;
 
       setOutcome({ ...result, exportedAt: new Date().toISOString() });
-      // 1y / all 的对象维度在服务端是 POLICY_LIMITED：0 行或拿不到行数时
-      // 都不能把空文件当成成功导出（跨源读不到 X-Exported-Rows 的情况）。
-      if (limitedRange && (result.rows === 0 || result.rows === null)) setPhase('limited');
+      // 能力边界不等于失败：当前查询有已知的明细限制且拿不到行（0 行或跨源读不到
+      // X-Exported-Rows）时都按「受限」呈现，绝不把空文件当成成功导出。
+      if (capabilityLimited && (result.rows === 0 || result.rows === null)) setPhase('limited');
       else setPhase('done');
     } catch (err) {
       if (controller.signal.aborted || abortRef.current !== controller) return;
@@ -225,7 +295,7 @@ export default function ExportPanel({ query, coverage = null, disabled = false }
         runningRef.current = false;
       }
     }
-  }, [dimension, limitedRange, query.filters, query.range]);
+  }, [capabilityLimited, dimension, query.filters, query.range]);
 
   const running = phase === 'running';
   const buttonLabel = running
@@ -249,8 +319,22 @@ export default function ExportPanel({ query, coverage = null, disabled = false }
       case 'limited': {
         const rowNote = outcome?.rows === null
           ? '行数不可验证（服务端未暴露响应头）'
-          : `${outcome?.rows ?? 0} 行`;
-        return `历史导出受限（POLICY_LIMITED）：${rangeLabel(query.range)} 只提供汇总与单维度排行，对象维度明细导出为 ${rowNote}；这不是成功导出，请缩小到近 7 / 30 / 90 天或增加筛选。`;
+          : `${formatNumber(outcome?.rows ?? 0)} 行`;
+        // 原因不同，文案必须不同：
+        // - 1y/all + 筛选：需要原始事件，而窗口早于 90 天保留期（CROSS_FILTER_REQUIRES_RAW）；
+        // - 1y/all 无筛选：范围本身不提供对象明细（POLICY_LIMITED）；
+        // - 其余（证据不足 / 服务端新增能力代码）：只说中性「历史导出受限」。
+        // 三条都明确「不是成功导出」，也都不建议「增加筛选」——那解除不了限制。
+        if (limitedReason === 'CROSS_FILTER_REQUIRES_RAW') {
+          const names = hasActiveFilters
+            ? activeFilters.map((name) => FILTER_LABELS[name]).join('、')
+            : '当前筛选';
+          return `历史导出受限（CROSS_FILTER_REQUIRES_RAW）：所选筛选（${names}）超出 90 天原始事件下钻保留，${rangeLabel(query.range)} 无法按该筛选提供对象维度明细，本次导出结果：${rowNote}；这不是成功导出，需要按筛选导出请把时间范围缩小到原始事件保留期内。`;
+        }
+        if (limitedReason === 'POLICY_LIMITED') {
+          return `历史导出受限（POLICY_LIMITED）：${rangeLabel(query.range)} 只提供汇总与单维度排行，不提供对象维度明细导出，本次导出结果：${rowNote}；这不是成功导出，需要对象明细请把时间范围缩小到近 90 天内。`;
+        }
+        return `历史导出受限：服务端按能力边界未提供对象维度明细，本次导出结果：${rowNote}；这不是成功导出，具体原因与导出窗口以服务端 CSV 为准。`;
       }
       case 'done':
         if (outcome?.truncated === true) {
@@ -304,7 +388,11 @@ export default function ExportPanel({ query, coverage = null, disabled = false }
         <dl className="m-0 grid gap-x-4 gap-y-1 text-[11px] leading-relaxed sm:grid-cols-2">
           <div className="flex min-w-0 flex-wrap items-baseline gap-1">
             <dt className="font-mono text-[10px] tracking-[0.12em] text-[var(--sf-ink-3)]">当前窗口</dt>
-            <dd data-testid="export-window" className="m-0 min-w-0 truncate text-[var(--sf-ink-2)]">
+            <dd
+              data-testid="export-window"
+              data-window-source={windowMismatch ? 'server-csv' : 'overview'}
+              className="m-0 min-w-0 truncate text-[var(--sf-ink-2)]"
+            >
               {windowLabel}
             </dd>
           </div>
@@ -329,15 +417,21 @@ export default function ExportPanel({ query, coverage = null, disabled = false }
         </dl>
 
         {limitedRange ? (
-          <p role="status" data-testid="export-range-warning" className={NOTE}>
-            历史范围（1y / all）只提供汇总与单维度排行；对象维度明细导出在服务端是
-            POLICY_LIMITED，可能为 0 行。需要对象明细请缩小到近 7 / 30 / 90 天。
+          <p
+            role="status"
+            data-testid="export-range-warning"
+            data-limit-reason={limitedReason ?? 'UNKNOWN'}
+            className={NOTE}
+          >
+            {hasActiveFilters
+              ? `历史范围（${rangeLabel(query.range)}）带筛选时需要原始事件，而窗口早于 90 天原始事件保留期（CROSS_FILTER_REQUIRES_RAW）；对象维度明细导出无法按该筛选提供，结果可能为 0 行。需要按筛选导出请把时间范围缩小到近 90 天内；该限制只由时间范围决定。`
+              : `历史范围（${rangeLabel(query.range)}）只提供汇总与单维度排行；对象维度明细导出在服务端是 POLICY_LIMITED，可能为 0 行。需要对象明细请把时间范围缩小到近 90 天内。`}
           </p>
         ) : null}
 
         <p id={helpId} className="m-0 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
           导出是独立查询：只含当前范围与筛选的聚合行，不复用本页排行 / 分页数据；不含 IP、访客标识、城市或原始访问记录。
-          必须先通过管理员二次验证，失败或未验证时不会产生下载。
+          窗口与行数以服务端 CSV 为权威；必须先通过管理员二次验证，失败或未验证时不会产生下载。
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -363,6 +457,7 @@ export default function ExportPanel({ query, coverage = null, disabled = false }
           aria-atomic="true"
           data-testid="export-status"
           data-phase={phase}
+          data-limit-reason={phase === 'limited' ? limitedReason ?? 'UNKNOWN' : undefined}
           className={NOTE}
         >
           {statusText}

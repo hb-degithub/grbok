@@ -13,7 +13,7 @@ import type { AnalyticsOverview, AnalyticsRange } from '../../../lib/analytics/t
  * 2. 作者（author）保留总览阅读权限，但管理筛选 / 下钻 / 导出不渲染，且请求里
  *    既没有 country/region/device，也不会打 drilldown —— 管理数据不会泄露给作者；
  * 3. 管理员（admin/super_admin）用 admin scope：URL canonical 显式 `compare=1/0`，
- *    下钻与导出入口渲染成 Task 10/11 的占位（服务端仍然强制 step-up）；
+ *    交叉筛选、对象下钻与 CSV 导出都是真实能力（下钻 / 导出仍由服务端强制 step-up）；
  * 4. 复用 MetricReadouts / TrendPanel：指标口径、覆盖率、趋势等价表格都在。
  */
 
@@ -489,7 +489,7 @@ describe('InsightsDashboard · 复用观测站原语', () => {
   });
 });
 
-describe('InsightsDashboard · 导出门（Task 11）', () => {
+describe('InsightsDashboard · 导出门（管理员 CSV 导出）', () => {
   it('super_admin 也渲染导出面板，且不会在渲染时自动导出', async () => {
     authState.role = 'super_admin';
     goto('/admin/insights?range=7d&compare=1');
@@ -508,6 +508,22 @@ describe('InsightsDashboard · 导出门（Task 11）', () => {
     expect(await screen.findByTestId('metric-readouts')).toBeTruthy();
     expect(screen.queryByTestId('export-panel')).toBeNull();
     expect(screen.queryByTestId('export-button')).toBeNull();
+    expect(exportMock).not.toHaveBeenCalled();
+  });
+
+  it('概览仍是旧范围时，导出面板不把旧窗口日期配给新查询', async () => {
+    // 模拟切换 range 的 loading 旧数据：URL 已是 7d，但 overview 仍返回 30d。
+    overviewMock.mockImplementation(() => Promise.resolve(overview({ range: '30d' })));
+    goto('/admin/insights?range=7d&compare=1');
+    render(<InsightsDashboard />);
+
+    expect(await screen.findByTestId('export-panel')).toBeTruthy();
+    const exportWindow = await screen.findByTestId('export-window');
+    // 概览窗口（2026-11-25 ~ 2026-11-27）属于旧范围，不能当成 7d 的导出窗口。
+    expect(exportWindow.getAttribute('data-window-source')).toBe('server-csv');
+    expect(exportWindow.textContent).toContain('按当前筛选导出');
+    expect(exportWindow.textContent).toContain('服务端 CSV');
+    expect(exportWindow.textContent).not.toContain('2026-11-25');
     expect(exportMock).not.toHaveBeenCalled();
   });
 });
