@@ -162,16 +162,22 @@ function trackingUnavailable(e) {
   return e.json(503, { ok: false, error: 'TRACKING_UNAVAILABLE' });
 }
 
-// 从上报 path 中提取文章 slug。path 已过 isValidPath 校验（以 / 开头、无 .. 与反斜杠）。
-// 容忍查询参数/哈希与尾部斜杠；非 /posts/<slug> 或 slug 中含多级路径时返回 ''。
-// 仅用字符串操作（JSVM 禁用部分原生数组方法，见项目已知陷阱）。
-function extractPostSlug(path) {
-  var p = String(path || '');
+// 归一化统计路径：剥离 ?query / #hash 与尾部多余斜杠，杜绝通过追加 query 绕过当日去重（F37）。
+function normalizeTrackPath(rawPath) {
+  var p = String(rawPath || '').trim();
   var q = p.indexOf('?');
   if (q !== -1) p = p.slice(0, q);
   var h = p.indexOf('#');
   if (h !== -1) p = p.slice(0, h);
   while (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, p.length - 1);
+  return p || '/';
+}
+
+// 从上报 path 中提取文章 slug。path 已过 isValidPath 校验（以 / 开头、无 .. 与反斜杠）。
+// 容忍查询参数/哈希与尾部斜杠；非 /posts/<slug> 或 slug 中含多级路径时返回 ''。
+// 仅用字符串操作（JSVM 禁用部分原生数组方法，见项目已知陷阱）。
+function extractPostSlug(path) {
+  var p = normalizeTrackPath(path);
   var prefix = '/posts/';
   if (p.indexOf(prefix) !== 0) return '';
   var slug = p.slice(prefix.length);
@@ -219,6 +225,23 @@ function hasExistingPageView(dao, visitorHashValue, path) {
       1,
       0,
       { hash: visitorHashValue, path: path },
+    );
+    return rows.length > 0;
+  } catch (_) {
+    return true;
+  }
+}
+
+// 2026-11-27 F37 修复：友链点击按 visitor_hash + target 当日去重。
+function hasExistingLinkClick(dao, visitorHashValue, target) {
+  try {
+    var rows = dao.findRecordsByFilter(
+      'page_views',
+      'visitor_hash = {:hash} && target = {:target} && event = "link_click"',
+      '',
+      1,
+      0,
+      { hash: visitorHashValue, target: target },
     );
     return rows.length > 0;
   } catch (_) {
@@ -286,10 +309,11 @@ function trackView(e) {
   }
 
   const body = readBody(e);
-  const path = typeof body.path === 'string' ? body.path.trim() : '';
-  if (!isValidPath(path)) {
+  const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+  if (!isValidPath(rawPath)) {
     return e.json(400, { ok: false, error: 'INVALID_PATH' });
   }
+  const path = normalizeTrackPath(rawPath);
 
   if (path.startsWith('/admin') || path.startsWith('/api') || path.startsWith('/_')) {
     return e.json(202, { ok: true });
@@ -339,8 +363,12 @@ function trackView(e) {
 
   try {
     $app.dao().runInTransaction(function (txDao) {
-      // 同一 visitor 当天对同一 path 只计一次浏览量；page_views 全量行仍保留，
-      // 供 /api/blog-stats 的 totalViews/topPages 使用（限流已约束写入速率）。
+      // 同一 visitor 当天对同一友链目标只计一次点击（F37）。
+      if (event === 'link_click' && hasExistingLinkClick(txDao, visitorHashValue, target)) {
+        return;
+      }
+
+      // 同一 visitor 当天对同一归一化 path 只计一次文章浏览量。
       var alreadyCounted = false;
       if (post) alreadyCounted = hasExistingPageView(txDao, visitorHashValue, path);
 
@@ -360,11 +388,11 @@ function trackView(e) {
       txDao.saveRecord(record);
 
       if (post && !alreadyCounted) {
-        var stored = txDao.findRecordById('posts', post.id);
-        var current = Number(stored.get('views'));
-        if (!isFinite(current) || current < 0) current = 0;
-        stored.set('views', current + 1);
-        txDao.saveRecord(stored);
+        // 2026-11-27 F37 修复：原子 SQL 自增 views，避免 saveRecord 覆写 posts.updated。
+        txDao.db()
+          .newQuery('UPDATE posts SET views = COALESCE(views, 0) + 1 WHERE id = {:id}')
+          .bind({ id: post.id })
+          .execute();
       }
     });
   } catch (_) {
@@ -458,27 +486,29 @@ function blogStats(e) {
       };
     }
 
-    // 访客地理聚合（geo=1 时对所有用户开放；仅返回聚合数字与国家/省份名称，不返回 visitor_hash 与单条记录）
+    // 访客地理聚合：国家级聚合对公开统计页可用；省份/城市明细仅对管理员开放（F26/R8/L2）。
     if (wantGeo) {
       const countryRaw = queryRows(
         "SELECT country, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country ORDER BY c DESC",
         { ev: 'pageview', from: from }, { country: '', c: 0, uv: 0 });
-      const regionRaw = queryRows(
-        "SELECT country, region_code, city, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country, region_code ORDER BY c DESC",
-        { ev: 'pageview', from: from }, { country: '', region_code: '', city: '', c: 0, uv: 0 });
+      const regionRaw = adminRequest
+        ? queryRows(
+            "SELECT country, region_code, city, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country, region_code ORDER BY c DESC",
+            { ev: 'pageview', from: from }, { country: '', region_code: '', city: '', c: 0, uv: 0 })
+        : [];
       response.geo = {
         countries: countryRaw.map((row) => ({
           country: String(row.country),
           views: Number(row.c),
           uniqueVisitors: Number(row.uv),
         })),
-        regions: regionRaw.map((row) => ({
+        regions: adminRequest ? regionRaw.map((row) => ({
           country: String(row.country),
           region: String(row.region_code),
           city: String(row.city || ''),
           views: Number(row.c),
           uniqueVisitors: Number(row.uv),
-        })),
+        })) : [],
       };
     }
 
@@ -535,6 +565,7 @@ module.exports = {
   blogStats: blogStats,
   friendLinkStats: friendLinkStats,
   retentionCleanup: retentionCleanup,
+  normalizeTrackPath: normalizeTrackPath,
   // 供测试夹具直接穷举字符集白名单（tests/security-rate/login_otp_rate_fixture.pb.js）
   isValidPath: isValidPath,
   MAX_PATH_LENGTH: MAX_PATH_LENGTH,

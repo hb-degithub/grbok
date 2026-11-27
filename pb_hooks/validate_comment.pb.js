@@ -2,7 +2,8 @@
 const MAX_NESTING_DEPTH = 5;
 
 onRecordBeforeCreateRequest((e) => {
-  const stripTags = (value) => String(value || '').replace(/<[^>]*>/g, '').trim();
+  const sanitize = require(__hooks + '/lib/text_sanitize.js');
+  const stripTags = (value) => sanitize.stripHtmlToFixedPoint(value);
 
   const rateLimit = require(__hooks + '/lib/security_rate_limit.js');
 
@@ -70,7 +71,20 @@ onRecordBeforeCreateRequest((e) => {
   const postId = String(record.get('post_id') || '').trim();
   const parentId = String(record.get('parent_id') || '').trim();
   const authorName = stripTags(record.get('author_name'));
-  const authorEmail = String(record.get('author_email') || '').trim();
+  // 2026-11-27 F22 修复：已登录请求者强绑定自身账号邮箱，禁止客户端伪造任意第三方邮箱。
+  let requesterAuth = e.auth || null;
+  if (!requesterAuth) {
+    try {
+      if (typeof $apis !== 'undefined' && e.httpContext) {
+        const reqInfo = $apis.requestInfo(e.httpContext);
+        requesterAuth = reqInfo.auth || reqInfo.authRecord || null;
+      }
+    } catch (_) {}
+  }
+  const authedEmail = requesterAuth && typeof requesterAuth.email === 'function'
+    ? String(requesterAuth.email() || '').trim()
+    : requesterAuth ? String(requesterAuth.get('email') || '').trim() : '';
+  const authorEmail = authedEmail || String(record.get('author_email') || '').trim();
   // #8（2026-10-14）：最终落库的邮箱。冒名评论（邮箱属于他人账号）会被剥离为空，
   // 因此不能用 const 的 authorEmail 直接落库（见下方 impersonationAttempt 分支）。
   let effectiveAuthorEmail = authorEmail;

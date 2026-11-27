@@ -358,14 +358,8 @@ function editComment(e) {
     throw new ForbiddenError('Invalid or expired verification code');
   }
 
-  // 过滤内容（循环剥离至稳定，防止 <scr<script>ipt> 绕过）
-  var cleanContent = newContent;
-  var prev;
-  do {
-    prev = cleanContent;
-    cleanContent = cleanContent.replace(/<[^>]*>/g, '');
-  } while (cleanContent !== prev);
-  cleanContent = cleanContent.trim();
+  // 过滤内容（复用共享不动点清洗，防止 <<b>script> / <scr<script>ipt> 绕过）
+  var cleanContent = require('./text_sanitize.js').stripHtmlToFixedPoint(newContent);
   if (!cleanContent) throw new BadRequestError('Content is required');
 
   comment.set('content', cleanContent);
@@ -416,11 +410,12 @@ function deleteComment(e) {
 }
 
 /**
- * 发送验证码
+ * 发送验证码（2026-11-27 F44 加固：绑定真实评论归属或已登录本人邮箱，禁止向任意第三方邮箱群发）
  */
 function sendVerification(e) {
   var body = readBody(e);
   var email = String(body.email || '').trim().toLowerCase();
+  var commentId = String(body.comment_id || '').trim();
 
   if (!email) throw new BadRequestError('Email is required');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestError('Invalid email format');
@@ -436,7 +431,37 @@ function sendVerification(e) {
     return e.json(captcha ? captcha.status : 503, { code: captcha ? captcha.code : altchaPoW.CAPTCHA_UNAVAILABLE });
   }
 
+  // 归属校验：仅允许「comment_id 对应真实未删除评论且作者邮箱匹配」或「已登录用户本人邮箱」。
+  // 不匹配时仍消耗 IP 限流但静默返回同构 200（零邮件投递、零邮箱枚举侧信道）。
+  var authorized = false;
+  if (commentId) {
+    var targetComment = findComment(commentId);
+    if (targetComment && !targetComment.getBool('deleted')) {
+      var ownerEmail = String(targetComment.get('author_email') || '').trim().toLowerCase();
+      if (ownerEmail && ownerEmail === email) {
+        authorized = true;
+      }
+    }
+  }
+  if (!authorized) {
+    try {
+      var info = typeof $apis !== 'undefined' ? $apis.requestInfo(e) : null;
+      var authed = info && (info.auth || info.authRecord);
+      var authedEmail = authed && typeof authed.email === 'function'
+        ? String(authed.email() || '').trim().toLowerCase()
+        : authed ? String(authed.get('email') || '').trim().toLowerCase() : '';
+      if (authedEmail && authedEmail === email) {
+        authorized = true;
+      }
+    } catch (_) {}
+  }
+
   var ip = getClientIP(e);
+  if (!authorized) {
+    checkRateLimit(ip, 'comment_edit_ip');
+    return e.json(200, { ok: true, expiresAt: '' });
+  }
+
   var result = verification.sendVerificationCode(email, ip);
 
   return e.json(200, result);

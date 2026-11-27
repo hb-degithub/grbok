@@ -140,11 +140,11 @@ class CommentService extends BaseService<CommentRecord> {
    *
    * `altcha` 为可选的 ALTCHA PoW payload：老调用方不传即保持原有行为。
    */
-  async sendVerificationCode(email: string, altcha?: string): Promise<{ ok: boolean; expiresAt: string }> {
+  async sendVerificationCode(email: string, altcha?: string, commentId?: string): Promise<{ ok: boolean; expiresAt: string }> {
     const pb = this.getPocketBase();
     return pb.send('/api/comments/verification/send', {
       method: 'POST',
-      body: { email, altcha },
+      body: { email, altcha, comment_id: commentId },
     });
   }
 

@@ -34,6 +34,13 @@ if [ ! -f ".env" ]; then
 else
     ok "Found .env"
 
+    ENV_PERM=$(stat -c '%a' .env 2>/dev/null || stat -f '%Lp' .env 2>/dev/null || echo "")
+    if [ -n "$ENV_PERM" ] && [ "$ENV_PERM" != "600" ]; then
+        bad ".env permissions are ${ENV_PERM}; must be 600 (run: chmod 600 .env)."
+    elif [ "$ENV_PERM" = "600" ]; then
+        ok ".env permissions are 600"
+    fi
+
     KEY=$(grep -E "^PB_ENCRYPTION_KEY=" .env | cut -d= -f2- || true)
     if [ -z "$KEY" ] || [ "$KEY" = "your_32_byte_hex_key_here" ] || [ "$KEY" = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2" ]; then
         bad "PB_ENCRYPTION_KEY is missing or still uses a default/test value."
