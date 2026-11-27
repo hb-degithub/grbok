@@ -1692,6 +1692,10 @@ async function runAnalyticsApiFlow(pb) {
     `90d countries=${JSON.stringify(overview90.countries)}, expected ${JSON.stringify(e90.countries)}`,
   );
   assert(overview90.smallCountryCount === e90.smallCountryCount, `90d smallCountryCount=${overview90.smallCountryCount}`);
+  // 90d 的上周期必然越过 raw 保留边界：不能给出任何伪上一周期。
+  assert(Array.isArray(overview90.previousSeries) && overview90.previousSeries.length === 0, `90d previousSeries=${JSON.stringify(overview90.previousSeries)} (must be empty)`);
+  assert(overview90.compare.reason === 'RANGE_90D_NOT_COMPARABLE', `90d compare reason=${overview90.compare.reason}`);
+  assert(overview90.meta.previous === null, '90d meta.previous must be null');
 
   log('[api] 1y overview: monthly rollup only, no raw queries');
   const overview1y = apiJson(
@@ -1722,6 +1726,11 @@ async function runAnalyticsApiFlow(pb) {
     monthlySum += Number(bucket.pageViews || 0);
   }
   assert(monthlySum === e1y.pageViews, `1y series sum=${monthlySum}, expected ${e1y.pageViews}`);
+  // 1y 只提供按月汇总，不提供环比：上一周期必须为空（既不伪造 0，也不把月桶
+  // 冒充成等长日序列）。月桶规则由 buildPreviousSeries 的纯函数测试单独锁定。
+  assert(Array.isArray(overview1y.previousSeries) && overview1y.previousSeries.length === 0, `1y previousSeries=${JSON.stringify(overview1y.previousSeries)} (must be empty)`);
+  assert(overview1y.compare.reason === 'RANGE_NOT_COMPARABLE', `1y compare reason=${overview1y.compare.reason}`);
+  assert(overview1y.meta.previous === null, '1y meta.previous must be null');
   assertPublicDtoSafe(overview1y, '1y anonymous overview');
 
   log('[api] all overview: derived from source_min_day (never windowForRange(all))');
@@ -1729,6 +1738,8 @@ async function runAnalyticsApiFlow(pb) {
   assert(overviewAll.coverage.mode === 'rollup', `all coverage.mode=${overviewAll.coverage.mode}`);
   assert(overviewAll.metrics.pageViews === e1y.pageViews, `all pageViews=${overviewAll.metrics.pageViews}, expected ${e1y.pageViews}`);
   assert(overviewAll.coverage.sourceMinDay === seed.d150, `all sourceMinDay=${overviewAll.coverage.sourceMinDay}`);
+  assert(Array.isArray(overviewAll.previousSeries) && overviewAll.previousSeries.length === 0, 'all previousSeries must be empty');
+  assert(overviewAll.meta.previous === null, 'all meta.previous must be null');
 
   // ---------------------------------------------------------------- CROSS_FILTER_REQUIRES_RAW
   log('[api] pre-raw cross filter returns CROSS_FILTER_REQUIRES_RAW without fake zeros');
@@ -1890,6 +1901,10 @@ async function runAnalyticsApiFlow(pb) {
   );
   assert(crossDrill.coverage.mode === 'raw', `90d cross-filter mode=${crossDrill.coverage.mode}`);
   assert(crossDrill.compare.available === false, '90d cross-filter compare must be unavailable');
+  assert(crossDrill.compare.reason === 'RANGE_90D_NOT_COMPARABLE', `90d cross-filter compare reason=${crossDrill.compare.reason}`);
+  // 90d 交叉筛选的上周期必然越过 raw 保留边界：绝不返回伪造的上一周期序列。
+  assert(Array.isArray(crossDrill.previousSeries) && crossDrill.previousSeries.length === 0, `90d cross-filter previousSeries=${JSON.stringify(crossDrill.previousSeries)} (must be empty)`);
+  assert(crossDrill.meta.previous === null, '90d cross-filter meta.previous must be null');
   assert(crossDrill.metrics.pageViews === e90.crossPostCountryDevice, `90d cross-filter pageViews=${crossDrill.metrics.pageViews}, expected ${e90.crossPostCountryDevice}`);
   assert(crossDrill.items.length === 1 && crossDrill.items[0].key === posts.p1, `90d cross-filter items=${JSON.stringify(crossDrill.items)}`);
   assert(crossDrill.items[0].views === e90.crossPostCountryDevice, `90d cross-filter item views=${crossDrill.items[0].views}`);
@@ -1986,12 +2001,125 @@ async function runAnalyticsApiFlow(pb) {
   assert(afterRestore.metrics.pageViews === e30.pageViews, `after restore pageViews=${afterRestore.metrics.pageViews}, expected ${e30.pageViews}`);
   assert(afterRestore.coverage.missingDays.length === 0, 'the restored day must leave missingDays');
 
-  // ---------------------------------------------------------------- 环比
+  // ---------------------------------------------------------------- 环比 + 上一周期序列
   log('[api] 30d compare uses complete days only on both sides');
   const compared = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'), '30d compare overview');
   assert(compared.compare.available === true, `30d compare availability=${JSON.stringify(compared.compare)}`);
   ratioClose(compared.compare.baseline, expected.compare30d.baseline, '30d compare baseline');
   ratioClose(compared.compare.delta, expected.compare30d.delta, '30d compare delta');
+
+  // previousSeries：与 series 同形、紧邻当前窗口的等长「完整自然日」区间。
+  // 30d 含今天 → 当前完整日 29 天（T-29..T-1），上一周期 = T-58..T-30（29 天，不含今天）。
+  log('[api] previousSeries mirrors the adjacent equal-length complete-day window');
+  const currentComplete = compared.series.filter((bucket) => bucket.complete !== false);
+  assert(Array.isArray(compared.previousSeries), '30d previousSeries must be an array');
+  const prev30 = compared.previousSeries;
+  assert(currentComplete.length === 29, `30d complete-day segment=${currentComplete.length}, expected 29`);
+  assert(prev30.length === currentComplete.length, `previousSeries length=${prev30.length}, expected ${currentComplete.length} (= current complete days)`);
+  assert(prev30[0].bucket === shiftDayLocal(today, -58), `previousSeries[0]=${prev30[0].bucket}, expected ${shiftDayLocal(today, -58)}`);
+  assert(prev30[prev30.length - 1].bucket === shiftDayLocal(today, -30), `previousSeries last=${prev30[prev30.length - 1].bucket}, expected ${shiftDayLocal(today, -30)}`);
+  assert(prev30[prev30.length - 1].bucket < currentComplete[0].bucket, 'the previous period must end the day before the current complete segment starts');
+  assert(prev30.every((bucket) => bucket.bucket !== today), 'previousSeries must never contain today');
+  for (let i = 1; i < prev30.length; i++) {
+    assert(prev30[i].bucket > prev30[i - 1].bucket, `previousSeries is not ascending at ${i}: ${prev30[i - 1].bucket} -> ${prev30[i].bucket}`);
+  }
+  let prevSum = 0;
+  for (const bucket of prev30) {
+    assert(typeof bucket.pageViews === 'number' && bucket.pageViews === 5, `previousSeries ${bucket.bucket} pageViews=${bucket.pageViews}, expected 5`);
+    assert(typeof bucket.visitorDays === 'number' && bucket.visitorDays === 5, `previousSeries ${bucket.bucket} visitorDays=${bucket.visitorDays}, expected 5`);
+    assert(bucket.complete === true, `previousSeries ${bucket.bucket} must be complete (finalized rollup day)`);
+    prevSum += bucket.pageViews;
+  }
+  assert(prevSum === expected.compare30d.baseline.numerator, `previousSeries sum=${prevSum}, expected ${expected.compare30d.baseline.numerator}`);
+  // baseline/delta 与 previousSeries 同源：baseline 必须等于同一序列的日均。
+  ratioClose(compared.compare.baseline, { numerator: prevSum, denominator: prev30.length }, 'compare baseline vs previousSeries');
+  assert(
+    Math.abs(compared.compare.delta - (compared.metrics.completeDayAverage - compared.compare.baseline)) < 1e-9,
+    `compare delta=${compared.compare.delta} must equal completeDayAverage-baseline`,
+  );
+  assert(compared.meta.previous !== null, '30d meta.previous must describe the comparable window');
+  assert(compared.meta.previous.fromDay === prev30[0].bucket, `meta.previous.fromDay=${compared.meta.previous.fromDay}, expected ${prev30[0].bucket}`);
+  assert(compared.meta.previous.toDay === prev30[prev30.length - 1].bucket, `meta.previous.toDay=${compared.meta.previous.toDay}, expected ${prev30[prev30.length - 1].bucket}`);
+
+  log('[api] previousSeries keeps a finalized zero-view day instead of dropping it');
+  // T-45 在上一周期内、当前 30d 窗口外：把它变成「已日结的真实零浏览日」。
+  const zeroDay = shiftDayLocal(today, -45);
+  const zeroed = apiJson(
+    await request(pb, 'POST', `/api/test/analytics-api/zero-day?day=${encodeURIComponent(zeroDay)}`),
+    'zero a previous-window day',
+  );
+  assert(zeroed.backedUp === 5, `zero-day backedUp=${zeroed.backedUp}, expected the 5 seeded rows`);
+  const afterZero = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'), '30d compare with a zero-view previous day');
+  const zeroBucket = afterZero.previousSeries.find((bucket) => bucket.bucket === zeroDay);
+  assert(zeroBucket, `previousSeries is missing the finalized zero-view day ${zeroDay}`);
+  assert(zeroBucket.pageViews === 0 && zeroBucket.visitorDays === 0, `zero day counts=${JSON.stringify(zeroBucket)}, expected 0/0`);
+  assert(zeroBucket.complete === true, 'a finalized zero-view day must be marked complete');
+  assert(afterZero.previousSeries.length === 29, `previousSeries length=${afterZero.previousSeries.length}, expected 29`);
+  assert(afterZero.metrics.pageViews === e30.pageViews, `the zeroed day is outside 30d: pageViews=${afterZero.metrics.pageViews}, expected ${e30.pageViews}`);
+  ratioClose(afterZero.compare.baseline, { numerator: 140, denominator: 29 }, 'baseline with a zero-view previous day');
+  ratioClose(afterZero.compare.delta, { numerator: 13, denominator: 29 }, 'delta with a zero-view previous day');
+  const restoredZero = apiJson(
+    await request(pb, 'POST', `/api/test/analytics-api/restore-zero-day?day=${encodeURIComponent(zeroDay)}`),
+    'restore the zeroed day',
+  );
+  assert(restoredZero.result.page_views === 5, `restored zero day views=${restoredZero.result.page_views}, expected 5`);
+  const afterZeroRestore = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'), '30d compare after restoring the zero day');
+  ratioClose(afterZeroRestore.compare.baseline, expected.compare30d.baseline, 'baseline after restoring the zero day');
+
+  log('[api] a missing finalization day in the previous window disables compare without zero fill');
+  const gapDay = shiftDayLocal(today, -40);
+  apiJson(
+    await request(pb, 'POST', `/api/test/analytics-api/drop-day?day=${encodeURIComponent(gapDay)}`),
+    'drop a previous-window finalization day',
+  );
+  const withPrevGap = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'), '30d compare with a previous-window gap');
+  assert(withPrevGap.previousSeries.length === 0, `previousSeries must be empty when the previous window has a gap, got ${JSON.stringify(withPrevGap.previousSeries)}`);
+  assert(withPrevGap.compare.available === false, `compare must be unavailable with a previous-window gap, got ${JSON.stringify(withPrevGap.compare)}`);
+  assert(withPrevGap.compare.baseline === null && withPrevGap.compare.delta === null, 'a missing previous day must not produce a baseline/delta');
+  assert(withPrevGap.compare.reason === 'PREVIOUS_WINDOW_NOT_COVERED', `compare reason=${withPrevGap.compare.reason}, expected PREVIOUS_WINDOW_NOT_COVERED`);
+  assert(withPrevGap.meta.previous === null, 'meta.previous must not describe a window that produced no baseline');
+  assert(withPrevGap.coverage.missingDays.length === 0, 'the previous-window gap must not be attributed to the current window');
+  assert(withPrevGap.metrics.pageViews === e30.pageViews, `current window pageViews=${withPrevGap.metrics.pageViews}, expected ${e30.pageViews}`);
+  assert(
+    withPrevGap.previousSeries.every((bucket) => bucket.bucket !== gapDay),
+    'a missing previous day must never be zero-filled into previousSeries',
+  );
+  apiJson(
+    await request(pb, 'POST', `/api/test/analytics-api/restore-day?day=${encodeURIComponent(gapDay)}`),
+    'restore the previous-window gap day',
+  );
+  const afterGapRestore = apiJson(await apiCall(pb, '/api/analytics/overview?range=30d&compare=previous'), '30d compare after restoring the previous-window gap');
+  ratioClose(afterGapRestore.compare.baseline, expected.compare30d.baseline, 'baseline after restoring the previous-window gap');
+  assert(afterGapRestore.previousSeries.length === 29, `previousSeries length after restore=${afterGapRestore.previousSeries.length}, expected 29`);
+
+  log('[api] 7d and filtered overviews expose the same previousSeries contract');
+  const compare7 = apiJson(await apiCall(pb, '/api/analytics/overview?range=7d&compare=previous'), '7d compare overview');
+  assert(compare7.previousSeries.length === 6, `7d previousSeries length=${compare7.previousSeries.length}, expected 6`);
+  assert(compare7.previousSeries[0].bucket === shiftDayLocal(today, -12), `7d previousSeries[0]=${compare7.previousSeries[0].bucket}, expected ${shiftDayLocal(today, -12)}`);
+  assert(compare7.previousSeries[5].bucket === shiftDayLocal(today, -7), `7d previousSeries last=${compare7.previousSeries[5].bucket}, expected ${shiftDayLocal(today, -7)}`);
+  let prev7Sum = 0;
+  for (const bucket of compare7.previousSeries) {
+    assert(bucket.complete === true, `7d previousSeries ${bucket.bucket} must be complete`);
+    prev7Sum += bucket.pageViews;
+  }
+  // T-7..T-12：i=7 多 2 行（P2/P3）、i=8 多 1 行（下架 P4）、i=10 多 7 行 → 40 次浏览。
+  assert(prev7Sum === 40, `7d previousSeries sum=${prev7Sum}, expected 40`);
+  ratioClose(compare7.compare.baseline, { numerator: prev7Sum, denominator: 6 }, '7d compare baseline vs previousSeries');
+  // 公开合法筛选（postId）走 raw，但上一周期仍必须是等长、complete 的真实序列。
+  const filteredCompare = apiJson(
+    await apiCall(pb, `/api/analytics/overview?range=30d&compare=previous&postId=${encodeURIComponent(posts.p1)}`),
+    '30d compare with a public post filter',
+  );
+  assert(filteredCompare.coverage.mode === 'raw', `filtered coverage.mode=${filteredCompare.coverage.mode}, expected raw`);
+  assert(filteredCompare.previousSeries.length === 29, `filtered previousSeries length=${filteredCompare.previousSeries.length}, expected 29`);
+  let filteredPrevSum = 0;
+  for (const bucket of filteredCompare.previousSeries) {
+    assert(bucket.complete === true, `filtered previousSeries ${bucket.bucket} must be complete (raw days are final inside retention)`);
+    filteredPrevSum += bucket.pageViews;
+  }
+  // 每天 4 行属于 P1（a/b/c mobile + d desktop）→ 29 × 4 = 116。
+  assert(filteredPrevSum === 116, `filtered previousSeries sum=${filteredPrevSum}, expected 116`);
+  ratioClose(filteredCompare.compare.baseline, { numerator: filteredPrevSum, denominator: 29 }, 'filtered compare baseline vs previousSeries');
 
   // ---------------------------------------------------------------- 设备分布（author+）
   log('[api] author overview exposes the device distribution, reader does not');

@@ -732,9 +732,13 @@ function collectDaily(plan, options) {
     return result;
   }
 
-  var rollupEnd = plan.effectiveEndDay && plan.effectiveEndDay <= endDay
-    ? plan.effectiveEndDay
-    : '';
+  // 读 rollup 的上界 = min(水位, 本次窗口终点)：上一周期窗口整体早于水位时，
+  // 水位比窗口终点更晚，不能因此把整段退回 raw 尾段（那会把已日结的 29 天误判
+  // 成「未日结」）。当前窗口的 endDay 恒等于 metricEndDay，故此处不改变既有行为。
+  var rollupEnd = '';
+  if (plan.effectiveEndDay) {
+    rollupEnd = plan.effectiveEndDay <= endDay ? plan.effectiveEndDay : endDay;
+  }
   var rollupMap = {};
   if (rollupEnd && rollupEnd >= startDay) {
     var rollupRows = rollupDailyTotals(dao, startDay, rollupEnd);
@@ -1227,8 +1231,22 @@ function metricsOf(plan, collected) {
   return metrics;
 }
 
-function previousWindowTotals(plan, filters) {
-  if (!plan.compareEligible || !time.isValidDay(plan.previousStartDay)) return null;
+// 上一周期取数（唯一入口）：previousSeries 与 compare.baseline/delta 必须来自
+// 同一份 collected，保证「边界 / 天数 / 计数」三者永远一致。
+//
+// 返回 { days, pageViews, series } 或 null。null 表示上一周期没有
+// 等长的「完整日终值」覆盖：
+//   * 水位内缺 daily 行（缺口）→ 绝不用 0 补齐，也不做「能拿几天算几天」的裁剪；
+//   * mixed 模式下水位之后的 raw 尾段（未日结）→ 不当终值参与等长比对；
+//   * 行数与自然日数不一致（防御）。
+// 调用方据此同时把 previousSeries 置空并把 compare.available 置 false，绝不出现
+// 「有序列没有基线」或「有基线没有序列」的半可用状态。
+function previousWindowOf(plan, filters) {
+  if (!plan.compareEligible) return null;
+  // 1y/all 的环比本就不提供（plan.compareEligible=false）；显式拒绝，避免月桶
+  // 被当成「等长日序列」返回。
+  if (plan.monthly) return null;
+  if (!time.isValidDay(plan.previousStartDay) || !time.isValidDay(plan.previousEndDay)) return null;
   var sourceMode = plan.mode === 'raw' ? 'raw' : 'mixed';
   var collected = collectDaily(plan, {
     startDay: plan.previousStartDay,
@@ -1236,15 +1254,23 @@ function previousWindowTotals(plan, filters) {
     sourceMode: sourceMode,
     filters: filters,
   });
-  if (!collected.rows.length) return null;
+  var days = daysBetween(plan.previousStartDay, plan.previousEndDay).length;
+  if (days === 0) return null;
   if (collected.missing.length > 0) return null;
+  if (collected.rows.length !== days) return null;
+  var series = buildPreviousSeries(plan, collected);
+  if (series.length !== days) return null;
+  for (var i = 0; i < series.length; i++) {
+    if (series[i].complete !== true) return null;
+  }
   return {
+    days: days,
     pageViews: sumField(collected.rows, 'pageViews'),
-    days: daysBetween(plan.previousStartDay, plan.previousEndDay).length,
+    series: series,
   };
 }
 
-function compareOf(plan, currentCompleteAverage, filters) {
+function compareOf(plan, currentCompleteAverage, previous) {
   var result = { available: false, baseline: null, delta: null, reason: null };
   if (!plan.compareRequested) return result;
   if (!plan.compareEligible) {
@@ -1253,7 +1279,6 @@ function compareOf(plan, currentCompleteAverage, filters) {
     else result.reason = 'PREVIOUS_WINDOW_OUTSIDE_RAW';
     return result;
   }
-  var previous = previousWindowTotals(plan, filters);
   if (!previous || previous.days === 0) {
     result.reason = 'PREVIOUS_WINDOW_NOT_COVERED';
     return result;
@@ -1309,6 +1334,37 @@ function buildSeries(plan, collected) {
   return series;
 }
 
+// 上一周期序列（previousSeries）：与 series 完全同形
+// {bucket, pageViews, visitorDays, complete}，窗口为
+// plan.previousStartDay..plan.previousEndDay —— 紧邻当前窗口的等长「完整自然日」
+// 区间，绝不包含今天（30d 含今天 → 当前完整日 29 天，上一周期也是 29 天，
+// T-58..T-30，末位紧邻当前完整段首日 T-29）。
+//
+// 口径与来源矩阵和 series 共用同一段 buildSeries 实现（不另写一套聚合）：
+//   * daily：零浏览日保留为显式 0 且 complete=true；缺口日不会出现在 collected.rows，
+//     因此绝不补 0；bucket 与当前序列同为 Asia/Shanghai 自然日 'YYYY-MM-DD'；
+//   * monthly（1y/all）：同样按 'YYYY-MM' 月桶聚合，只有月已结束且无缺月才 complete
+//     （1y/all 目前不提供环比，该分支由纯函数测试锁定桶规则）；
+//   * complete 的口径按来源真实标记：
+//       - mixed-daily：只有已日结（rollup）的日才是终值，水位之后的 raw 日一律 false
+//         （previousWindowOf 会因此判整段不可用，绝不把「未日结」冒充等长终值）；
+//       - raw：这一请求的筛选本来就没有 rollup 版本，且上一周期每一天都早于今天
+//         （previousEndDay <= today-2）并落在 raw 保留期内，原始记录即该日终值 → true。
+function buildPreviousSeries(plan, collected) {
+  var rows = collected && collected.rows ? collected.rows : [];
+  if (!rows.length) return [];
+  var series = buildSeries(plan, collected);
+  if (!plan.monthly && plan.mode === 'raw') {
+    for (var i = 0; i < series.length; i++) {
+      // 防御：bucket 一定是自然日；早于今天才算已结束的整天（raw 即终值）。
+      if (time.isValidDay(series[i].bucket)) {
+        series[i].complete = series[i].bucket < plan.today;
+      }
+    }
+  }
+  return series;
+}
+
 function buildPayload(query, plan, kind, scope) {
   var dao = $app.dao();
   var filters = query.filters || {};
@@ -1320,9 +1376,9 @@ function buildPayload(query, plan, kind, scope) {
       from: time.utcBoundary(plan.windowStartDay),
       toExclusive: time.utcBoundary(time.shiftDay(plan.windowEndDay, 1)),
       compare: query.compare === true,
-      previous: plan.compareEligible && plan.previousStartDay
-        ? { fromDay: plan.previousStartDay, toDay: plan.previousEndDay }
-        : null,
+      // meta.previous 在取到「等长完整日」上一周期后回填（见函数末尾）：
+      // 只有真的产生 baseline 时才给边界，绝不描述一个没有数据的窗口。
+      previous: null,
       timezone: TIMEZONE,
       generatedAt: new Date().toISOString(),
       filters: filters,
@@ -1347,6 +1403,8 @@ function buildPayload(query, plan, kind, scope) {
     metrics: emptyMetrics(),
     compare: { available: false, baseline: null, delta: null, reason: null },
     series: [],
+    // 上一周期逐日序列：与 series 同形、等长、同源；不可用时恒为 []（绝不伪造 0）。
+    previousSeries: [],
     countries: [],
     smallCountryCount: 0,
     geo: { status: 'empty' },
@@ -1515,7 +1573,17 @@ function buildPayload(query, plan, kind, scope) {
     }
   }
 
-  payload.compare = compareOf(plan, payload.metrics.completeDayAverage, filters);
+  // 上一周期只取一次数，previousSeries / compare.baseline+delta / meta.previous
+  // 三者共用同一份 collected：只要有一段不可用，三个字段一起变成「没有」，
+  // 绝不出现「有基线没序列」或「序列短一截」的半可用状态。
+  var previousWindow = plan.compareEligible ? previousWindowOf(plan, filters) : null;
+  payload.compare = compareOf(plan, payload.metrics.completeDayAverage, previousWindow);
+  payload.meta.previous = payload.compare.available
+    ? { fromDay: plan.previousStartDay, toDay: plan.previousEndDay }
+    : null;
+  payload.previousSeries = payload.compare.available && previousWindow
+    ? previousWindow.series
+    : [];
   return payload;
 }
 
@@ -1749,6 +1817,37 @@ function dataVersion(dao, plan) {
     parts.push('r' + (raw.length ? Number(raw[0].c) : 0));
   } catch (_) {
     parts.push('r?');
+  }
+  // 上一周期（compare）的数据同样必须纳入版本：补账 / 回填 / 重算只会改上一周期时，
+  // 旧条目会把错误的 baseline 与 previousSeries 继续发给调用方。只在真的要算环比
+  // 时多两次索引范围计数，未请求 compare 的请求完全不受影响。
+  if (plan.compareEligible
+    && time.isValidDay(plan.previousStartDay)
+    && time.isValidDay(plan.previousEndDay)) {
+    try {
+      var prevDaily = queryRows(
+        dao,
+        'SELECT COUNT(*) AS c, COALESCE(SUM(page_views), 0) AS s FROM analytics_daily'
+        + ' WHERE day >= {:fromDay} AND day <= {:toDay}',
+        { fromDay: plan.previousStartDay, toDay: plan.previousEndDay },
+        { c: 0, s: 0 },
+      );
+      parts.push('pd' + (prevDaily.length ? Number(prevDaily[0].c) : 0) + ':' + (prevDaily.length ? Number(prevDaily[0].s) : 0));
+    } catch (_) {
+      parts.push('pd?');
+    }
+    try {
+      var prevRaw = queryRows(
+        dao,
+        "SELECT COUNT(*) AS c FROM page_views WHERE event = 'pageview'"
+        + ' AND created >= {:from} AND created < {:to}',
+        dayBoundaries(plan.previousStartDay, plan.previousEndDay),
+        { c: 0 },
+      );
+      parts.push('pr' + (prevRaw.length ? Number(prevRaw[0].c) : 0));
+    } catch (_) {
+      parts.push('pr?');
+    }
   }
   return parts.join('|');
 }
@@ -2073,6 +2172,9 @@ module.exports = {
   csvLine: csvLine,
   buildCsv: buildCsv,
   publishedPostIndex: publishedPostIndex,
+  // previousSeries 的桶规则（日 / 月、complete 口径）是纯函数，Node 测试直接
+  // 用合成 collected 锁定；生产路径只经由 buildPayload 调用。
+  buildPreviousSeries: buildPreviousSeries,
   // 测试/诊断入口（生产路由只通过 overview/drilldown/exportCsv 访问）。
   _cacheStats: cacheStats,
   _resetAnalyticsCaches: resetAnalyticsCaches,
