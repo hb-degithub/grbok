@@ -23,7 +23,6 @@ import { getPocketBase } from '../pocketbase';
 import { getAdminClientSession, readAdminStepUp } from '../admin-step-up';
 import { getBrowserFingerprint } from '../security';
 import {
-  ANALYTICS_DEVICES,
   ANALYTICS_DIMENSIONS,
   ANALYTICS_FILTER_NAMES,
   ANALYTICS_RANGES,
@@ -33,6 +32,11 @@ import {
   DEFAULT_ANALYTICS_RANGE,
   MAX_ANALYTICS_LIMIT,
   MAX_ANALYTICS_PAGE,
+  createAnalyticsAbortError,
+  isAnalyticsCancellation,
+  isCountryRegionConsistent,
+  normalizeAnalyticsFilterValue,
+  withAnalyticsAbort,
   type AnalyticsCsvExport,
   type AnalyticsDimension,
   type AnalyticsDrilldown,
@@ -54,7 +58,6 @@ export type AnalyticsEndpoint = keyof typeof ANALYTICS_ENDPOINTS;
 
 const RANGE_VALUES: readonly string[] = ANALYTICS_RANGES;
 const DIMENSION_VALUES: readonly string[] = ANALYTICS_DIMENSIONS;
-const DEVICE_VALUES: readonly string[] = ANALYTICS_DEVICES;
 const FILTER_VALUES: readonly string[] = ANALYTICS_FILTER_NAMES;
 
 export interface AnalyticsRequestErrorOptions {
@@ -101,8 +104,8 @@ function invalid(code: AnalyticsErrorCode | string, detail: string): never {
   throw new AnalyticsRequestError(detail, { code, detail });
 }
 
-function isAbortError(err: unknown): boolean {
-  return !!err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError';
+function invalidFilter(detail: string): never {
+  invalid('INVALID_FILTER', detail);
 }
 
 function readString(source: unknown, key: string): string {
@@ -251,47 +254,37 @@ function readInteger(value: unknown, fallback: number): number {
   return value;
 }
 
-/** 逐项白名单 + 规范化；未知键/类型错误全部失败关闭（与服务端一致）。 */
+/**
+ * 逐项白名单 + 规范化；未知键/类型错误/非法值全部失败关闭（与服务端一致）。
+ *
+ * 校验规则与 hook 的 URL 解析共用 `normalizeAnalyticsFilterValue`：同一套口径
+ * 保证发出的请求不会因为「前端以为合法、后端 400」而变成错误态。
+ */
 export function normalizeAnalyticsFilters(filters: AnalyticsFilters | undefined): AnalyticsFilters {
   if (filters === undefined || filters === null) return {};
   if (typeof filters !== 'object' || Array.isArray(filters)) {
-    invalid('INVALID_FILTER', 'FILTERS_NOT_OBJECT');
+    invalidFilter('FILTERS_NOT_OBJECT');
   }
   const normalized: AnalyticsFilters = {};
   for (const key of Object.keys(filters)) {
-    if (!FILTER_VALUES.includes(key)) invalid('INVALID_FILTER', 'UNKNOWN_FILTER');
+    if (!FILTER_VALUES.includes(key)) invalidFilter('UNKNOWN_FILTER');
     const raw = (filters as Record<string, unknown>)[key];
     if (raw === undefined || raw === null) continue;
-    if (typeof raw !== 'string') invalid('INVALID_FILTER', 'FILTER_NOT_STRING');
+    if (typeof raw !== 'string') invalidFilter('FILTER_NOT_STRING');
     const value = raw.trim();
     if (!value) continue;
-    normalized[key as AnalyticsFilterName] = value;
+    const canonical = normalizeAnalyticsFilterValue(key as AnalyticsFilterName, value);
+    if (canonical === null) invalidFilter(`INVALID_${key.toUpperCase()}`);
+    normalized[key as AnalyticsFilterName] = canonical;
   }
 
   if (normalized.postId !== undefined && normalized.path !== undefined) {
-    invalid('INVALID_FILTER', 'POST_PATH_CONFLICT');
+    invalidFilter('POST_PATH_CONFLICT');
   }
-  if (normalized.country !== undefined) {
-    if (!/^[A-Za-z]{2}$/.test(normalized.country)) invalid('INVALID_FILTER', 'INVALID_COUNTRY');
-    normalized.country = normalized.country.toUpperCase();
-  }
-  if (normalized.region !== undefined) {
-    const match = /^([A-Za-z]{2})\|(.{1,32})$/.exec(normalized.region);
-    if (!match) invalid('INVALID_FILTER', 'INVALID_REGION');
-    normalized.region = `${match[1].toUpperCase()}|${match[2]}`;
-  }
-  if (normalized.device !== undefined) {
-    const device = normalized.device.toLowerCase();
-    if (!DEVICE_VALUES.includes(device)) invalid('INVALID_FILTER', 'INVALID_DEVICE');
-    normalized.device = device;
-  }
-  if (normalized.referrerOrigin !== undefined) {
-    try {
-      const origin = new URL(normalized.referrerOrigin);
-      if (!/^https?:$/.test(origin.protocol) || !origin.host) throw new Error('bad origin');
-    } catch {
-      invalid('INVALID_FILTER', 'INVALID_ORIGIN');
-    }
+  // country 与 region 同时出现时必须一致：region 汇总键是 country|region_code，
+  // 前缀冲突的行永远查不到，属于客户端参数错误（服务端 400），前端同样失败关闭。
+  if (!isCountryRegionConsistent(normalized)) {
+    invalidFilter('COUNTRY_REGION_MISMATCH');
   }
 
   // 稳定顺序：URL / 缓存键 / 测试断言都依赖固定顺序。
@@ -328,9 +321,12 @@ export function normalizeAnalyticsQuery(
   const filters = normalizeAnalyticsFilters(query.filters);
 
   if (query.compare !== undefined && typeof query.compare !== 'boolean') {
-    invalid('INVALID_FILTER', 'INVALID_COMPARE');
+    invalidFilter('INVALID_COMPARE');
   }
-  const compare = query.compare ?? DEFAULT_ANALYTICS_COMPARE;
+  // 环比是「展示上一周期」的额外计算：overview/drilldown 默认开启（产品口径），
+  // 导出默认关闭——导出只要当前窗口的聚合行，不为上一周期多算一遍
+  // （服务端 parseCompare 缺省同样是 false）。
+  const compare = query.compare ?? (endpoint === 'export' ? false : DEFAULT_ANALYTICS_COMPARE);
 
   const dimension = readDimension(query.dimension);
   if (endpoint === 'overview' && dimension !== undefined) {
@@ -386,6 +382,38 @@ export function analyticsQueryParams(
 
 export interface AnalyticsRequestOptions {
   signal?: AbortSignal;
+}
+
+/**
+ * 分析 GET 请求（overview / drilldown）。
+ *
+ * **不把调用方的 signal 传给 `pocketbase.send`**：pb-cache 对匿名 GET 做
+ * single-flight（同一 key 的并发调用共享一个底层 promise）。若把 signal 透传，
+ * 任何一个 consumer 取消都会连带拒绝其他 consumer，并把共享缓存写成失败。
+ * 这里改为在 service 层与「本次调用」race：取消只拒绝本次调用，底层请求
+ * 继续完成并照常回填缓存。
+ */
+function callAnalyticsApi<T>(
+  path: string,
+  signal: AbortSignal | undefined,
+  onRetryAfter: (seconds: number | null) => void,
+): Promise<T> {
+  if (signal?.aborted) return Promise.reject(createAnalyticsAbortError());
+  const pb = getPocketBase();
+  const shared = pb.send<T>(path, {
+    method: 'GET',
+    fetch: createRetryAfterFetch(onRetryAfter),
+  });
+  return withAnalyticsAbort(shared, signal);
+}
+
+/**
+ * 统一把失败收敛成 `AnalyticsRequestError`；真实取消（含 PB 的 isAbort /
+ * originalError AbortError）一律转成标准 AbortError，绝不落成 NETWORK 错误态。
+ */
+function toServiceError(err: unknown, retryAfterSeconds: number | null = null): never {
+  if (isAnalyticsCancellation(err)) throw createAnalyticsAbortError();
+  throw withRetryAfter(toAnalyticsRequestError(err), retryAfterSeconds);
 }
 
 function pathWithQuery(endpoint: AnalyticsEndpoint, params: URLSearchParams): string {
@@ -503,19 +531,17 @@ class AnalyticsService {
     options: AnalyticsRequestOptions = {},
   ): Promise<AnalyticsOverview> {
     const params = analyticsQueryParams(query, 'overview');
-    const pb = getPocketBase();
     let retryAfterSeconds: number | null = null;
     try {
-      return await pb.send<AnalyticsOverview>(pathWithQuery('overview', params), {
-        method: 'GET',
-        signal: options.signal,
-        fetch: createRetryAfterFetch((seconds) => {
+      return await callAnalyticsApi<AnalyticsOverview>(
+        pathWithQuery('overview', params),
+        options.signal,
+        (seconds) => {
           retryAfterSeconds = seconds;
-        }),
-      });
+        },
+      );
     } catch (err) {
-      if (isAbortError(err)) throw err;
-      throw withRetryAfter(toAnalyticsRequestError(err), retryAfterSeconds);
+      toServiceError(err, retryAfterSeconds);
     }
   }
 
@@ -525,19 +551,17 @@ class AnalyticsService {
     options: AnalyticsRequestOptions = {},
   ): Promise<AnalyticsDrilldown> {
     const params = analyticsQueryParams(query, 'drilldown');
-    const pb = getPocketBase();
     let retryAfterSeconds: number | null = null;
     try {
-      return await pb.send<AnalyticsDrilldown>(pathWithQuery('drilldown', params), {
-        method: 'GET',
-        signal: options.signal,
-        fetch: createRetryAfterFetch((seconds) => {
+      return await callAnalyticsApi<AnalyticsDrilldown>(
+        pathWithQuery('drilldown', params),
+        options.signal,
+        (seconds) => {
           retryAfterSeconds = seconds;
-        }),
-      });
+        },
+      );
     } catch (err) {
-      if (isAbortError(err)) throw err;
-      throw withRetryAfter(toAnalyticsRequestError(err), retryAfterSeconds);
+      toServiceError(err, retryAfterSeconds);
     }
   }
 
@@ -570,8 +594,7 @@ class AnalyticsService {
         signal: options.signal,
       });
     } catch (err) {
-      if (isAbortError(err)) throw err;
-      throw toAnalyticsRequestError(err);
+      toServiceError(err);
     }
 
     if (!response.ok) throw await toExportError(response);

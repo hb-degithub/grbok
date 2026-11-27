@@ -32,16 +32,34 @@ vi.mock('../../security', () => ({
 import { AnalyticsRequestError, analyticsService, parseRetryAfterSeconds } from '../analyticsService';
 import { isStepUpRequired } from '../../pb-error';
 import { notifyStepUpExpired } from '../../step-up-recovery';
-import type { AnalyticsOverview } from '../../analytics/types';
+import { isAnalyticsCancellation, type AnalyticsOverview } from '../../analytics/types';
 
 interface FakePb {
   sent: string[];
   calls: { path: string; options: Record<string, unknown> }[];
   reply: unknown;
   fail: unknown;
+  /** 覆盖 send 的返回（用于验证共享 promise / 延迟完成）。 */
+  impl: ((path: string, options: Record<string, unknown>) => Promise<unknown>) | null;
   baseUrl: string;
   authStore: { token: string };
   send: (path: string, options?: Record<string, unknown>) => Promise<unknown>;
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 function makeFakePb(): FakePb {
@@ -50,11 +68,13 @@ function makeFakePb(): FakePb {
     calls: [],
     reply: null,
     fail: null,
+    impl: null,
     baseUrl: 'http://localhost:8090',
     authStore: { token: 'token-abc' },
     send: (path, options = {}) => {
       fake.sent.push(path);
       fake.calls.push({ path, options });
+      if (fake.impl) return fake.impl(path, options);
       return fake.fail ? Promise.reject(fake.fail) : Promise.resolve(fake.reply);
     },
   };
@@ -127,17 +147,24 @@ describe('analyticsService · 请求编码与失败关闭', () => {
     vi.restoreAllMocks();
   });
 
-  it('保留 90d 并编码交叉筛选（空格编码为 +）', async () => {
+  it('保留 90d 并编码/规范化交叉筛选（特殊字符不被手工拼接）', async () => {
     const fake = pbState.client as FakePb;
     fake.reply = baseOverview;
 
-    await analyticsService.overview({ range: '90d', filters: { postId: 'p 1', country: 'CN' }, compare: true });
+    await analyticsService.overview({
+      range: '90d',
+      filters: { postId: 'p_1', country: 'cn', referrerOrigin: 'HTTPS://Ref.Example.COM/x?y=1' },
+      compare: true,
+    });
 
+    const query = sentQuery(fake);
     expect(fake.sent[0]).toContain('/api/analytics/overview?');
-    expect(fake.sent[0]).toContain('range=90d');
-    expect(fake.sent[0]).toContain('postId=p+1');
-    expect(fake.sent[0]).toContain('country=CN');
-    expect(fake.sent[0]).toContain('compare=previous');
+    expect(query).toContain('range=90d');
+    expect(query).toContain('postId=p_1');
+    expect(query).toContain('country=CN');
+    // origin 只保留 scheme://host（丢弃 path/query），scheme 小写、host 原样
+    expect(query).toContain('referrerOrigin=https%3A%2F%2FRef.Example.COM');
+    expect(query).toContain('compare=previous');
     expect(fake.calls[0]?.options.method).toBe('GET');
   });
 
@@ -209,14 +236,66 @@ describe('analyticsService · 请求编码与失败关闭', () => {
     });
   });
 
-  it('把 AbortSignal 透传给 PocketBase SDK', async () => {
+  it('取消只作用于本次调用：signal 不下传共享请求，底层 promise 继续完成', async () => {
     const fake = pbState.client as FakePb;
-    fake.reply = baseOverview;
+    const shared = deferred<AnalyticsOverview>();
+    fake.impl = () => shared.promise;
+
     const controller = new AbortController();
+    const pending = analyticsService.overview({}, { signal: controller.signal });
+    // pb-cache 的匿名 GET 是 single-flight：把 signal 传下去会连带拒绝别的 consumer。
+    expect(fake.calls[0]?.options.signal).toBeUndefined();
 
-    await analyticsService.overview({}, { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
 
-    expect(fake.calls[0]?.options.signal).toBe(controller.signal);
+    shared.resolve(baseOverview);
+    await expect(shared.promise).resolves.toEqual(baseOverview);
+  });
+
+  it('共享 promise 场景：一个 consumer abort 不会伤害另一个 consumer', async () => {
+    const fake = pbState.client as FakePb;
+    const shared = deferred<AnalyticsOverview>();
+    fake.impl = () => shared.promise;
+
+    const first = new AbortController();
+    const second = new AbortController();
+    const a = analyticsService.overview({}, { signal: first.signal });
+    const b = analyticsService.overview({}, { signal: second.signal });
+
+    first.abort();
+    await expect(a).rejects.toMatchObject({ name: 'AbortError' });
+    shared.resolve(baseOverview);
+
+    await expect(b).resolves.toEqual(baseOverview);
+    expect(second.signal.aborted).toBe(false);
+    expect(fake.calls.every((call) => call.options.signal === undefined)).toBe(true);
+  });
+
+  it('已经中止的 signal 在发请求前就失败关闭', async () => {
+    const fake = pbState.client as FakePb;
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(analyticsService.overview({}, { signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it.each([
+    ['isAbort=true（ClientResponseError）', { isAbort: true, name: 'ClientResponseError 0', status: 0 }],
+    ['name=AbortError（fetch / DOMException）', { name: 'AbortError' }],
+    ['originalError.name=AbortError（SDK 包装）', { name: 'ClientResponseError 0', originalError: { name: 'AbortError' } }],
+  ])('PB 取消形状 %s 识别为取消，而不是 NETWORK 错误', async (_label, shape) => {
+    const fake = pbState.client as FakePb;
+    fake.fail = shape;
+
+    const error = await analyticsService.overview().catch((err) => err);
+
+    expect(isAnalyticsCancellation(error)).toBe(true);
+    expect(error).not.toBeInstanceOf(AnalyticsRequestError);
+    expect(error.code).toBeUndefined();
   });
 
   it('null 指标原样返回，不转成 0', async () => {
@@ -567,5 +646,123 @@ describe('analyticsService.exportCsv · raw fetch 鉴权与响应头', () => {
       analyticsService.exportCsv({ dimension: 'path', filters: { postId: 'p1' } }),
     ).rejects.toMatchObject({ code: 'INVALID_FILTER', detail: 'DIMENSION_FILTER_CONFLICT' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('analyticsService · 筛选值镜像后端校验（不发必然 400 的请求）', () => {
+  beforeEach(() => {
+    pbState.client = makeFakePb();
+    stepUpState.value = null;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['postId 含空格', { postId: 'p 1' }],
+    ['postId 超长', { postId: 'a'.repeat(65) }],
+    ['postId 含非法字符', { postId: 'p/1' }],
+    ['path 不以 / 开头', { path: 'about' }],
+    ['path 以 // 开头', { path: '//evil.example' }],
+    ['path 含 ..', { path: '/a/../b' }],
+    ['path 含反斜杠', { path: '/a\\b' }],
+    ['path 含空格', { path: '/a b' }],
+    ['path 非法 %XX', { path: '/100%' }],
+    ['path 超过 200 字符', { path: `/a${'b'.repeat(200)}` }],
+    ['origin 带 userinfo', { referrerOrigin: 'https://user@example.com' }],
+    ['origin 协议不支持', { referrerOrigin: 'ftp://example.com' }],
+    ['origin 带控制字符', { referrerOrigin: 'https://exa\u0000mple.com' }],
+    ['region 缺 country 前缀', { region: 'beijing' }],
+    ['region 字符集非法', { region: 'CN|bei/jing' }],
+    ['region 超过 32 字符', { region: `CN|${'a'.repeat(33)}` }],
+    ['country/region 不一致', { country: 'US', region: 'CN|beijing' }],
+    ['device 非白名单', { device: 'console' }],
+  ] as const)('非法筛选（%s）失败关闭且不发请求', async (_label, filters) => {
+    const fake = pbState.client as FakePb;
+
+    const error = await analyticsService.overview({ filters }).catch((err) => err);
+
+    expect(error).toBeInstanceOf(AnalyticsRequestError);
+    expect(error.code).toBe('INVALID_FILTER');
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it('合法筛选规范化：country/region 大写、device 小写、path 保留中文与合法 %XX', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+
+    await analyticsService.drilldown({
+      dimension: 'path',
+      filters: {
+        country: 'cn',
+        region: 'cn|beijing',
+        device: 'MOBILE',
+        path: '/posts/中文/a%20b',
+      },
+    });
+
+    const query = sentQuery(fake);
+    expect(query).toContain('country=CN');
+    expect(query).toContain('region=CN%7Cbeijing');
+    expect(query).toContain('device=mobile');
+    expect(query).toContain('path=%2Fposts%2F%E4%B8%AD%E6%96%87%2Fa%2520b');
+  });
+
+  it('合法 origin 只保留 scheme://host（丢弃 path/query/fragment）', async () => {
+    const fake = pbState.client as FakePb;
+    fake.reply = baseOverview;
+
+    await analyticsService.overview({ filters: { referrerOrigin: 'HTTPS://Ref.Example.COM/x?y=1#z' } });
+
+    expect(sentQuery(fake)).toContain('referrerOrigin=https%3A%2F%2FRef.Example.COM');
+  });
+});
+
+describe('analyticsService · 导出与下钻契约补充', () => {
+  beforeEach(() => {
+    pbState.client = makeFakePb();
+    stepUpState.value = null;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('导出默认不请求上一周期（compare 缺省 false），显式 true 才带 compare=previous', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:x'), configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: (name: string) => (name.toLowerCase() === 'x-exported-rows' ? '1' : null) },
+      text: async () => '',
+      blob: async () => new Blob(['a']),
+    });
+
+    await analyticsService.exportCsv({ dimension: 'country' });
+    expect(String(fetchMock.mock.calls[0]?.[0])).not.toContain('compare=');
+
+    await analyticsService.exportCsv({ dimension: 'country', compare: true });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('compare=previous');
+  });
+
+  it('drilldown 保留 topDevices（非公开范围真实返回设备分布）', async () => {
+    const fake = pbState.client as FakePb;
+    const topDevices = [{ key: 'mobile', views: 12, visitorDays: 9 }];
+    fake.reply = {
+      ...baseOverview,
+      topDevices,
+      items: [],
+      pagination: { total: 0, page: 1, limit: 20, totalPages: 0 },
+    };
+
+    const result = await analyticsService.drilldown({ dimension: 'device' });
+
+    expect(result.topDevices).toEqual(topDevices);
   });
 });

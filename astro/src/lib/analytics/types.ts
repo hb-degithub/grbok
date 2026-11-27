@@ -217,7 +217,13 @@ export interface AnalyticsOverview {
   topDevices: AnalyticsDeviceRankingItem[] | null;
 }
 
-export interface AnalyticsDrilldown extends Omit<AnalyticsOverview, 'topDevices'> {
+/**
+ * 下钻响应：与 overview 同形，额外带 `items` / `pagination`。
+ *
+ * 服务端 drilldown（admin/step-up）同样会返回 `topDevices`（非公开范围是数组，
+ * 公开范围才是 null），因此这里**不能** Omit 掉该字段，否则 UI 拿不到设备分布。
+ */
+export interface AnalyticsDrilldown extends AnalyticsOverview {
   items: AnalyticsDrilldownItem[];
   pagination: AnalyticsPagination;
 }
@@ -271,7 +277,7 @@ export interface AnalyticsErrorBody {
   message?: string;
 }
 
-/** URL 中被丢弃的参数（非法白名单值 / 公开范围不应出现的参数）。 */
+/** URL 中被丢弃的参数（非法白名单值 / 公开范围不应出现的参数 / 被拒绝的 setter 入参）。 */
 export interface AnalyticsUrlIssue {
   param: string;
   value: string;
@@ -280,4 +286,162 @@ export interface AnalyticsUrlIssue {
    * 'ROLE_FILTER_IGNORED' | 'ADMIN_ONLY_PARAM' | ...
    */
   code: string;
+}
+
+// ---------------------------------------------------------------------------
+// 筛选值规范化 —— 与 pb_hooks/lib/analytics_contract.js 逐条镜像
+//
+// 后端的失败关闭规则（postId 字符集/长度、path 的 `/` 开头且无 `..`/反斜杠/
+// 非法 `%XX`、origin 只保留 scheme://host 且无 userinfo/控制字符、region 的
+// country|code 形式与字符集、country 与 region 必须一致）在这里同步一份：
+// 非法值在「解析 URL」阶段就会被丢弃并记录 issue，绝不发一个必然 400 的请求。
+// ---------------------------------------------------------------------------
+
+export const MAX_ANALYTICS_POST_ID = 64;
+export const MAX_ANALYTICS_PATH = 200;
+export const MAX_ANALYTICS_ORIGIN = 500;
+export const MAX_ANALYTICS_REGION = 32;
+
+const POST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+// 与 stats_lib.js 的 PATH_ALLOWED_PATTERN / PATH_BAD_ESCAPE_PATTERN 逐字一致。
+const PATH_ALLOWED_PATTERN = /^[A-Za-z0-9\-._~!$&'()*+,;=:@/%?#\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+$/;
+const PATH_BAD_ESCAPE_PATTERN = /%(?![0-9A-Fa-f]{2})/;
+// 与 analytics_contract.normalizeOrigin 一致：只保留 scheme://host。
+const ORIGIN_PATTERN = /^(https?):\/\/([^/?#\\\s]+)(?:[/?#]|$)/i;
+const REGION_PART_PATTERN = /^[A-Za-z0-9_.\-\u4e00-\u9fff]+$/;
+const COUNTRY_PATTERN = /^[A-Za-z]{2}$/;
+const CONTROL_CHARS_PATTERN = /[\u0000-\u001f\u007f]/;
+
+/** path 筛选口径：`/` 开头、≤200、无 `..`、无反斜杠、无 `//` 开头、字符合集与 `%XX` 合法。 */
+export function isValidAnalyticsPath(value: string): boolean {
+  if (typeof value !== 'string') return false;
+  if (value.length === 0 || value.length > MAX_ANALYTICS_PATH) return false;
+  if (value.charAt(0) !== '/' || value.indexOf('//') === 0) return false;
+  if (value.indexOf('..') !== -1 || value.indexOf('\\') !== -1) return false;
+  if (!PATH_ALLOWED_PATTERN.test(value)) return false;
+  if (PATH_BAD_ESCAPE_PATTERN.test(value)) return false;
+  return true;
+}
+
+/** origin 只接受 scheme://host（丢弃 path/query/fragment），scheme 小写、host 原样。 */
+export function normalizeAnalyticsOrigin(value: string): string | null {
+  if (typeof value !== 'string') return null;
+  const source = value.trim();
+  if (!source) return null;
+  if (CONTROL_CHARS_PATTERN.test(source)) return null;
+  const match = ORIGIN_PATTERN.exec(source);
+  if (!match || !match[2] || match[2].indexOf('@') !== -1) return null;
+  const origin = `${match[1].toLowerCase()}://${match[2]}`;
+  return origin.length <= MAX_ANALYTICS_ORIGIN ? origin : null;
+}
+
+/** region 只接受汇总键 `country|region_code`（如 `CN|beijing`），country 大写。 */
+export function normalizeAnalyticsRegion(value: string): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text) return null;
+  const pipe = text.indexOf('|');
+  if (pipe === -1) return null;
+  const country = text.slice(0, pipe);
+  const region = text.slice(pipe + 1);
+  if (!COUNTRY_PATTERN.test(country)) return null;
+  if (region.length === 0 || region.length > MAX_ANALYTICS_REGION) return null;
+  if (!REGION_PART_PATTERN.test(region)) return null;
+  return `${country.toUpperCase()}|${region}`;
+}
+
+/**
+ * 单个筛选值规范化；`null` 表示非法（调用方必须丢弃/失败关闭）。
+ *
+ * service 与 hook 共用：URL 解析出来的值、请求里发出的值、URL 回写的值三处同源，
+ * 因此 meta.filters 与前端 state 天然一致。
+ */
+export function normalizeAnalyticsFilterValue(name: AnalyticsFilterName, value: string): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text) return null;
+  switch (name) {
+    case 'postId':
+      return POST_ID_PATTERN.test(text) ? text : null;
+    case 'path':
+      return isValidAnalyticsPath(text) ? text : null;
+    case 'referrerOrigin':
+      return normalizeAnalyticsOrigin(text);
+    case 'country':
+      return COUNTRY_PATTERN.test(text) ? text.toUpperCase() : null;
+    case 'region':
+      return normalizeAnalyticsRegion(text);
+    case 'device': {
+      const device = text.toLowerCase();
+      return (ANALYTICS_DEVICES as readonly string[]).includes(device) ? device : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** country 与 region 同时存在时必须一致（region 以 `country|` 开头）。 */
+export function isCountryRegionConsistent(filters: AnalyticsFilters): boolean {
+  if (filters.country === undefined || filters.region === undefined) return true;
+  return filters.region.indexOf(`${filters.country}|`) === 0;
+}
+
+/**
+ * 识别「取消」而不是「网络失败」。
+ *
+ * PocketBase SDK 的 `ClientResponseError` 用 `isAbort` 表示取消；
+ * 浏览器 `fetch` / `DOMException` 用 `name === 'AbortError'`；
+ * SDK 包装后原始错误挂在 `originalError` 上。三种形状都必须当作取消。
+ */
+export function isAnalyticsCancellation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as Record<string, unknown>;
+  if (record.isAbort === true) return true;
+  if (record.name === 'AbortError') return true;
+  const original = record.originalError;
+  if (original && typeof original === 'object' && (original as Record<string, unknown>).name === 'AbortError') {
+    return true;
+  }
+  return false;
+}
+
+/** 统一取消错误：`name` 固定为 AbortError，调用方只需认这一种形状。 */
+export function createAnalyticsAbortError(): Error {
+  const error = new Error('The operation was aborted.');
+  error.name = 'AbortError';
+  return error;
+}
+
+/**
+ * 把共享 promise 与「本次调用」的 signal 做 race。
+ *
+ * 不能把 signal 传给 pb-cache 的底层 single-flight 请求：同一个 key 的匿名 GET
+ * 共享一个 promise，任何一个 consumer 的 abort 都会连带拒绝其他 consumer，
+ * 并且会让共享缓存 promise 变成失败。这里只拒绝本次调用，底层请求继续完成
+ * （成功时照常回填缓存，供后续 consumer 复用）。
+ */
+export function withAnalyticsAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    // 底层 promise 仍会 settle；挂一个空 handler，避免未处理的 rejection。
+    promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    return Promise.reject(createAnalyticsAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAnalyticsAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }

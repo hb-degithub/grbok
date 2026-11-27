@@ -1,4 +1,5 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -27,6 +28,7 @@ import type {
   AnalyticsFilters,
   AnalyticsMetrics,
   AnalyticsOverview,
+  AnalyticsScope,
 } from '../../../lib/analytics/types';
 
 const baseMetrics: AnalyticsMetrics = {
@@ -621,5 +623,240 @@ describe('useAnalytics · 维度与筛选契约（服务端 DIMENSION_FILTER_CON
     expect(result.current.overviewError?.detail).toBe('RANGE_ALL_REQUIRES_SOURCE_MIN_DAY');
     expect(result.current.overview).toBeNull();
     expect(service.overview).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useAnalytics · URL 筛选镜像后端校验', () => {
+  it.each([
+    ['postId', 'postId=p%2F1'],
+    ['postId', 'postId=' + 'a'.repeat(65)],
+    ['path', 'path=about'],
+    ['path', 'path=%2Fa%2F..%2Fb'],
+    ['path', 'path=%2Fa%5Cb'],
+    ['path', 'path=%2Fa%25'],
+    ['referrerOrigin', 'referrerOrigin=https%3A%2F%2Fuser%40example.com'],
+    ['country', 'country=U1'],
+    ['region', 'region=CN%7Cbei%2Fjing'],
+    ['device', 'device=console'],
+  ])('非法 %s 参数被丢弃、记录 issue，且不写回 URL', async (param, queryPart) => {
+    window.history.replaceState(null, '', `/admin/insights?${queryPart}`);
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    expect(result.current.query.filters[param as keyof AnalyticsFilters]).toBeUndefined();
+    expect(result.current.urlIssues).toContainEqual(
+      expect.objectContaining({ param, code: 'INVALID_FILTER' }),
+    );
+    expect(window.location.search).toBe('');
+  });
+
+  it('合法筛选规范化：state / 请求 / URL 与后端 meta 同口径', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/admin/insights?country=cn&region=cn%7Cbeijing&device=MOBILE&referrerOrigin=HTTPS%3A%2F%2FRef.Example.COM%2Fx%3Fy%3D1&path=%2Fposts%2F%E4%B8%AD%E6%96%87',
+    );
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    const filters: AnalyticsFilters = {
+      path: '/posts/中文',
+      referrerOrigin: 'https://Ref.Example.COM',
+      country: 'CN',
+      region: 'CN|beijing',
+      device: 'mobile',
+    };
+    expect(result.current.query.filters).toEqual(filters);
+    // path 筛选未显式写 dimension 时推导为 path 维度（与服务端互斥分区一致）
+    expect(result.current.query.dimension).toBe('path');
+    expect(service.drilldown).toHaveBeenCalledWith(
+      expect.objectContaining({ filters, dimension: 'path' }),
+      signalMatcher,
+    );
+
+    const search = window.location.search;
+    expect(search).toContain('path=%2Fposts%2F%E4%B8%AD%E6%96%87');
+    expect(search).toContain('referrerOrigin=https%3A%2F%2FRef.Example.COM');
+    expect(search).toContain('country=CN');
+    expect(search).toContain('region=CN%7Cbeijing');
+    expect(search).toContain('device=mobile');
+    expect(search).toContain('dimension=path');
+  });
+
+  it('country 与 region 不一致时丢弃 region，不发出必然 400 的请求', async () => {
+    window.history.replaceState(null, '', '/admin/insights?country=US&region=CN%7Cbeijing');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    expect(result.current.query.filters).toEqual({ country: 'US' });
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'region',
+      value: 'CN|beijing',
+      code: 'INVALID_FILTER',
+    });
+    expect(service.drilldown).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: { country: 'US' } }),
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?country=US');
+  });
+
+  it('清除非法条件后旧 issue 清空', async () => {
+    window.history.replaceState(null, '', '/stats?range=999d&path=%2Fa%2F..%2Fb');
+    service.overview.mockResolvedValue(overviewFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(result.current.urlIssues.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      result.current.clearFilters();
+    });
+    await waitFor(() => expect(result.current.urlIssues).toHaveLength(0));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(window.location.search).toBe('');
+  });
+});
+
+describe('useAnalytics · scope 切换与首屏稳定性', () => {
+  it('admin → public 重新解析 URL：管理筛选被丢弃、公开请求不带管理参数；切回 admin 恢复默认 post 维度', async () => {
+    window.history.replaceState(null, '', '/admin/insights?country=CN&range=90d');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result, rerender } = renderHook(
+      ({ scope }: { scope: AnalyticsScope }) => useAnalytics({ scope }),
+      { initialProps: { scope: 'admin' as AnalyticsScope } },
+    );
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(result.current.query.filters).toEqual({ country: 'CN' });
+
+    rerender({ scope: 'public' });
+    await waitFor(() => expect(result.current.query.filters).toEqual({}));
+    expect(result.current.query.dimension).toBeUndefined();
+    expect(result.current.query.filters.country).toBeUndefined();
+    expect(result.current.urlIssues).toContainEqual(
+      expect.objectContaining({ param: 'country', code: 'ROLE_FILTER_IGNORED' }),
+    );
+    expect(service.overview).toHaveBeenLastCalledWith(
+      { range: '90d', filters: {}, compare: true },
+      signalMatcher,
+    );
+    expect(window.location.search).toBe('?range=90d');
+
+    rerender({ scope: 'admin' });
+    await waitFor(() => expect(result.current.query.dimension).toBe('post'));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    expect(result.current.query.filters).toEqual({});
+  });
+
+  it('scope 切换后即使筛选未变也必须为新 scope 重新取数（不能卡在 loading）', async () => {
+    window.history.replaceState(null, '', '/insights');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result, rerender } = renderHook(
+      ({ scope }: { scope: AnalyticsScope }) => useAnalytics({ scope }),
+      { initialProps: { scope: 'admin' as AnalyticsScope } },
+    );
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    const adminCalls = service.overview.mock.calls.length;
+
+    rerender({ scope: 'public' });
+    await waitFor(() => expect(service.overview.mock.calls.length).toBe(adminCalls + 1));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+    expect(result.current.overview).not.toBeNull();
+  });
+
+  it('SSR 首屏使用稳定默认值、渲染期不读 window（避免 hydration mismatch）', () => {
+    window.history.replaceState(null, '', '/stats?range=90d&path=%2Fabout');
+
+    function HydrationProbe({ scope }: { scope: AnalyticsScope }) {
+      const { query, overviewStatus } = useAnalytics({ scope });
+      return <span>{`${query.range}|${JSON.stringify(query.filters)}|${overviewStatus}`}</span>;
+    }
+
+    const html = renderToString(<HydrationProbe scope="public" />);
+
+    expect(html).toContain('30d');
+    expect(html).toContain('{}');
+    expect(html).toContain('loading');
+    expect(html).not.toContain('90d');
+  });
+
+  it('Drilldown DTO 保留 topDevices（类型与运行时都不省略）', () => {
+    const fixture = drilldownFixture();
+    expect(fixture.topDevices).toBeNull();
+  });
+});
+
+describe('useAnalytics · 取消与非法 setter', () => {
+  it('setLimit 非法值（<1）记录 issue 并保持原值，而不是静默改成 1', async () => {
+    window.history.replaceState(null, '', '/admin/insights');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+
+    act(() => result.current.setLimit(0));
+    expect(result.current.query.limit).toBe(20);
+    expect(result.current.urlIssues).toContainEqual({
+      param: 'limit',
+      value: '0',
+      code: 'INVALID_FILTER',
+    });
+
+    act(() => result.current.setLimit(500));
+    await waitFor(() => expect(result.current.query.limit).toBe(100));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+  });
+
+  it('PB 取消形状（isAbort）不落成 NETWORK 错误态，也不 setState', async () => {
+    window.history.replaceState(null, '', '/stats');
+    service.overview.mockRejectedValue({ isAbort: true, name: 'ClientResponseError 0', status: 0 });
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(service.overview).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.overviewStatus).toBe('loading');
+    expect(result.current.overviewError).toBeNull();
+  });
+
+  it('卸载后晚到的响应不得 setState（无 act 警告）', async () => {
+    window.history.replaceState(null, '', '/stats');
+    const pending = deferred<AnalyticsOverview>();
+    service.overview.mockReturnValue(pending.promise);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { unmount } = renderHook(() => useAnalytics({ scope: 'public' }));
+    await waitFor(() => expect(service.overview).toHaveBeenCalledTimes(1));
+    expect(pending).toBeDefined();
+    unmount();
+
+    await act(async () => {
+      pending.resolve(overviewFixture());
+      await pending.promise;
+      await Promise.resolve();
+    });
+
+    const actWarnings = consoleError.mock.calls.filter((call) =>
+      String(call[0]).includes('not wrapped in act'),
+    );
+    expect(actWarnings).toHaveLength(0);
+    consoleError.mockRestore();
   });
 });
