@@ -66,6 +66,7 @@ describe('echarts-core', () => {
     document.documentElement.style.removeProperty('--sf-accent');
     document.documentElement.style.removeProperty('--sf-ink');
     document.documentElement.style.removeProperty('--sf-ink-2');
+    document.documentElement.style.removeProperty('--sf-unrelated');
   });
 
   afterEach(() => {
@@ -127,20 +128,26 @@ describe('echarts-core', () => {
     expect(themed.ink).toBe('#abcdef');
     // ink2 / ink3 的变量名带连字符，必须显式映射而不是机械 kebab。
     expect(themed.ink2).toBe('#112233');
+    // 画布字体必须有值：ECharts 不继承页面 font-family。
+    expect(themed.mono).toBeTruthy();
   });
 
-  it('notifies theme listeners on root class changes and unsubscribes', async () => {
+  it('notifies theme listeners only when resolved tokens actually change', async () => {
     const listener = vi.fn();
     const stop = watchTheme(listener);
 
-    document.documentElement.classList.add('dark');
-    await vi.waitFor(() => expect(listener).toHaveBeenCalled());
-
-    stop();
-    listener.mockClear();
-    document.documentElement.classList.remove('dark');
+    // 无关的根元素 style 变化（滚动进度、调试样式等）不应触发重画。
+    document.documentElement.style.setProperty('--sf-unrelated', '1');
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(listener).not.toHaveBeenCalled();
+
+    document.documentElement.style.setProperty('--sf-accent', '#ff0000');
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
+
+    stop();
+    document.documentElement.style.setProperty('--sf-accent', '#00ff00');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('detects reduced motion without throwing outside a browser', () => {

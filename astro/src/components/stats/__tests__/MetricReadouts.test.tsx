@@ -118,6 +118,19 @@ describe('MetricReadouts', () => {
     render(<MetricReadouts metrics={metrics} compare={unavailableCompare} coverage={coverage} />);
     expect(screen.getByText('近 30 天浏览量')).toBeTruthy();
   });
+
+  it('uses a unique heading id per instance instead of a fixed id', () => {
+    const { container } = render(
+      <>
+        <MetricReadouts metrics={metrics} compare={unavailableCompare} coverage={coverage} />
+        <MetricReadouts metrics={metrics} compare={unavailableCompare} coverage={coverage} />
+      </>,
+    );
+    const ids = Array.from(container.querySelectorAll('[id]')).map((node) => node.id);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).not.toContain('metric-readouts-heading');
+  });
 });
 
 describe('RankedBreakdown', () => {
@@ -170,5 +183,45 @@ describe('RankedBreakdown', () => {
   it('keeps an explicit empty state', () => {
     render(<RankedBreakdown title="访问来源" items={[]} emptyText="当前范围暂无来源数据" />);
     expect(screen.getByText('当前范围暂无来源数据')).toBeTruthy();
+  });
+
+  it('describes mixed level and numeric rows from the actual data', () => {
+    render(
+      <RankedBreakdown
+        title="国家 / 地区"
+        items={[
+          { key: 'CN', label: '中国', level: 'high' },
+          { key: 'US', label: '美国', value: 9 },
+        ]}
+      />,
+    );
+    // 混合数据不能笼统说“只有热度等级”，也不能漏掉缺失值说明。
+    expect(screen.getByText(/带热度等级的条目只展示档位/)).toBeTruthy();
+    expect(screen.getByText(/缺失值显示/)).toBeTruthy();
+    expect(screen.getByText('热度：高')).toBeTruthy();
+    expect(screen.getByText('9')).toBeTruthy();
+  });
+
+  it('keeps the ordinal readable for screen readers without fake roles', () => {
+    const { container } = render(
+      <RankedBreakdown
+        title="热门内容"
+        items={[
+          { key: 'p1', label: '文章一', value: 12 },
+          { key: 'p2', label: '文章二', value: 8 },
+        ]}
+      />,
+    );
+    expect(screen.getByText('第 1 名，')).toBeTruthy();
+    expect(screen.getByText('第 2 名，')).toBeTruthy();
+    expect(screen.getAllByText('次浏览').length).toBeGreaterThanOrEqual(2);
+    // 无 role 的 span 不挂 aria-label：读屏不会读它，只会污染可访问性树。
+    expect(container.querySelectorAll('span[aria-label]')).toHaveLength(0);
+  });
+
+  it('exposes a readable status while loading', () => {
+    render(<RankedBreakdown title="访问来源" items={[]} loading />);
+    expect(screen.getByRole('status').textContent).toContain('正在加载排行数据');
+    expect(screen.queryByText('当前范围暂无数据')).toBeNull();
   });
 });
