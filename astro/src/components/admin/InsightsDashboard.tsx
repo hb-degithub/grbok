@@ -43,7 +43,8 @@ import ExportPanel from './analytics/ExportPanel';
  *      country / region / device / dimension / page，也不会打需要 step-up 的
  *      drilldown，管理数据在传输层就够不到；
  *    - admin / super_admin 用 `scope: 'admin'`：canonical URL 显式 `compare=1/0`，
- *      交叉筛选与对象下钻渲染成 Task 10/11 的入口（服务端仍然强制 step-up）。
+ *      交叉筛选、对象下钻与 CSV 导出都是已实现能力（下钻 / 导出仍由服务端强制
+ *      step-up 二次验证）。
  *    页面本身 `requiredRole="author"`，作者保留总览阅读权限。
  *
  * 2. **URL 是唯一事实来源**：筛选组件发出完整、已净化的查询，这里只做「与当前
@@ -58,9 +59,9 @@ import ExportPanel from './analytics/ExportPanel';
  *    激活态写进 URL（`dimension` + 筛选），刷新 / 后退 / 复制链接都能恢复；
  *    「退出维度分析 / 清除全部筛选」回到 idle 并停止请求。
  *
- * 未完成能力显式占位而不是伪造：CSV 导出由 <ExportPanel> 独立完成，
+ * CSV 导出是真实能力，不是占位：由 <ExportPanel> 独立完成，
  * 只对 admin / super_admin 挂载；它使用当前 query 的维度与筛选，不复用页面
- * 上的 overview / drilldown 分页数据。 */
+ * 上的 overview / drilldown 分页数据；导出窗口以服务端 CSV 为权威。 */
 
 const PANEL = 'min-w-0 overflow-hidden rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]';
 const NOTE =
@@ -224,7 +225,7 @@ function WorkbenchSkeleton() {
 }
 
 /**
- * 维度分析区（Task 10）。
+ * 维度分析区（交叉筛选 + 对象下钻，均为已实现能力）。
  *
  * - **首屏不取数**：`drilldownActive === false` 时只显示入口与说明，
  *   DimensionExplorer 不请求、不弹 step-up；
@@ -637,8 +638,12 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
       ) : null}
 
       {/* 导出只对 admin / super_admin 挂载；面板自己只信 URL query，
-          不复用上面的 overview / drilldown 分页结果。 */}
-      {canDrilldown ? <ExportPanel query={query} coverage={coverage} /> : null}
+          不复用上面的 overview / drilldown 分页结果。`coverageRange` 是产生
+          coverage 的 overview 查询范围：加载新范围时它仍是旧值，面板据此拒绝
+          「新 range + 旧窗口」，导出窗口最终以服务端 CSV 为准。 */}
+      {canDrilldown ? (
+        <ExportPanel query={query} coverage={coverage} coverageRange={dataRange ?? null} />
+      ) : null}
 
       {loading ? (
         <RankingsSkeleton />

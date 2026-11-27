@@ -18,7 +18,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
  * 5. **下载生命周期**：成功才创建并 revoke Object URL；失败 / 403 / 预览中
  *    筛选变化都不触发下载；
  * 6. **诚实计数**：rows 只来自响应头；缺失时显示「不可用」而不是 0；
- *    truncated 可见；1y/all 的 POLICY_LIMITED 0 行不能被说成成功导出。
+ *    truncated 可见；1y/all 的受限原因按「有没有生效筛选」区分——
+ *    带筛选是 CROSS_FILTER_REQUIRES_RAW（该筛选超出 90 天原始事件保留期），
+ *    无筛选是 POLICY_LIMITED；证据不足/矛盾时只说中性「历史导出受限」，
+ *    三种都不算成功导出，也都不建议「增加筛选」；
+ * 7. **窗口归属**：coverage 与当前 query 范围不一致（概览还在 loading 旧数据）时，
+ *    不把新 range 配旧窗口，只说明「窗口由服务端 CSV 定义」。
  */
 
 const { pbState, stepUpState, fetchMock, downloadSpies } = vi.hoisted(() => ({
@@ -50,7 +55,7 @@ vi.mock('../../../../lib/security', () => ({
   getBrowserFingerprint: async () => 'fingerprint-abc',
 }));
 
-import ExportPanel from '../ExportPanel';
+import ExportPanel, { limitedExportReason } from '../ExportPanel';
 import { analyticsService } from '../../../../lib/services/analyticsService';
 import type { AnalyticsCoverage, AnalyticsQueryState } from '../../../../lib/analytics/types';
 
@@ -396,6 +401,184 @@ describe('ExportPanel · 下载生命周期与诚实计数', () => {
     expect(screen.getByTestId('export-rows').textContent).toContain('0 行');
     expect(statusText()).toContain('没有可导出的聚合行');
     expect(statusText()).not.toContain('历史导出受限');
+  });
+});
+
+describe('ExportPanel · 历史范围的受限原因必须说准', () => {
+  it.each(['1y', 'all'] as const)(
+    '%s + 生效筛选：是 CROSS_FILTER_REQUIRES_RAW（该筛选超出 90 天下钻保留），不是 POLICY_LIMITED，也不建议增加筛选',
+    async (range) => {
+      fetchMock.mockResolvedValue(
+        csvResponse({
+          headers: {
+            'content-disposition': `attachment; filename="analytics-${range}-post1.csv"`,
+            'x-exported-rows': '0',
+            'x-truncated': 'false',
+          },
+        }),
+      );
+
+      render(
+        <ExportPanel
+          query={makeQuery({ range, filters: { postId: 'post1' } })}
+          coverage={{ ...coverage, detail: 'CROSS_FILTER_REQUIRES_RAW' }}
+          coverageRange={range}
+        />,
+      );
+
+      // 导出前：历史范围横幅就按 CROSS_FILTER 说明，不写 POLICY_LIMITED。
+      const warning = screen.getByTestId('export-range-warning');
+      expect(warning.getAttribute('data-limit-reason')).toBe('CROSS_FILTER_REQUIRES_RAW');
+      expect(warning.textContent).toContain('CROSS_FILTER_REQUIRES_RAW');
+      expect(warning.textContent).toContain('90 天');
+      expect(warning.textContent).not.toContain('POLICY_LIMITED');
+      expect(warning.textContent).not.toContain('增加筛选');
+
+      fireEvent.click(screen.getByTestId('export-button'));
+
+      await waitFor(() => expect(statusText()).toContain('历史导出受限'));
+      const status = screen.getByTestId('export-status');
+      expect(status.getAttribute('data-limit-reason')).toBe('CROSS_FILTER_REQUIRES_RAW');
+      expect(statusText()).toContain('CROSS_FILTER_REQUIRES_RAW');
+      expect(statusText()).toContain('所选筛选');
+      expect(statusText()).toContain('90 天');
+      expect(statusText()).toContain('这不是成功导出');
+      // 不能把带筛选的限制说成 POLICY_LIMITED，也不能建议「增加筛选」。
+      expect(statusText()).not.toContain('POLICY_LIMITED');
+      expect(statusText()).not.toContain('增加筛选');
+      expect(statusText()).not.toContain('已导出');
+      // 受限仍然展示真实文件信息，但状态不是成功。
+      expect(screen.getByTestId('export-rows').textContent).toContain('0 行');
+      expect(screen.getByTestId('export-filename').textContent).toContain(`analytics-${range}-post1.csv`);
+    },
+  );
+
+  it('1y / all 没有生效筛选时才说 POLICY_LIMITED', async () => {
+    fetchMock.mockResolvedValue(
+      csvResponse({ headers: { 'x-exported-rows': '0', 'x-truncated': 'false' } }),
+    );
+
+    render(<ExportPanel query={makeQuery({ range: '1y' })} coverage={coverage} coverageRange="1y" />);
+
+    expect(screen.getByTestId('export-range-warning').getAttribute('data-limit-reason')).toBe('POLICY_LIMITED');
+    expect(screen.getByTestId('export-range-warning').textContent).toContain('POLICY_LIMITED');
+
+    fireEvent.click(screen.getByTestId('export-button'));
+
+    await waitFor(() => expect(statusText()).toContain('POLICY_LIMITED'));
+    expect(statusText()).not.toContain('CROSS_FILTER_REQUIRES_RAW');
+    expect(statusText()).not.toContain('增加筛选');
+    expect(statusText()).toContain('这不是成功导出');
+  });
+
+  it('概览丢弃了筛选（detail=POLICY_LIMITED）时，带筛选的导出仍按 CROSS_FILTER 解释', async () => {
+    // 1y/all 的 overview 只收公开筛选：country 这类筛选会被丢掉，于是 coverage
+    // 报 POLICY_LIMITED，而真实导出请求（带 country）在服务端是 CROSS_FILTER。
+    fetchMock.mockResolvedValue(
+      csvResponse({ headers: { 'x-exported-rows': '0', 'x-truncated': 'false' } }),
+    );
+
+    render(
+      <ExportPanel
+        query={makeQuery({ range: 'all', filters: { country: 'CN' } })}
+        coverage={{ ...coverage, detail: 'POLICY_LIMITED' }}
+        coverageRange="all"
+      />,
+    );
+    fireEvent.click(screen.getByTestId('export-button'));
+
+    await waitFor(() => expect(statusText()).toContain('历史导出受限'));
+    expect(screen.getByTestId('export-status').getAttribute('data-limit-reason')).toBe(
+      'CROSS_FILTER_REQUIRES_RAW',
+    );
+    expect(statusText()).not.toContain('POLICY_LIMITED');
+  });
+
+  it('能力代码与筛选证据矛盾时只说中性「历史导出受限」，不编具体原因', async () => {
+    fetchMock.mockResolvedValue(
+      csvResponse({ headers: { 'x-exported-rows': '0', 'x-truncated': 'false' } }),
+    );
+
+    render(
+      <ExportPanel
+        query={makeQuery({ range: '30d' })}
+        coverage={{ ...coverage, detail: 'CROSS_FILTER_REQUIRES_RAW' }}
+        coverageRange="30d"
+      />,
+    );
+    fireEvent.click(screen.getByTestId('export-button'));
+
+    await waitFor(() => expect(statusText()).toContain('历史导出受限'));
+    const status = screen.getByTestId('export-status');
+    expect(status.getAttribute('data-limit-reason')).toBe('UNKNOWN');
+    expect(statusText()).not.toContain('POLICY_LIMITED');
+    expect(statusText()).not.toContain('CROSS_FILTER_REQUIRES_RAW');
+    expect(statusText()).toContain('这不是成功导出');
+  });
+
+  it('limitedExportReason 只对可靠证据给出代码', () => {
+    expect(limitedExportReason({ range: '1y', hasFilters: true })).toBe('CROSS_FILTER_REQUIRES_RAW');
+    expect(limitedExportReason({ range: 'all', hasFilters: true })).toBe('CROSS_FILTER_REQUIRES_RAW');
+    expect(limitedExportReason({ range: '1y', hasFilters: false })).toBe('POLICY_LIMITED');
+    expect(limitedExportReason({ range: 'all', hasFilters: false })).toBe('POLICY_LIMITED');
+    // 普通范围没有可靠原因：不猜。
+    expect(limitedExportReason({ range: '30d', hasFilters: true })).toBeNull();
+    expect(limitedExportReason({ range: '30d', hasFilters: false, coverageDetail: 'available' })).toBeNull();
+    // coverage 的能力代码与当前筛选状态矛盾时也不猜。
+    expect(
+      limitedExportReason({ range: '30d', hasFilters: false, coverageDetail: 'CROSS_FILTER_REQUIRES_RAW' }),
+    ).toBeNull();
+    // 同范围 coverage 的能力代码是有效证据。
+    expect(
+      limitedExportReason({ range: '90d', hasFilters: true, coverageDetail: 'CROSS_FILTER_REQUIRES_RAW' }),
+    ).toBe('CROSS_FILTER_REQUIRES_RAW');
+    expect(
+      limitedExportReason({ range: '90d', hasFilters: false, coverageDetail: 'POLICY_LIMITED' }),
+    ).toBe('POLICY_LIMITED');
+  });
+});
+
+describe('ExportPanel · 窗口归属（服务端 CSV 权威）', () => {
+  it('概览仍在 loading 旧范围时，不把旧窗口日期配给新 range', () => {
+    render(
+      <ExportPanel
+        query={makeQuery({ range: '7d' })}
+        coverage={coverage}
+        coverageRange="30d"
+      />,
+    );
+
+    const window = screen.getByTestId('export-window');
+    expect(window.getAttribute('data-window-source')).toBe('server-csv');
+    expect(window.textContent).toContain('按当前筛选导出');
+    expect(window.textContent).toContain('服务端 CSV');
+    // 旧范围的日期不能出现在新范围的导出窗口里。
+    expect(window.textContent).not.toContain('2026-10-29');
+    expect(window.textContent).not.toContain('2026-11-27');
+    // 但可以说明概览还在旧范围，避免用户误以为导出了旧窗口。
+    expect(window.textContent).toContain('近 30 天');
+  });
+
+  it('coverage 与当前范围一致时才展示概览窗口日期', () => {
+    render(
+      <ExportPanel
+        query={makeQuery({ range: '30d' })}
+        coverage={coverage}
+        coverageRange="30d"
+      />,
+    );
+
+    const window = screen.getByTestId('export-window');
+    expect(window.getAttribute('data-window-source')).toBe('overview');
+    expect(window.textContent).toContain('2026-10-29');
+    expect(window.textContent).toContain('2026-11-27');
+  });
+
+  it('没有 range 来源信息时不伪造成 mismatch，仍展示概览窗口', () => {
+    render(<ExportPanel query={makeQuery({ range: '30d' })} coverage={coverage} />);
+    const window = screen.getByTestId('export-window');
+    expect(window.getAttribute('data-window-source')).toBe('overview');
+    expect(window.textContent).toContain('2026-10-29');
   });
 });
 
