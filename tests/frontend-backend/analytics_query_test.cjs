@@ -342,3 +342,85 @@ test('missingPostKeys asks only for unknown, non-unavailable post keys', () => {
   assert.deepEqual(query.missingPostKeys(index, ['a', 'b', 'b', 'unavailable', '', null]), ['b']);
   assert.deepEqual(query.missingPostKeys({}, []), []);
 });
+
+// ---------------------------------------------------------------- 上一周期序列（previousSeries）
+
+test('previous window is the adjacent equal-length complete-day segment', () => {
+  const time = require('../../pb_hooks/lib/analytics_time.js');
+  const thirty = query.planQuery(base({ compare: true }), 'overview', MATURE);
+  // 当前窗口 T-29..T；当前完整日 = T-29..T-1（29 天）；上一周期 = 紧邻的 T-58..T-30。
+  assert.equal(thirty.previousStartDay, time.shiftDay(TODAY, -58));
+  assert.equal(thirty.previousEndDay, time.shiftDay(TODAY, -30));
+  assert.equal(thirty.previousEndDay, '2026-10-27');
+  assert.equal(thirty.windowStartDay, '2026-10-28');
+  assert.equal(time.shiftDay(thirty.previousEndDay, 1), thirty.windowStartDay);
+  assert.equal(query.daysBetween(thirty.previousStartDay, thirty.previousEndDay).length, 29);
+  assert.equal(thirty.previousEndDay < thirty.windowStartDay, true);
+  assert.ok(thirty.previousEndDay < TODAY, 'the previous window never reaches today');
+
+  const seven = query.planQuery(base({ range: '7d', compare: true }), 'overview', MATURE);
+  assert.equal(seven.previousStartDay, time.shiftDay(TODAY, -12));
+  assert.equal(seven.previousEndDay, time.shiftDay(TODAY, -7));
+  assert.equal(query.daysBetween(seven.previousStartDay, seven.previousEndDay).length, 6);
+  assert.equal(seven.previousEndDay < seven.windowStartDay, true);
+
+  // 90d / 1y / all 没有「等长可核验的上一周期」：绝不生成边界。
+  for (const range of ['90d', '1y', 'all']) {
+    const plan = query.planQuery(base({ range, compare: true }), 'overview', MATURE);
+    assert.equal(plan.compareEligible, false, `${range} must not be comparable`);
+    assert.equal(plan.previousStartDay, '');
+    assert.equal(plan.previousEndDay, '');
+  }
+});
+
+test('previousSeries keeps finalized zero-view days and never fabricates missing ones', () => {
+  const plan = { monthly: false, yesterday: '2026-12-30', mode: 'mixed-daily', today: '2026-12-31' };
+  const collected = {
+    rows: [
+      { day: '2026-12-01', pageViews: 5, visitorDays: 4, source: 'rollup' },
+      { day: '2026-12-02', pageViews: 0, visitorDays: 0, source: 'rollup' },
+      { day: '2026-12-03', pageViews: 9, visitorDays: 9, source: 'rollup' },
+    ],
+    missing: ['2026-12-04'],
+  };
+  const series = query.buildPreviousSeries(plan, collected);
+  assert.deepEqual(series, [
+    { bucket: '2026-12-01', pageViews: 5, visitorDays: 4, complete: true },
+    { bucket: '2026-12-02', pageViews: 0, visitorDays: 0, complete: true },
+    { bucket: '2026-12-03', pageViews: 9, visitorDays: 9, complete: true },
+  ]);
+  // 缺口不补 0：缺失日绝不出现（更不允许变成 0 浏览的 complete 桶）。
+  assert.equal(series.some((point) => point.bucket === '2026-12-04'), false);
+  assert.equal(query.buildPreviousSeries(plan, { rows: [], missing: [] }).length, 0);
+});
+
+test('previousSeries marks raw days final only when raw is the planned source', () => {
+  const rows = [{ day: '2026-12-20', pageViews: 3, visitorDays: 3, source: 'raw' }];
+  const rawPlan = { monthly: false, yesterday: '2026-12-30', mode: 'raw', today: '2026-12-31' };
+  assert.deepEqual(query.buildPreviousSeries(rawPlan, { rows, missing: [] }), [
+    { bucket: '2026-12-20', pageViews: 3, visitorDays: 3, complete: true },
+  ]);
+  const mixedPlan = { monthly: false, yesterday: '2026-12-30', mode: 'mixed-daily', today: '2026-12-31' };
+  assert.deepEqual(query.buildPreviousSeries(mixedPlan, { rows, missing: [] }), [
+    { bucket: '2026-12-20', pageViews: 3, visitorDays: 3, complete: false },
+  ]);
+});
+
+test('previousSeries uses month buckets for monthly ranges', () => {
+  const plan = { monthly: true, yesterday: '2026-01-30', mode: 'rollup', today: '2026-01-31' };
+  const series = query.buildPreviousSeries(plan, {
+    rows: [
+      { day: '2025-11-02', pageViews: 2, visitorDays: 2, source: 'rollup' },
+      { day: '2025-11-30', pageViews: 3, visitorDays: 3, source: 'rollup' },
+      { day: '2025-12-31', pageViews: 4, visitorDays: 4, source: 'rollup' },
+      { day: '2026-01-05', pageViews: 1, visitorDays: 1, source: 'rollup' },
+    ],
+    missing: [],
+  });
+  assert.deepEqual(series, [
+    { bucket: '2025-11', pageViews: 5, visitorDays: 5, complete: true },
+    { bucket: '2025-12', pageViews: 4, visitorDays: 4, complete: true },
+    // 当月尚未结束：即使有日结行也不能标记为完整月（complete 必须按覆盖真实）。
+    { bucket: '2026-01', pageViews: 1, visitorDays: 1, complete: false },
+  ]);
+});

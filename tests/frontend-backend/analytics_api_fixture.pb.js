@@ -574,6 +574,65 @@ routerAdd('POST', '/api/test/analytics-api/restore-day', function (e) {
   return e.json(200, { ok: true, result: result });
 });
 
+// 把某个已日结的自然日变成「已确认的真实零浏览日」（上一周期 zero-view 断言用）：
+// 该日全部 raw 行先备份到 page_views_zero_backup，再连同 daily/维度行一起删除，
+// 最后写入一条 0 行的日结记录。raw 已删空 → 0 是真实值，不是伪造；
+// restore-zero-day 会把备份写回并用真实日结重算该日。
+routerAdd('POST', '/api/test/analytics-api/zero-day', function (e) {
+  var day = String(e.queryParam('day') || '');
+  var time = require(__hooks + '/lib/analytics_time.js');
+  if (!time.isValidDay(day)) return e.json(400, { ok: false, code: 'INVALID_DAY' });
+  var dao = $app.dao();
+  var from = time.utcBoundary(day);
+  var to = time.utcBoundary(time.shiftDay(day, 1));
+  try { dao.db().newQuery('DROP TABLE IF EXISTS page_views_zero_backup').execute(); } catch (_) { /* 不存在 */ }
+  dao.db().newQuery(
+    'CREATE TABLE page_views_zero_backup AS SELECT * FROM page_views'
+    + ' WHERE created >= {:from} AND created < {:to}',
+  ).bind({ from: from, to: to }).execute();
+  var count = arrayOf(new DynamicModel({ c: 0 }));
+  dao.db().newQuery('SELECT COUNT(*) AS c FROM page_views_zero_backup').all(count);
+  var backedUp = count.length ? Number(count[0].c) : -1;
+  dao.db().newQuery('DELETE FROM page_views WHERE created >= {:from} AND created < {:to}')
+    .bind({ from: from, to: to }).execute();
+  dao.db().newQuery('DELETE FROM analytics_daily WHERE day = {:day}').bind({ day: day }).execute();
+  dao.db().newQuery('DELETE FROM analytics_daily_dimensions WHERE day = {:day}').bind({ day: day }).execute();
+  var now = new Date().toISOString();
+  dao.db().newQuery(
+    'INSERT INTO analytics_daily (id, created, updated, day, page_views, visitor_days,'
+    + ' geo_resolved_views, geo_unavailable_views, geo_unresolved_views, finalized_at)'
+    + ' VALUES ({:id}, {:now}, {:now}, {:day}, 0, 0, 0, 0, 0, {:now})',
+  ).bind({
+    id: $security.randomStringWithAlphabet(15, 'abcdefghijklmnopqrstuvwxyz0123456789'),
+    now: now,
+    day: day,
+  }).execute();
+  return e.json(200, { ok: true, day: day, backedUp: backedUp, daily: 0, dimensions: 0 });
+});
+
+routerAdd('POST', '/api/test/analytics-api/restore-zero-day', function (e) {
+  var day = String(e.queryParam('day') || '');
+  var time = require(__hooks + '/lib/analytics_time.js');
+  var rollup = require(__hooks + '/lib/analytics_rollup.js');
+  var dao = $app.dao();
+  if (!time.isValidDay(day)) return e.json(400, { ok: false, code: 'INVALID_DAY' });
+  var restoredRows = 0;
+  try {
+    var backup = arrayOf(new DynamicModel({ c: 0 }));
+    dao.db().newQuery('SELECT COUNT(*) AS c FROM page_views_zero_backup').all(backup);
+    restoredRows = backup.length ? Number(backup[0].c) : 0;
+    if (restoredRows > 0) {
+      dao.db().newQuery('INSERT INTO page_views SELECT * FROM page_views_zero_backup').execute();
+    }
+  } catch (_) {
+    restoredRows = -1;
+  }
+  try { dao.db().newQuery('DROP TABLE IF EXISTS page_views_zero_backup').execute(); } catch (_) { /* 不存在 */ }
+  // raw 已写回 → finalizeDay 的守卫允许重算，daily/维度行由它整体覆盖。
+  var result = rollup.finalizeDay(day);
+  return e.json(200, { ok: true, day: day, restoredRows: restoredRows, result: result });
+});
+
 // 2026-11-27 独立审查修复：清空分析查询的进程内缓存（查询结果 / 已发布文章索引 /
 // 匿名限流桶 / 缓存统计），让「索引只构建一次」与「第 31 次 429」可确定断言。
 // 只清进程内状态，不动任何数据库行。
