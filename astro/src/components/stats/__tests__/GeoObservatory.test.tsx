@@ -65,6 +65,10 @@ vi.mock('../../../lib/echarts-map', () => ({
   echarts: { init: vi.fn(() => env.make()), registerMap: vi.fn() },
   registerWorldMap: vi.fn(() => Promise.resolve()),
   registerChinaMap: vi.fn(() => Promise.resolve()),
+  WORLD_MAP_STANDARD_META: {
+    approvalNo: '',
+    basis: '底图按中国自然资源部标准地图规范修正（含台湾、钓鱼岛及南海诸岛），仅作访客分布示意，不作为行政划界依据',
+  },
 }));
 
 // 组件用 echarts-core 的 chartTokens/watchTheme 取画布颜色；单测固定令牌值。

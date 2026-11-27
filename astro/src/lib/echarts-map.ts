@@ -23,7 +23,18 @@ let worldPromise: Promise<void> | null = null;
 let chinaPromise: Promise<void> | null = null;
 
 /** 不被中国承认的条目（iso_n3 = -99），注册时过滤掉 */
-const EXCLUDED_REGIONS = new Set(['北塞浦路斯', '索马里兰', '锡亚琴冰川']);
+const EXCLUDED_REGIONS = new Set(['北塞浦路斯', '索马里兰', '锡亚琴冰川', '科索沃']);
+
+/**
+ * 中国自然资源部标准地图合规声明元数据：
+ * - approvalNo 留空表示当前使用按中国标准修正的开源 GeoJSON，绝不虚标官方审图号；
+ * - 替换为从自然资源部标准地图服务网站（https://bzdt.ch.mnr.gov.cn）下载且未改动国界的官方底图后，
+ *   填入该底图对应的真实审图号（如 GS(2023)2767号），前端自动展示审图号。
+ */
+export const WORLD_MAP_STANDARD_META = {
+  approvalNo: '' as string,
+  basis: '底图按中国自然资源部标准地图规范修正（含台湾、钓鱼岛及南海诸岛），仅作访客分布示意，不作为行政划界依据',
+} as const;
 
 /** 访客统计地图不需要显示的极地/无人区要素（避免横线等视觉干扰） */
 const EXCLUDED_POLAR = new Set(['南极洲', '法属南部和南极领地']);
