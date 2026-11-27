@@ -48,6 +48,55 @@ export function geoLevelLabel(level: unknown): string {
 }
 
 /**
+ * 香港 / 台湾 / 澳门在 `world-zh.json` 里已并入中国要素，统计口径必须一致：
+ * 合并成 `CN` 后取最高档，绝不把同一个地区拆成两行或画成两个区域。
+ *
+ * 这个集合与下面的 `normalizeGeoCountryCode` 是**唯一**的合并规则来源：
+ * GeoObservatory / StatsDashboard / 后续分析视图都从这里取，不要各自复制一份。
+ */
+export const GEO_CN_REGION_CODES: ReadonlySet<string> = new Set(['HK', 'TW', 'MO']);
+
+/** 统一国家代码大小写，并把 HK / TW / MO 收敛到 CN；非法输入返回空串。 */
+export function normalizeGeoCountryCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const code = raw.trim().toUpperCase();
+  if (!code) return '';
+  return GEO_CN_REGION_CODES.has(code) ? 'CN' : code;
+}
+
+/** 归一后的国家级热度：国家代码已合并（HK/TW/MO → CN），只保留合法等级。 */
+export interface NormalizedGeoCountry {
+  key: string;
+  level: GeoLevel;
+}
+
+/**
+ * 合并国家级热度列表：同一国家取**最高**档，键保持首次出现顺序。
+ *
+ * 接受公开 DTO 的两种真实形状（`{ key, level }` 与 `{ country, level }`）；
+ * 未知等级 / 非法代码直接丢弃，不补默认档位，也不回退到较低档。
+ * 这是 GeoObservatory 与 StatsDashboard 共用的归一化入口。
+ */
+export function mergeGeoCountryLevels(
+  countries:
+    | ReadonlyArray<{ key?: unknown; country?: unknown; level?: unknown } | null>
+    | null
+    | undefined,
+): NormalizedGeoCountry[] {
+  const merged = new Map<string, GeoLevel>();
+  for (const item of countries ?? []) {
+    const key = normalizeGeoCountryCode(item?.key ?? item?.country);
+    const weight = geoLevelWeight(item?.level);
+    if (!key || !weight) continue;
+    const previous = merged.get(key);
+    if (!previous || weight > GEO_LEVEL_WEIGHTS[previous]) {
+      merged.set(key, item?.level as GeoLevel);
+    }
+  }
+  return [...merged.entries()].map(([key, level]) => ({ key, level }));
+}
+
+/**
  * 把 `/api/blog-stats` 的 geo 负载收敛为「仅等级」的国家列表。
  *
  * 旧负载里的 views / uniqueVisitors / regions / city 一律丢弃：

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import React from 'react';
 
 const env = vi.hoisted(() => {
@@ -34,11 +34,57 @@ const env = vi.hoisted(() => {
     return instance;
   };
 
-  const globeProps = { latest: null as any };
+  const globeProps = { latest: null as any, throwOnRender: false };
   return { instances, make, globeProps };
 });
 
-// Mock ECharts：canvas 在 jsdom 不可用，这里记录组件如何建图、缩放与复位。
+// 主题令牌：单测不加载真实 echarts-core（画布在 jsdom 不可用），
+// 只验证组件如何取令牌、如何响应主题变化。
+const core = vi.hoisted(() => {
+  const tokens = {
+    surface: '#f9fbfc',
+    ink: '#0f1720',
+    ink2: '#3c4a55',
+    ink3: '#56646f',
+    line: '#ccd6dd',
+    lineStrong: '#a6b3bd',
+    lineSoft: '#dde4e9',
+    accent: '#0b6382',
+    accentInk: '#084a61',
+    danger: '#b42318',
+    warning: '#7a5200',
+    success: '#0d6b46',
+    mono: "'Geist Mono Variable', ui-monospace, monospace",
+  };
+  const listeners: Array<() => void> = [];
+  const defaultTokens = { ...tokens };
+  return { tokens, defaultTokens, listeners };
+});
+
+vi.mock('../../lib/echarts-core', () => ({
+  chartTokens: vi.fn(() => ({ ...core.tokens })),
+  watchTheme: vi.fn((listener: () => void) => {
+    core.listeners.push(listener);
+    return () => {
+      const index = core.listeners.indexOf(listener);
+      if (index >= 0) core.listeners.splice(index, 1);
+    };
+  }),
+  isReducedMotion: vi.fn(
+    () =>
+      typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  ),
+  withAlpha: vi.fn((color: string, alpha: number) => {
+    const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
+    if (!match) return color;
+    const value = parseInt(match[1], 16);
+    return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+  }),
+}));
+
+// Mock ECharts：canvas 在 jsdom 不可用，这里记录组件如何建图、缩放、选中与复位。
 vi.mock('../../lib/echarts-map', () => ({
   echarts: {
     init: vi.fn(() => env.make()),
@@ -48,10 +94,18 @@ vi.mock('../../lib/echarts-map', () => ({
   registerChinaMap: vi.fn(() => Promise.resolve()),
 }));
 
-// Mock Globe3D 组件（避免 Three.js 在测试环境中加载），并截获传入等级数据
-vi.mock('./Globe3D', () => ({
-  default: (props: any) => {
+// Mock Globe3D 组件（避免 Three.js 在测试环境中加载），并截获传入等级数据。
+// throwOnRender 模拟 3D chunk 渲染 / import 失败，由错误边界捕获。
+vi.mock('./Globe3D', () => {
+  function MockGlobe3D(props: any) {
     env.globeProps.latest = props;
+    React.useEffect(() => {
+      if (!env.globeProps.throwOnRender) props.onReady?.();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    if (env.globeProps.throwOnRender) {
+      throw new Error('Failed to fetch dynamically imported module');
+    }
     return React.createElement(
       'div',
       { 'data-testid': 'globe-3d' },
@@ -61,8 +115,9 @@ vi.mock('./Globe3D', () => ({
         '模拟 3D 渲染失败',
       ),
     );
-  },
-}));
+  }
+  return { default: MockGlobe3D };
+});
 
 // Mock ResizeObserver
 const resizeCallbacks: ResizeObserverCallback[] = [];
@@ -104,6 +159,10 @@ function lastOption() {
   return latestSetOptionCall()[0];
 }
 
+function dispatchedPayloads(): any[] {
+  return lastInstance().dispatchAction.mock.calls.map((call) => call[0]);
+}
+
 async function waitForMap() {
   await waitFor(() => expect(env.instances.length).toBeGreaterThan(0));
   await waitFor(() => expect(lastInstance().setOption).toHaveBeenCalled());
@@ -111,13 +170,20 @@ async function waitForMap() {
 }
 
 function fireMapEvent(name: string) {
-  lastInstance().handlers.get('click')?.({ name });
+  // 直接调用 ECharts 事件处理器：受控/非受控的 setState 都要显式包 act。
+  act(() => {
+    lastInstance().handlers.get('click')?.({ name });
+  });
 }
 
 describe('DualModeGeoMap', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     env.instances.length = 0;
+    env.globeProps.latest = null;
+    env.globeProps.throwOnRender = false;
+    core.listeners.length = 0;
+    Object.assign(core.tokens, core.defaultTokens);
     resizeCallbacks.length = 0;
   });
 
@@ -158,22 +224,51 @@ describe('DualModeGeoMap', () => {
     });
   });
 
-  it('2D/3D 是关联的 tab/tabpanel，方向键可切换（含循环）', async () => {
+  it('2D/3D 是关联的 tab/tabpanel，方向键切换后焦点跟随选中项', async () => {
     render(<DualModeGeoMap worldData={mockWorldData} />);
     await waitForMap();
 
     const tab3d = screen.getByRole('tab', { name: '3D' });
     const tab2d = screen.getByRole('tab', { name: '2D' });
-    expect(tab2d.getAttribute('aria-controls')).not.toBe(tab3d.getAttribute('aria-controls'));
     const panel2d = document.getElementById(tab2d.getAttribute('aria-controls')!);
     expect(panel2d?.getAttribute('role')).toBe('tabpanel');
     expect(panel2d?.getAttribute('aria-labelledby')).toBe(tab2d.id);
+    // 未激活的 3D tab 不指向不存在的面板。
+    expect(tab3d.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.keyDown(tab2d, { key: 'ArrowRight' });
-    await waitFor(() => expect(screen.getByRole('tab', { name: '3D' }).getAttribute('aria-selected')).toBe('true'));
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '3D' }).getAttribute('aria-selected')).toBe('true');
+      // aria-selected 与焦点一致（roving tabindex）
+      expect(document.activeElement).toBe(screen.getByRole('tab', { name: '3D' }));
+    });
+    const active3d = screen.getByRole('tab', { name: '3D' });
+    expect(document.getElementById(active3d.getAttribute('aria-controls')!)).not.toBeNull();
 
-    fireEvent.keyDown(screen.getByRole('tab', { name: '3D' }), { key: 'ArrowRight' });
+    fireEvent.keyDown(active3d, { key: 'ArrowRight' });
+    await waitFor(() => {
+      const active2d = screen.getByRole('tab', { name: '2D' });
+      expect(active2d.getAttribute('aria-selected')).toBe('true');
+      expect(document.activeElement).toBe(active2d);
+    });
+  });
+
+  it('快速连续切换 2D/3D 不会卡在过渡态（过渡可取消 + 超时兜底）', async () => {
+    render(<DualModeGeoMap worldData={mockWorldData} />);
+    await waitForMap();
+
+    // 给 ECharts 容器放一张 2D canvas，使粒子过渡分支真的被走到。
+    const canvas = document.createElement('canvas');
+    (canvas as any).getContext = () => null;
+    screen.getByRole('img', { name: '国际访客地理分布地图' }).appendChild(canvas);
+
+    fireEvent.click(screen.getByRole('tab', { name: '3D' }));
+    fireEvent.click(screen.getByRole('tab', { name: '2D' }));
     await waitFor(() => expect(screen.getByRole('tab', { name: '2D' }).getAttribute('aria-selected')).toBe('true'));
+
+    fireEvent.click(screen.getByRole('tab', { name: '3D' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: '3D' }).getAttribute('aria-selected')).toBe('true'));
+    expect(screen.getByTestId('globe-3d')).toBeTruthy();
   });
 
   it('只提供 2D/3D 切换，不再提供中国省份视图', async () => {
@@ -273,12 +368,14 @@ describe('DualModeGeoMap', () => {
     expect(empty).not.toMatch(/NaN|undefined/);
   });
 
-  it('selectedCountry 会写进 geo.regions[].selected，其他区域保持未选中', async () => {
+  it('geo.selectedMode 为 single；首次渲染把受控选中写进 regions（初始语义）', async () => {
     render(
       <DualModeGeoMap worldData={linkedWorldData} selectedCountry="CN" onSelect={vi.fn()} />,
     );
     const option = await waitForMap();
 
+    expect(option.geo.selectedMode).toBe('single');
+    // regions[].selected 只在首次 / 复位时有效：ECharts 之后会缓存 selectedMap。
     expect(option.geo.regions.find((region: any) => region.name === '中国').selected).toBe(true);
     expect(option.geo.regions.find((region: any) => region.name === '美国').selected).toBe(false);
     // series 数据仍只有等级权重，选中状态不引入任何数值。
@@ -287,7 +384,37 @@ describe('DualModeGeoMap', () => {
     );
   });
 
-  it('点击地图区域会回传国家代码（受控模式由父组件决定选中）', async () => {
+  it('受控选中变化时派发 geoUnSelect/geoSelect（regions 缓存不会自己跟着变）', async () => {
+    const { rerender } = render(
+      <DualModeGeoMap worldData={linkedWorldData} selectedCountry="CN" onSelect={vi.fn()} />,
+    );
+    await waitForMap();
+
+    rerender(
+      <DualModeGeoMap worldData={linkedWorldData} selectedCountry="US" onSelect={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(dispatchedPayloads()).toContainEqual({ type: 'geoUnSelect', name: '中国', geoIndex: 0 });
+      expect(dispatchedPayloads()).toContainEqual({ type: 'geoSelect', name: '美国', geoIndex: 0 });
+    });
+
+    // 运行期重画是 merge：不重置 zoom，也不再依赖 regions[].selected。
+    const [option, opts] = latestSetOptionCall();
+    expect(option.geo.selectedMode).toBe('single');
+    expect(option.geo.zoom).toBeUndefined();
+    expect(option.geo.regions).toBeUndefined();
+    expect(opts.notMerge).toBe(false);
+
+    rerender(
+      <DualModeGeoMap worldData={linkedWorldData} selectedCountry={null} onSelect={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(dispatchedPayloads()).toContainEqual({ type: 'geoUnSelect', name: '美国', geoIndex: 0 });
+    });
+  });
+
+  it('点击地图区域会回传国家代码并为该区域派发 geoSelect（动作携带 geoIndex）', async () => {
     const onSelect = vi.fn();
     render(
       <DualModeGeoMap worldData={linkedWorldData} selectedCountry={null} onSelect={onSelect} />,
@@ -296,25 +423,45 @@ describe('DualModeGeoMap', () => {
 
     fireMapEvent('中国');
     expect(onSelect).toHaveBeenCalledWith('CN');
+    expect(dispatchedPayloads()).toContainEqual({ type: 'geoSelect', name: '中国', geoIndex: 0 });
   });
 
-  it('非受控模式下点击地图区域会自己高亮，且不会选中没有数据的区域', async () => {
+  it('点击没有热度数据的区域不会选中，并把 ECharts 自行 toggle 的状态纠正回来', async () => {
+    const onSelect = vi.fn();
+    render(
+      <DualModeGeoMap worldData={linkedWorldData} selectedCountry={null} onSelect={onSelect} />,
+    );
+    await waitForMap();
+
+    fireMapEvent('蒙古');
+    expect(onSelect).not.toHaveBeenCalled();
+    // ECharts 在 selectedMode 下会自己选中「蒙古」，这里必须恢复成受控状态（未选中）。
+    expect(dispatchedPayloads()).toContainEqual({ type: 'geoUnSelect', name: '蒙古', geoIndex: 0 });
+  });
+
+  it('非受控模式下点击地图区域会自己高亮（reselect 防止再次点击取消高亮）', async () => {
     const onSelect = vi.fn();
     render(<DualModeGeoMap worldData={linkedWorldData} onSelect={onSelect} />);
     await waitForMap();
 
     fireMapEvent('美国');
     await waitFor(() =>
-      expect(lastOption().geo.regions.find((region: any) => region.name === '美国').selected).toBe(true),
+      expect(dispatchedPayloads()).toContainEqual({ type: 'geoSelect', name: '美国', geoIndex: 0 }),
     );
     expect(onSelect).toHaveBeenCalledWith('US');
 
-    fireMapEvent('蒙古');
-    expect(onSelect).toHaveBeenCalledTimes(1);
+    // ECharts 的点击是 toggle：再次点击同一区域时组件必须显式再 select 一次。
+    fireMapEvent('美国');
+    const selects = dispatchedPayloads().filter(
+      (payload) => payload.type === 'geoSelect' && payload.name === '美国',
+    );
+    expect(selects.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('缩放按钮派发 geoRoam，复位用 notMerge 重建默认视野', async () => {
-    render(<DualModeGeoMap worldData={mockWorldData} />);
+  it('缩放按钮派发 geoRoam，复位用 notMerge 重建默认视野（重放选中）', async () => {
+    render(
+      <DualModeGeoMap worldData={linkedWorldData} selectedCountry="US" onSelect={vi.fn()} />,
+    );
     const initial = await waitForMap();
     expect(initial.geo.zoom).toBe(1.2);
 
@@ -329,19 +476,64 @@ describe('DualModeGeoMap', () => {
     fireEvent.click(screen.getByRole('button', { name: '复位' }));
     const [option, opts] = latestSetOptionCall();
     expect(option.geo.zoom).toBe(1.2);
+    expect(option.geo.regions.find((region: any) => region.name === '美国').selected).toBe(true);
     expect(opts.notMerge).toBe(true);
   });
 
-  it('3D 渲染失败时回退 2D，由 onFallback 承担，不再整页刷新', async () => {
-    render(<DualModeGeoMap worldData={mockWorldData} />);
+  it('主题令牌变化时用 chartTokens 重画，但 merge 不重置用户缩放', async () => {
+    render(<DualModeGeoMap worldData={linkedWorldData} />);
+    await waitForMap();
+    const calls = lastInstance().setOption.mock.calls.length;
+
+    core.tokens.accent = '#ff0000';
+    const listener = core.listeners.at(-1);
+    expect(listener).toBeTruthy();
+    act(() => listener!());
+
+    expect(lastInstance().setOption.mock.calls.length).toBeGreaterThan(calls);
+    const [option, opts] = latestSetOptionCall();
+    expect(opts.notMerge).toBe(false);
+    // 主题重画不能把用户缩放重置回默认值。
+    expect(option.geo.zoom).toBeUndefined();
+    expect(option.geo.selectedMode).toBe('single');
+    expect(option.visualMap.pieces[2].color).not.toBe('#0b6382');
+  });
+
+  it('3D 渲染 / import 失败由错误边界兜住：自动回 2D 并保留地图', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    env.globeProps.throwOnRender = true;
+
+    try {
+      render(<DualModeGeoMap worldData={linkedWorldData} />);
+      await waitForMap();
+
+      fireEvent.click(screen.getByRole('tab', { name: '3D' }));
+
+      await waitFor(() =>
+        expect(screen.getByRole('tab', { name: '2D' }).getAttribute('aria-selected')).toBe('true'),
+      );
+      await waitForMap();
+      expect(screen.getByRole('img', { name: '国际访客地理分布地图' })).toBeTruthy();
+      expect(screen.getByRole('status').textContent).toContain('已切换回 2D');
+      expect(screen.queryByText('重新加载')).toBeNull();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('3D 回退提示在 3D 重新就绪后清除', async () => {
+    render(<DualModeGeoMap worldData={linkedWorldData} />);
     await waitForMap();
 
     fireEvent.click(screen.getByRole('tab', { name: '3D' }));
     await waitFor(() => expect(screen.getByTestId('globe-3d')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '模拟 3D 渲染失败' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('已切换回 2D'));
 
-    await waitFor(() => expect(screen.getByRole('tab', { name: '2D' }).getAttribute('aria-selected')).toBe('true'));
-    expect(screen.queryByText('重新加载')).toBeNull();
+    // 再次切回 3D：mock 在挂载成功后调用 onReady，提示必须消失。
+    fireEvent.click(screen.getByRole('tab', { name: '3D' }));
+    await waitFor(() => expect(screen.getByTestId('globe-3d')).toBeTruthy());
+    await waitFor(() => expect(screen.queryByText(/已切换回 2D/)).toBeNull());
   });
 
   it('prefers-reduced-motion 下关闭地图动画', async () => {
@@ -380,6 +572,3 @@ describe('DualModeGeoMap', () => {
     }
   });
 });
-
-// cleanup 由 @testing-library/react 的自动清理负责；显式导入避免 lint 误报。
-void cleanup;

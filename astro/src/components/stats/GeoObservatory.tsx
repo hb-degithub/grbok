@@ -1,10 +1,10 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useId, useMemo, useState } from 'react';
 import DualModeGeoMap, { type DualModeWorldDatum } from './DualModeGeoMap';
 import { ALPHA2_TO_NUMERIC, ALPHA2_TO_ZH_NAME } from '../../lib/geoConstants';
 import {
   GEO_LEVEL_WEIGHTS,
   geoLevelLabel,
-  geoLevelWeight,
+  mergeGeoCountryLevels,
   type GeoLevel,
 } from '../../lib/services/statsService';
 
@@ -53,48 +53,36 @@ interface GeoEntry {
   name: string;
 }
 
-/** world-zh.json 中香港 / 台湾 / 澳门并入中国，排行与地图共用同一合并规则。 */
-const MERGE_TO_CN = new Set(['HK', 'TW', 'MO']);
-
-function normalizeCountry(item: GeoObservatoryCountry): { key: string; level: GeoLevel } | null {
-  const rawKey = String(item.key ?? item.country ?? '').toUpperCase();
-  if (!rawKey) return null;
-  const key = MERGE_TO_CN.has(rawKey) ? 'CN' : rawKey;
-  const weight = geoLevelWeight(item.level);
-  // 未知档位不猜测：宁可不展示，也不虚构一个「中」。
-  if (!weight) return null;
-  const level = item.level as GeoLevel;
-  return { key, level };
+/**
+ * 排行条目：先交给 statsService 的共享归一化函数合并 HK/TW/MO 并取最高档，
+ * 再补上展示名与视觉权重，最后按「档位降序 + 国家代码升序」排序。
+ *
+ * 等级之间没有精确热度可比，固定用代码顺序保证确定性，也不泄漏数量信息。
+ * 无中文名（接口返回了 geoConstants 未收录的国家）时退回国家代码，仍然可展示。
+ */
+function normalizeCountries(
+  countries: ReadonlyArray<GeoObservatoryCountry> | null | undefined,
+): GeoEntry[] {
+  return mergeGeoCountryLevels(countries)
+    .map(({ key, level }) => ({
+      key,
+      level,
+      weight: GEO_LEVEL_WEIGHTS[level],
+      name: ALPHA2_TO_ZH_NAME[key] || key,
+    }))
+    .sort((a, b) => b.weight - a.weight || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
+const GEO_STATUS_VALUES = new Set<GeoObservatoryStatus>(['ready', 'empty', 'unavailable', 'error']);
+
 /**
- * 合并 / 归一后按「热度档位降序 + 国家代码升序」排序。
- * 等级之间没有精确热度可比，固定用代码顺序保证确定性，也不泄漏数量信息。
+ * 状态只允许暴露出合法枚举：未知字符串落回 `ready`（按数据渲染），
+ * 这样 `data-status` 永远不会透出后端的临时状态名。
  */
-function normalizeCountries(countries: ReadonlyArray<GeoObservatoryCountry> | null | undefined): GeoEntry[] {
-  const merged = new Map<string, GeoEntry>();
-  for (const item of countries ?? []) {
-    const normalized = normalizeCountry(item);
-    if (!normalized) continue;
-    const weight = GEO_LEVEL_WEIGHTS[normalized.level];
-    const previous = merged.get(normalized.key);
-    if (!previous) {
-      merged.set(normalized.key, {
-        key: normalized.key,
-        level: normalized.level,
-        weight,
-        // 无中文名时退回国家代码，仍然可展示。
-        name: ALPHA2_TO_ZH_NAME[normalized.key] || normalized.key,
-      });
-    } else if (weight > previous.weight) {
-      // 合并时取最高档：CN low + HK high 仍是 high，不回退。
-      previous.level = normalized.level;
-      previous.weight = weight;
-    }
-  }
-  return [...merged.values()].sort(
-    (a, b) => b.weight - a.weight || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
-  );
+function resolveStatus(status: GeoObservatoryStatus | string | undefined): GeoObservatoryStatus {
+  return status && GEO_STATUS_VALUES.has(status as GeoObservatoryStatus)
+    ? (status as GeoObservatoryStatus)
+    : 'ready';
 }
 
 const STATUS_COPY: Record<Exclude<GeoObservatoryStatus, 'ready'>, { title: string; body: string }> = {
@@ -157,15 +145,19 @@ export default function GeoObservatory({
   const selectedKey = selectedEntry?.key ?? null;
   const unmappedCount = entries.length - Object.keys(worldData).length;
   const hasCountries = entries.length > 0;
+  // 只暴露合法枚举；未知状态按 ready 处理（国家数只在 ready 且确有数据时出现）。
+  const resolvedStatus = resolveStatus(status);
+  const showCount = resolvedStatus === 'ready' && hasCountries;
 
   const handleSelect = useCallback((countryKey: string | null) => {
     setSelected(countryKey);
   }, []);
 
-  const headingId = 'geo-observatory-heading';
+  // 同一页面可能出现多个观测站（例如对比视图），heading id 必须实例唯一。
+  const headingId = useId();
 
   let body: React.ReactNode;
-  if (status === 'error') {
+  if (resolvedStatus === 'error') {
     body = statusBox(
       STATUS_COPY.error.title,
       STATUS_COPY.error.body,
@@ -176,9 +168,9 @@ export default function GeoObservatory({
       ) : null,
       true,
     );
-  } else if (status === 'unavailable') {
+  } else if (resolvedStatus === 'unavailable') {
     body = statusBox(STATUS_COPY.unavailable.title, STATUS_COPY.unavailable.body);
-  } else if (status === 'empty') {
+  } else if (resolvedStatus === 'empty') {
     body = statusBox(STATUS_COPY.empty.title, STATUS_COPY.empty.body);
   } else if (!hasCountries) {
     // 接口成功但列表为空：与「范围内无数据」「未配置」是不同事实。
@@ -309,7 +301,7 @@ export default function GeoObservatory({
       aria-label="全球足迹"
       aria-labelledby={headingId}
       data-selected={selectedKey ?? 'none'}
-      data-status={status}
+      data-status={resolvedStatus}
       className="min-w-0 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 sm:p-6"
     >
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
@@ -319,7 +311,7 @@ export default function GeoObservatory({
           </h3>
           <p className="mt-1.5 text-xs text-[var(--sf-ink-2)]">每一次到访，都在这里留下坐标。</p>
         </div>
-        {hasCountries ? (
+        {showCount ? (
           <span className="text-xs text-[var(--sf-ink-3)]">
             <b className="mr-1 font-mono text-base font-medium text-[var(--sf-accent)] tabular-nums">
               {entries.length}
