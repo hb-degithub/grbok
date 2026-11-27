@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import type { AnalyticsOverview, AnalyticsRange } from '../../../lib/analytics/types';
 
@@ -70,6 +70,35 @@ function daySeries(days: number) {
   });
 }
 
+/**
+ * 上一周期逐日序列：服务端 `previousSeries` 与当前窗口的「完整日」等长，
+ * 末位紧邻当前完整段首日（30d 当前完整日 29 天 → 上一周期 T-58..T-30）。
+ * 这里刻意不裁剪：前端必须自己按当前完整日等长裁剪后再交给 TrendPanel。
+ */
+function previousDaySeries(days: number, extra = 0) {
+  const end = Date.parse(`${END_DAY}T00:00:00Z`);
+  const count = days - 1 + extra;
+  return Array.from({ length: count }, (_, index) => {
+    const offset = days + (count - 1 - index);
+    return {
+      bucket: new Date(end - offset * DAY_MS).toISOString().slice(0, 10),
+      pageViews: 4 + index,
+      visitorDays: 2 + (index % 2),
+      complete: true,
+    };
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function monthSeries() {
   return [
     { bucket: '2026-10', pageViews: 400, visitorDays: 200, complete: true },
@@ -84,6 +113,7 @@ function overviewFor(
   const monthly = range === '1y' || range === 'all';
   const days = range === '7d' ? 7 : range === '90d' ? 90 : 30;
   const series = monthly ? monthSeries() : daySeries(monthly ? 30 : days);
+  const previousSeries = monthly ? [] : previousDaySeries(days);
   const windowStartDay = series[0]!.bucket;
   return {
     meta: {
@@ -93,7 +123,9 @@ function overviewFor(
       from: `${windowStartDay}T00:00:00.000Z`,
       toExclusive: `${END_DAY}T00:00:00.000Z`,
       compare: true,
-      previous: { fromDay: '2026-09-29', toDay: '2026-10-28' },
+      previous: previousSeries.length
+        ? { fromDay: previousSeries[0]!.bucket, toDay: previousSeries[previousSeries.length - 1]!.bucket }
+        : null,
       timezone: 'Asia/Shanghai',
       generatedAt: GENERATED_AT,
       filters: {},
@@ -126,6 +158,7 @@ function overviewFor(
     },
     compare: { available: true, baseline: 39.9, delta: 1.3, reason: null },
     series,
+    previousSeries,
     countries: [
       { key: 'CN', level: 'high' },
       { key: 'US', level: 'medium' },
@@ -179,10 +212,11 @@ describe('StatsDashboard · 公开观测站', () => {
       expect(screen.queryByText(stale)).toBeNull();
     }
 
-    // 首次请求就是公开范围，绝不带管理筛选或维度。
+    // 首次请求就是公开范围，绝不带管理筛选或维度；环比默认开启。
     expect(lastRequest().range).toBe('30d');
     expect(lastRequest().filters).toEqual({});
     expect(lastRequest().dimension).toBeUndefined();
+    expect(lastRequest().compare).toBe(true);
   });
 
   it('更新时间与观测窗口来自服务端，并给出诚实的隐私口径', async () => {
@@ -383,5 +417,204 @@ describe('StatsDashboard · 公开观测站', () => {
     const ranking = screen.getByTestId('geo-ranking').textContent ?? '';
     expect(ranking).not.toContain('次浏览');
     expect(ranking).not.toContain('访客·日');
+  });
+
+  it('地理骨架的绝对定位遮罩锚在自身卡片内，不会盖住 h1 与指标', () => {
+    overviewMock.mockReset();
+    overviewMock.mockReturnValue(new Promise(() => {}));
+
+    render(<StatsDashboard />);
+
+    const skeleton = screen.getByTestId('geo-skeleton');
+    const status = screen.getByText('正在加载地理数据…');
+    const box = status.parentElement as HTMLElement;
+    // 遮罩是 absolute inset-0：最近定位祖先必须是卡片内部的这个盒子，
+    // 否则它会按页面根节点铺满，盖住 h1 / 指标 / 范围按钮。
+    expect(box.className).toContain('relative');
+    const overlay = box.querySelector('.absolute');
+    expect(overlay).not.toBeNull();
+    expect(skeleton.contains(overlay)).toBe(true);
+    expect(overlay!.closest('.relative')).toBe(box);
+  });
+
+  it('30d → 7d 响应未返回时沿用旧标签并显式标注更新中，回来后整体换成 7d', async () => {
+    const pending = deferred<AnalyticsOverview>();
+    let call = 0;
+    overviewMock.mockReset();
+    overviewMock.mockImplementation(() => {
+      call += 1;
+      if (call === 1) return Promise.resolve(overviewFor('30d'));
+      return pending.promise;
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+    expect(screen.getByText('近 30 天浏览量')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '近 7 天' }));
+    await waitFor(() => expect(lastRequest().range).toBe('7d'));
+
+    // hook 保留旧数据的阶段：标签、窗口、趋势表都必须仍是旧数据的口径，
+    // 绝不能出现「近 7 天浏览量 + 30 天数字」。
+    expect(screen.getByText('近 30 天浏览量')).toBeTruthy();
+    expect(screen.queryByText('近 7 天浏览量')).toBeNull();
+    expect(screen.getByTestId('observatory-window').textContent).toContain('2026-10-29');
+    expect(screen.getByTestId('metric-value-pageViews').textContent).toBe('1,234');
+
+    // 明确「更新中」，而不是让用户以为旧数字已经是新范围。
+    const updating = screen.getByTestId('observatory-updating');
+    expect(updating.textContent).toContain('更新中');
+    expect(updating.textContent).toContain('近 7 天');
+    expect(updating.textContent).toContain('近 30 天');
+    expect(screen.getByTestId('observatory').getAttribute('aria-busy')).toBe('true');
+
+    // TrendPanel 的 loading 不得清空已有数据表（旧数据仍在，只是刷新中）。
+    const trendTable = screen.getByRole('region', { name: /访问趋势数据表/ });
+    expect(within(trendTable).getByText('2026-10-29')).toBeTruthy();
+
+    await act(async () => {
+      pending.resolve(overviewFor('7d'));
+      await pending.promise;
+    });
+
+    await waitFor(() => expect(screen.getByText('近 7 天浏览量')).toBeTruthy());
+    expect(screen.queryByTestId('observatory-updating')).toBeNull();
+    expect(screen.getByTestId('observatory-window').textContent).toContain('2026-11-21');
+    expect(screen.getByTestId('observatory').getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('新范围请求失败时保留旧窗口数据与旧标签，不改用新范围文案', async () => {
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    overviewMock.mockRejectedValueOnce({ code: 'NETWORK', status: 0, message: 'offline', detail: '' });
+    fireEvent.click(screen.getByRole('button', { name: '近 7 天' }));
+
+    const stale = await screen.findByTestId('observatory-stale');
+    expect(stale.textContent).toContain('网络连接失败');
+
+    // 失败后仍是上一份 30d 数据：文案必须与 meta/coverage 一致，不能漂成 7d。
+    expect(screen.getByText('近 30 天浏览量')).toBeTruthy();
+    expect(screen.queryByText('近 7 天浏览量')).toBeNull();
+    expect(screen.getByTestId('observatory-window').textContent).toContain('2026-10-29');
+    expect(screen.queryByTestId('observatory-updating')).toBeNull();
+    expect(screen.getByTestId('observatory').getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('compare=0 的公开链接显示「环比已关闭」，而不是「暂无可比历史」', async () => {
+    window.history.replaceState(null, '', '/stats?compare=0');
+    const base = overviewFor('30d');
+    overviewMock.mockReset();
+    overviewMock.mockResolvedValue({
+      ...base,
+      meta: { ...base.meta, compare: false },
+      compare: { available: false, baseline: null, delta: null, reason: null },
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    // 关闭状态必须真的进请求（不发 compare），且 UI 不把它说成缺历史。
+    expect(lastRequest().compare).toBe(false);
+    const compareLine = screen.getByTestId('metric-compare').textContent ?? '';
+    expect(compareLine).toBe('环比已关闭');
+    expect(compareLine).not.toContain('暂无可比历史');
+  });
+
+  it('coverage.detail=POLICY_LIMITED 时给出能力说明，不当作空数据或失败重试', async () => {
+    const base = overviewFor('30d');
+    overviewMock.mockReset();
+    overviewMock.mockResolvedValue({
+      ...base,
+      coverage: { ...base.coverage, detail: 'POLICY_LIMITED' },
+      availability: { views: false, interactions: false, geo: true },
+      series: [],
+      previousSeries: [],
+      metrics: {
+        pageViews: null,
+        visitorDays: null,
+        averageDaily: null,
+        completeDayAverage: null,
+        coveredDayAverage: null,
+        todayPartial: null,
+        interactions: null,
+      },
+      compare: { available: false, baseline: null, delta: null, reason: null },
+      topPosts: [],
+      topReferrers: [],
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    const capability = screen.getByTestId('views-capability').textContent ?? '';
+    expect(capability).toContain('只提供汇总与单维度排行');
+    expect(capability).toContain('不是空数据');
+    // 能力限制不是失败：不出现「可重试」的失败文案。
+    expect(capability).not.toContain('可重试');
+    expect(screen.queryByText('浏览数据暂不可用，可重试')).toBeNull();
+    // 互动指标同样按能力说明，而不是「失败可重试」。
+    expect(screen.getByTestId('interactions-capability').textContent).toContain('只提供汇总与单维度排行');
+    expect(screen.queryByText('互动数据暂不可用，可重试')).toBeNull();
+
+    // 排行空态同样解释能力边界，而不是普通「暂无内容数据」。
+    for (const name of ['热门内容', '访问来源']) {
+      const region = screen.getByRole('region', { name });
+      expect(within(region).getByText(/只提供汇总与单维度排行/)).toBeTruthy();
+      expect(within(region).queryByText('当前范围暂无内容数据')).toBeNull();
+    }
+  });
+
+  it('coverage.detail=CROSS_FILTER_REQUIRES_RAW 时说明保留期限制，不给重试入口', async () => {
+    const base = overviewFor('30d');
+    overviewMock.mockReset();
+    overviewMock.mockResolvedValue({
+      ...base,
+      coverage: { ...base.coverage, detail: 'CROSS_FILTER_REQUIRES_RAW' },
+      availability: { views: false, interactions: false, geo: true },
+      topPosts: [],
+      topReferrers: [],
+    });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    const capability = screen.getByTestId('views-capability').textContent ?? '';
+    expect(capability).toContain('早于原始事件保留期');
+    // 互动同为「筛选早于保留期、无法给出组合」，不能提示可重试。
+    expect(screen.getByTestId('interactions-capability').textContent).toContain('早于原始事件保留期');
+    expect(screen.queryByText(/浏览数据暂不可用/)).toBeNull();
+    expect(screen.queryByText(/互动数据暂不可用，可重试/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /重试浏览数据|重试刷新/ })).toBeNull();
+  });
+
+  it('存在 previousSeries 时按当前完整日等长裁剪并画出对比列', async () => {
+    const base = overviewFor('30d');
+    // 服务端给 30 天：前端必须裁到当前完整日的 29 天，否则 TrendPanel 会拒绝。
+    base.previousSeries = previousDaySeries(30, 1);
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    expect(screen.getByRole('columnheader', { name: /上一周期浏览量/ })).toBeTruthy();
+    expect(screen.queryByTestId('compare-note')).toBeNull();
+    expect(document.body.textContent ?? '').not.toMatch(/接口不返回|永不返回/);
+  });
+
+  it('没有 previousSeries 时只说明「本次没有序列」，不断言接口永不返回', async () => {
+    const base = overviewFor('30d');
+    overviewMock.mockReset();
+    overviewMock.mockResolvedValue({ ...base, previousSeries: [] });
+
+    render(<StatsDashboard />);
+    await screen.findByTestId('metric-readouts');
+
+    const note = screen.getByTestId('compare-note').textContent ?? '';
+    expect(note).toContain('本次');
+    expect(note).toContain('上一周期');
+    expect(note).not.toMatch(/接口不返回|永不返回/);
+    // TrendPanel 自己说明没有可用的上一周期数据，而不是画一条假虚线。
+    expect(screen.getByText('暂无可比历史')).toBeTruthy();
+    expect(screen.queryByRole('columnheader', { name: /上一周期浏览量/ })).toBeNull();
   });
 });

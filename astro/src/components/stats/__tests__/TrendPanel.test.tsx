@@ -552,4 +552,18 @@ describe('TrendPanel', () => {
     expect(screen.getByText('当前范围暂无浏览数据')).toBeTruthy();
     expect(screen.queryByRole('table', { name: /访问趋势数据/ })).toBeNull();
   });
+
+  it('loading 刷新时保留已有数据表，不退回骨架，也不改写数字', () => {
+    const series = [point(day(0), 3), point(day(1), 5)];
+    render(<TrendPanel series={series} loading onRetry={vi.fn()} />);
+
+    // 页面在「更新中」时，趋势表必须还是上一份真实数据（不是骨架 / 空态）。
+    const table = screen.getByRole('table', { name: /访问趋势数据/ });
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(screen.queryByText('正在加载趋势数据…')).toBeNull();
+    expect(screen.queryByText('当前范围暂无浏览数据')).toBeNull();
+
+    const section = screen.getByRole('heading', { name: '浏览趋势' }).closest('section');
+    expect(section?.getAttribute('aria-busy')).toBe('true');
+  });
 });

@@ -37,6 +37,11 @@ export interface MetricReadoutsProps {
   coverage?: AnalyticsCoverage | null;
   /** 已知范围时优先使用（如 `30d`）；缺省时从 coverage 的窗口推导「近 N 天」。 */
   range?: AnalyticsRange | string;
+  /**
+   * 环比开关（`useAnalytics().query.compare`）。缺省 `true`：只有显式关闭时
+   * 才把「暂无可比历史」换成「环比已关闭」，否则会把用户主动关闭误报成缺历史。
+   */
+  compareEnabled?: boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -63,7 +68,13 @@ interface Readout {
   value: string;
 }
 
-export default function MetricReadouts({ metrics, compare, coverage, range }: MetricReadoutsProps) {
+export default function MetricReadouts({
+  metrics,
+  compare,
+  coverage,
+  range,
+  compareEnabled = true,
+}: MetricReadoutsProps) {
   const headingId = useId();
   const readouts: Readout[] = [
     { key: 'pageViews', label: pageViewsLabel(range, coverage), value: formatMetricOf(metrics, 'pageViews') },
@@ -103,7 +114,7 @@ export default function MetricReadouts({ metrics, compare, coverage, range }: Me
 
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[11px] text-[var(--sf-ink-3)]">
         <p data-testid="metric-compare" className="m-0 text-[var(--sf-ink-2)]">
-          {compareText(compare)}
+          {compareText(compare, { enabled: compareEnabled })}
         </p>
         <p data-testid="metric-coverage" className="m-0">
           {coverageText(coverage)}

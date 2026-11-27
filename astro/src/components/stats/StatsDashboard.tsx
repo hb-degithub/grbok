@@ -20,6 +20,7 @@ import {
 import type {
   AnalyticsOverview,
   AnalyticsRange,
+  AnalyticsSeriesPoint,
   AnalyticsUrlIssue,
 } from '../../lib/analytics/types';
 import DualModeGeoMap from './DualModeGeoMap';
@@ -44,10 +45,10 @@ import TrendPanel from './TrendPanel';
  * 3. **不伪造**：更新时间 / 观测窗口 / 覆盖率 / 环比全部来自服务端字段；
  *    地图只有热度档位，小样本国家只提示「存在」不披露计数。
  *
- * 说明（契约缺口，已在 Task 8 报告中记录）：`/api/analytics/overview` 只返回
- * 上一周期日均（`compare.baseline/delta`）与窗口边界，**没有逐日上一周期序列**，
- * 因此趋势卡不绘制对比虚线（TrendPanel 会给出「没有可用的上一周期数据」），
- * 环比只在指标卡的完整日日均口径里呈现。这里绝不拿别的数据源拼一条假虚线。
+ * 说明（契约缺口）：`/api/analytics/overview` 现在会在 `compare.available` 为真时
+ * 返回 `previousSeries`（与当前窗口等长的上一周期逐日序列）。前端只按「当前完整日」
+ * 等长裁剪后交给 TrendPanel 画虚线，绝不跨数据源拼一条近似曲线；响应里没有序列时
+ * 只说明「本次没有」，不假设接口永远不返回（后端可能灰度/回滚）。
  *
  * `variant="admin"` 暂时保留旧看板，等 Task 9 把 `/admin/stats` 并入
  * `/admin/insights` 后整段删除。
@@ -119,6 +120,46 @@ function ignoredParamNames(issues: readonly AnalyticsUrlIssue[]): string[] {
   return names;
 }
 
+/**
+ * 数据自身的范围（`meta.range`），不是地址栏里正在请求的范围。
+ *
+ * 切换范围时 hook 会保留上一次成功数据，此刻 `query.range` 已经是新值，
+ * 而数据仍是旧的；标签/口径必须跟数据走，否则就是「新标签配旧数据」。
+ */
+function displayRangeOf(overview: AnalyticsOverview | null): AnalyticsRange | undefined {
+  const raw = overview?.meta?.range;
+  if (typeof raw !== 'string') return undefined;
+  return (RANGE_OPTIONS as readonly string[]).includes(raw) ? (raw as AnalyticsRange) : undefined;
+}
+
+/**
+ * 能力限制文案：`POLICY_LIMITED` / `CROSS_FILTER_REQUIRES_RAW` 是服务端明确的
+ * 能力边界，不是空数据、也不是可重试的失败。
+ */
+function capabilityText(detail: string | null | undefined): string {
+  const text = detailText(detail);
+  return text ? `${text}（服务端能力限制，不是空数据）` : '';
+}
+
+/**
+ * 上一周期逐日序列 → 按当前「完整日」等长裁剪。
+ *
+ * 服务端 `previousSeries` 可能与当前窗口完整日数不同（例如今天尚未日结），
+ * TrendPanel 要求严格等长；这里只做等长裁剪，不做补零、不做跨源拼接。
+ * 裁剪后仍由 TrendPanel 校验粒度、顺序与是否重叠。
+ */
+function comparisonSeriesOf(overview: AnalyticsOverview | null): AnalyticsSeriesPoint[] | undefined {
+  const previous = overview?.previousSeries;
+  if (!Array.isArray(previous) || previous.length === 0) return undefined;
+  const completeCount = (overview?.series ?? []).filter((point) => point?.complete !== false).length;
+  if (completeCount === 0) return undefined;
+  const sorted = [...previous]
+    .filter((point) => point && typeof point.bucket === 'string')
+    .sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0));
+  if (sorted.length < completeCount) return undefined;
+  return sorted.slice(sorted.length - completeCount);
+}
+
 function ReadoutsSkeleton() {
   return (
     <div data-testid="readouts-skeleton" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -157,7 +198,9 @@ function GeoSkeleton() {
       <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(240px,1fr)]">
         <div className="min-w-0">
           <div
-            className="flex items-center justify-center rounded-[3px] border border-[var(--sf-line-soft)]"
+            // `relative` 是遮罩的定位锚点：缺少它时 `absolute inset-0` 会按页面根
+            // 节点铺满，把 h1、指标与范围按钮一起盖住（审查问题 1）。
+            className="relative flex items-center justify-center rounded-[3px] border border-[var(--sf-line-soft)]"
             style={{ height: 'clamp(280px, 60vw, 520px)' }}
           >
             <div className="skeleton absolute inset-0" aria-hidden="true" />
@@ -208,14 +251,31 @@ function PublicObservatory() {
     retryOverview,
   } = useAnalytics({ scope: 'public' });
 
-  const range = query.range;
-  const monthly = range === '1y' || range === 'all';
+  const requestedRange = query.range;
   const loading = overview === null && overviewStatus !== 'error';
   const errorOnly = overview === null && overviewStatus === 'error';
   const coverage = overview?.coverage ?? null;
+  /** 数据自身的范围；切换中的旧数据不能套上地址栏里的新范围。 */
+  const dataRange = displayRangeOf(overview);
+  /** 更新中：hook 保留旧数据、同时为新范围取数。 */
+  const updating = overview !== null && overviewStatus === 'loading';
+  /**
+   * 标签口径：有数据时以 `overview.meta.range` 为准（没有就交给 coverage 推导）；
+   * 还没有任何数据时才回退到请求范围（骨架/错误态不显示数字）。
+   */
+  const labelRange = overview ? dataRange : requestedRange;
+  const monthly = labelRange === '1y' || labelRange === 'all';
+  const updatingText = dataRange
+    ? `更新中：正在请求${rangeLabel(requestedRange)}数据，当前仍显示${rangeLabel(dataRange)}的上一份结果。`
+    : `更新中：正在请求${rangeLabel(requestedRange)}数据，当前仍显示上一份结果。`;
 
   const viewsUnavailable = overview?.availability?.views === false;
   const interactionsUnavailable = overview?.availability?.interactions === false;
+  /** 能力边界（不是空数据，也不是可重试的失败）。 */
+  const capabilityLimited =
+    coverage?.detail === 'POLICY_LIMITED' || coverage?.detail === 'CROSS_FILTER_REQUIRES_RAW';
+  const capabilityNote = capabilityText(coverage?.detail);
+  const compareSeries = comparisonSeriesOf(overview);
 
   const geoStatus = (() => {
     if (errorOnly) return 'error';
@@ -226,7 +286,6 @@ function PublicObservatory() {
   const generated = overview ? formatGeneratedAt(overview.meta?.generatedAt, coverage?.timezone) : null;
   const windowLabel = windowLabelOf(overview) ?? (loading ? '加载中…' : '窗口不可用');
   const ignored = ignoredParamNames(urlIssues);
-  const capabilityNote = coverage ? detailText(coverage.detail) : '';
 
   const postItems = useMemo<RankedBreakdownItem[]>(
     () =>
@@ -251,15 +310,27 @@ function PublicObservatory() {
     [overview?.topReferrers],
   );
 
-  const viewsEmptyText = viewsUnavailable
-    ? sectionUnavailableText('views')
-    : '当前范围暂无内容数据';
+  // 能力限制优先于「不可用」：不能把服务端明确的能力边界说成失败重试。
+  const viewsUnavailableText = capabilityLimited
+    ? `浏览指标不可用：${capabilityNote}，无需重试`
+    : sectionUnavailableText('views');
+  const interactionsUnavailableText = capabilityLimited
+    ? `互动指标不可用：${capabilityNote}，无需重试`
+    : sectionUnavailableText('interactions');
+  const viewsEmptyText = capabilityLimited
+    ? capabilityNote
+    : viewsUnavailable
+      ? sectionUnavailableText('views')
+      : '当前范围暂无内容数据';
 
   return (
     <div
       data-testid="observatory"
-      data-range={range}
-      aria-busy={loading}
+      // data-range 是地址栏/请求的范围（导航状态）；data-displayed-range 是这屏
+      // 数据自身的范围。两者在「更新中」会短暂不同，测试与样式都可区分。
+      data-range={requestedRange}
+      data-displayed-range={dataRange ?? ''}
+      aria-busy={loading || updating}
       className="space-y-4"
     >
       <header className="flex flex-col gap-3">
@@ -284,7 +355,7 @@ function PublicObservatory() {
 
         <div data-testid="observatory-range" role="group" aria-label="时间范围" className="flex flex-wrap gap-2">
           {RANGE_OPTIONS.map((option) => {
-            const active = option === range;
+            const active = option === requestedRange;
             return (
               <button
                 key={option}
@@ -322,6 +393,17 @@ function PublicObservatory() {
         ) : null}
       </header>
 
+      {/* 更新中：旧数据仍在屏上，必须显式说明而不是让新按钮配旧数字。 */}
+      {updating ? (
+        <p
+          data-testid="observatory-updating"
+          role="status"
+          className="m-0 rounded-[3px] border border-[var(--sf-line-soft)] bg-[var(--sf-canvas)] px-3 py-2 text-[11px] leading-relaxed text-[var(--sf-ink-2)]"
+        >
+          {updatingText}
+        </p>
+      ) : null}
+
       {/* 刷新失败：保留上一次成功数据，只标注它可能不是最新。 */}
       {overview && overviewError ? (
         <div
@@ -346,7 +428,10 @@ function PublicObservatory() {
           metrics={overview.metrics}
           compare={overview.compare}
           coverage={overview.coverage}
-          range={range}
+          // 标签跟数据范围走：更新中仍显示旧数据的「近 30 天」，不提前换成新范围。
+          range={dataRange}
+          // 公开页也可能从 canonical 链接带 compare=0：必须显示「环比已关闭」。
+          compareEnabled={query.compare}
         />
       ) : (
         <section
@@ -362,17 +447,21 @@ function PublicObservatory() {
       )}
 
       {viewsUnavailable ? (
-        <p data-testid="views-unavailable" role="status" className="m-0 text-[11px] text-[var(--sf-ink-2)]">
-          {sectionUnavailableText('views')}
+        <p
+          data-testid={capabilityLimited ? 'views-capability' : 'views-unavailable'}
+          role="status"
+          className="m-0 text-[11px] text-[var(--sf-ink-2)]"
+        >
+          {viewsUnavailableText}
         </p>
       ) : null}
       {interactionsUnavailable ? (
         <p
-          data-testid="interactions-unavailable"
+          data-testid={capabilityLimited ? 'interactions-capability' : 'interactions-unavailable'}
           role="status"
           className="m-0 text-[11px] text-[var(--sf-ink-2)]"
         >
-          {sectionUnavailableText('interactions')}
+          {interactionsUnavailableText}
         </p>
       ) : null}
 
@@ -382,18 +471,19 @@ function PublicObservatory() {
       ) : (
         <TrendPanel
           series={overview?.series ?? []}
+          compareSeries={compareSeries}
           coverage={coverage}
-          loading={overviewStatus === 'loading'}
+          // 更新中保留旧趋势表（TrendPanel 不退回骨架），只用 busy 标记刷新。
+          loading={updating}
           error={errorOnly ? overviewError : null}
           onRetry={retryOverview}
         />
       )}
 
-      {/* 公开契约没有逐日上一周期序列：明确解释为什么趋势卡没有虚线。 */}
-      {overview?.compare?.available ? (
+      {/* 服务端给了序列就画虚线（TrendPanel 自己校验对齐）；没给才解释「本次没有」。 */}
+      {overview?.compare?.available && !compareSeries ? (
         <p data-testid="compare-note" className="m-0 text-[10px] leading-relaxed text-[var(--sf-ink-3)]">
-          环比基线来自服务端上一完整周期的日均（见上方指标卡）；公开接口不返回逐日的上一周期序列，
-          因此趋势卡不绘制对比虚线，也不跨数据源拼一条近似曲线。
+          本次响应没有可用的上一周期逐日序列，趋势卡暂不绘制对比虚线；环比仍以上方指标卡的完整日日均差为准。
         </p>
       ) : null}
 

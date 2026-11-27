@@ -99,6 +99,25 @@ describe('MetricReadouts', () => {
     expect(screen.getByTestId('metric-compare').textContent).toBe('暂无可比历史');
   });
 
+  it('renders 环比已关闭 when the caller passed compareEnabled=false', () => {
+    render(
+      <MetricReadouts
+        metrics={metrics}
+        compare={unavailableCompare}
+        coverage={coverage}
+        compareEnabled={false}
+      />,
+    );
+    const text = screen.getByTestId('metric-compare').textContent ?? '';
+    expect(text).toBe('环比已关闭');
+    expect(text).not.toBe('暂无可比历史');
+  });
+
+  it('keeps the legacy unavailable copy when compareEnabled is omitted (default true)', () => {
+    render(<MetricReadouts metrics={metrics} compare={unavailableCompare} coverage={coverage} />);
+    expect(screen.getByTestId('metric-compare').textContent).toBe('暂无可比历史');
+  });
+
   it('renders a truthful comparison only when available', () => {
     render(<MetricReadouts metrics={metrics} compare={availableCompare} coverage={coverage} />);
     const text = screen.getByTestId('metric-compare').textContent ?? '';
