@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import {
   compareText,
   coverageText,
@@ -26,6 +26,9 @@ import type {
  * 不使用 CountUp 之类的入场动画：SSR 会先渲染 0 再跳到真实值（既是错误
  * 信息也是 CLS 来源），且在减少动态效果下还需要额外分支。数字直接呈现
  * 真值，`tabular-nums` 保证等宽，不做「看起来在动」的伪装。
+ *
+ * 标题 id 用 `useId`：同一页面可能同时存在公开与后台两套指标卡，
+ * 固定 id 会造成 `aria-labelledby` 指向重复元素。
  */
 
 export interface MetricReadoutsProps {
@@ -61,6 +64,7 @@ interface Readout {
 }
 
 export default function MetricReadouts({ metrics, compare, coverage, range }: MetricReadoutsProps) {
+  const headingId = useId();
   const readouts: Readout[] = [
     { key: 'pageViews', label: pageViewsLabel(range, coverage), value: formatMetricOf(metrics, 'pageViews') },
     { key: 'visitorDays', label: metricLabel('visitorDays'), value: formatMetricOf(metrics, 'visitorDays') },
@@ -69,8 +73,8 @@ export default function MetricReadouts({ metrics, compare, coverage, range }: Me
   ];
 
   return (
-    <section data-testid="metric-readouts" aria-labelledby="metric-readouts-heading" className="space-y-2">
-      <h3 id="metric-readouts-heading" className="sr-only">
+    <section data-testid="metric-readouts" aria-labelledby={headingId} className="space-y-2">
+      <h3 id={headingId} className="sr-only">
         核心指标
       </h3>
 

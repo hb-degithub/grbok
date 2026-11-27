@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 
 import TrendPanel from '../TrendPanel';
+import type { AnalyticsCoverage } from '../../../lib/analytics/types';
 
 /**
  * 观测站趋势面板契约（设计 §4.3 / §9.1）。
@@ -49,6 +50,7 @@ const coreMock = vi.hoisted(() => {
     danger: '#b42318',
     warning: '#7a5200',
     success: '#0d6b46',
+    mono: "'Geist Mono Variable', ui-monospace, monospace",
   };
 
   const initChart = vi.fn(() => {
@@ -141,6 +143,26 @@ function point(bucket: string, pageViews: number, visitorDays = pageViews, compl
   return { bucket, pageViews, visitorDays, complete };
 }
 
+
+function coverageOf(overrides: Partial<AnalyticsCoverage> = {}): AnalyticsCoverage {
+  return {
+    mode: 'mixed-daily',
+    timezone: 'Asia/Shanghai',
+    sourceMinDay: '2026-01-01',
+    rawFromDay: '2026-08-29',
+    rawStartDay: '2026-08-29',
+    lastFinalizedDay: '2026-11-26',
+    windowStartDay: '2026-11-20',
+    windowEndDay: '2026-11-26',
+    metricEndDay: '2026-11-26',
+    coveredDays: 7,
+    missingDays: [],
+    partial: false,
+    detail: 'available',
+    ...overrides,
+  };
+}
+
 describe('TrendPanel', () => {
   beforeEach(() => {
     MockIntersectionObserver.instances.length = 0;
@@ -168,7 +190,7 @@ describe('TrendPanel', () => {
     const series = Array.from({ length: 7 }, (_, index) => point(day(index), 0, 0));
     render(<TrendPanel series={series} loading={false} onRetry={vi.fn()} />);
 
-    const table = screen.getByRole('table', { name: '访问趋势数据' });
+    const table = screen.getByRole('table', { name: /访问趋势数据/ });
     expect(table).toBeTruthy();
     // 表头 + 7 个真实 0 浏览日；0 不是「无数据」。
     expect(table.querySelectorAll('tbody tr')).toHaveLength(7);
@@ -186,7 +208,7 @@ describe('TrendPanel', () => {
     const series = [point(day(0), 0, 0), point(day(2), 4, 2)];
     render(<TrendPanel series={series} loading={false} onRetry={vi.fn()} />);
 
-    const table = screen.getByRole('table', { name: '访问趋势数据' });
+    const table = screen.getByRole('table', { name: /访问趋势数据/ });
     expect(table.querySelectorAll('tbody tr')).toHaveLength(3);
     expect(screen.getByText('2026-11-21')).toBeTruthy();
     expect(screen.getByText('缺日结数据')).toBeTruthy();
@@ -217,7 +239,7 @@ describe('TrendPanel', () => {
     expect(names).not.toContain('上一周期');
   });
 
-  it('plots a dashed comparison line only when both periods are fully finalized', async () => {
+  it('plots a dashed comparison line when the complete segment aligns with a previous period', async () => {
     const series = [point(day(0), 3, 2), point(day(1), 5, 3)];
     const compareSeries = [point('2026-11-18', 4, 2), point('2026-11-19', 6, 3)];
     render(
@@ -247,7 +269,7 @@ describe('TrendPanel', () => {
       />,
     );
 
-    expect(screen.getByRole('table', { name: '访问趋势数据' })).toBeTruthy();
+    expect(screen.getByRole('table', { name: /访问趋势数据/ })).toBeTruthy();
     expect(screen.getByText('查询失败，请稍后重试')).toBeTruthy();
 
     const reload = vi.fn();
@@ -261,7 +283,7 @@ describe('TrendPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试趋势数据' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(reload).not.toHaveBeenCalled();
-    expect(screen.getByRole('table', { name: '访问趋势数据' })).toBeTruthy();
+    expect(screen.getByRole('table', { name: /访问趋势数据/ })).toBeTruthy();
 
     if (descriptor) Object.defineProperty(window.location, 'reload', descriptor);
   });
@@ -276,7 +298,7 @@ describe('TrendPanel', () => {
       intersect();
     });
     await waitFor(() => expect(screen.getByText('图表渲染失败，数据表仍可使用')).toBeTruthy());
-    expect(screen.getByRole('table', { name: '访问趋势数据' })).toBeTruthy();
+    expect(screen.getByRole('table', { name: /访问趋势数据/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '重试图表' }));
     await waitFor(() => expect(coreMock.initChart).toHaveBeenCalledTimes(2));
@@ -342,9 +364,192 @@ describe('TrendPanel', () => {
     await waitFor(() => expect(lastOption().animation).toBe(false));
   });
 
+
+  it('synthesizes missing rows at both window boundaries instead of zeroes', async () => {
+    const coverage = coverageOf({
+      windowStartDay: '2026-11-20',
+      windowEndDay: '2026-11-23',
+      missingDays: ['2026-11-20', '2026-11-23'],
+    });
+    render(
+      <TrendPanel
+        series={[point(day(1), 5, 3)]}
+        compareSeries={[point('2026-11-21', 1), point('2026-11-22', 2)]}
+        coverage={coverage}
+        windowStart="2026-11-20"
+        windowEnd="2026-11-23"
+        loading={false}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    const table = screen.getByRole('table', { name: /访问趋势数据/ });
+    // 窗口 20-23 共 4 天：只有 21 号有数据，首末边界都必须是“缺日结数据”而不是 0。
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(4);
+    expect(screen.getAllByText('缺日结数据')).toHaveLength(3);
+    expect(screen.getByText('暂无可比历史')).toBeTruthy();
+
+    await act(async () => {
+      intersect();
+    });
+    await waitFor(() => expect(coreMock.initChart).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(lastOption().series[0].data).toEqual([null, 5, null, null]));
+    expect(lastOption().series.map((entry: any) => entry.name)).not.toContain('上一周期');
+  });
+
+  it('compares only finalized days when today is still open', async () => {
+    const series = [
+      point('2026-11-24', 4, 2, true),
+      point('2026-11-25', 6, 3, true),
+      point('2026-11-26', 1, 1, false),
+    ];
+    const compareSeries = [point('2026-11-22', 3, 1, true), point('2026-11-23', 5, 2, true)];
+    render(<TrendPanel series={series} compareSeries={compareSeries} loading={false} onRetry={vi.fn()} />);
+
+    expect(screen.getByText('尚未日结')).toBeTruthy();
+    expect(screen.queryByText('暂无可比历史')).toBeNull();
+
+    await act(async () => {
+      intersect();
+    });
+    await waitFor(() => expect(coreMock.initChart).toHaveBeenCalledTimes(1));
+    const compareEntry = lastOption().series.find((entry: any) => entry.name === '上一周期');
+    expect(compareEntry).toBeTruthy();
+    // 今天不参与对比：两个完整日对齐上一周期，今天留 null 而不是伪造一个值。
+    expect(compareEntry.data).toEqual([3, 5, null]);
+    expect(compareEntry.lineStyle.color).toBe(coreMock.tokens.ink3);
+
+    const table = screen.getByRole('table', { name: /访问趋势数据/ });
+    expect(within(table).getByText('上一周期浏览量')).toBeTruthy();
+    const rows = table.querySelectorAll('tbody tr');
+    expect(rows[0]!.querySelectorAll('td')[2]!.textContent).toBe('3');
+    expect(rows[1]!.querySelectorAll('td')[2]!.textContent).toBe('5');
+    expect(rows[2]!.querySelectorAll('td')[2]!.textContent).toContain('—');
+    expect(rows[2]!.querySelectorAll('td')[2]!.textContent).toContain('不参与对比');
+  });
+
+  it('refuses comparison when coverage reports missing rollup days', async () => {
+    const coverage = coverageOf({ missingDays: ['2026-11-10'] });
+    render(
+      <TrendPanel
+        series={[point('2026-11-24', 4), point('2026-11-25', 6)]}
+        compareSeries={[point('2026-11-22', 1), point('2026-11-23', 2)]}
+        coverage={coverage}
+        loading={false}
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('暂无可比历史')).toBeTruthy();
+    expect(screen.getByText(/存在缺日结日期/)).toBeTruthy();
+
+    await act(async () => {
+      intersect();
+    });
+    await waitFor(() => expect(coreMock.initChart).toHaveBeenCalledTimes(1));
+    expect(lastOption().series.map((entry: any) => entry.name)).not.toContain('上一周期');
+  });
+
+  it('refuses a comparison whose previous period overlaps the current segment', async () => {
+    render(
+      <TrendPanel
+        series={[point('2026-11-24', 4), point('2026-11-25', 6)]}
+        compareSeries={[point('2026-11-24', 1), point('2026-11-25', 2)]}
+        loading={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('暂无可比历史')).toBeTruthy();
+    expect(screen.getByText(/时间重叠/)).toBeTruthy();
+  });
+
+  it('refuses a comparison whose bucket count differs from the complete segment', () => {
+    render(
+      <TrendPanel
+        series={[point('2026-11-24', 4), point('2026-11-25', 6)]}
+        compareSeries={[point('2026-11-21', 1), point('2026-11-22', 2), point('2026-11-23', 3)]}
+        loading={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('暂无可比历史')).toBeTruthy();
+    expect(screen.getByText(/天数与当前周期不一致/)).toBeTruthy();
+  });
+
+  it('honours an explicit compareEnabled={false}', () => {
+    render(
+      <TrendPanel
+        series={[point('2026-11-24', 4), point('2026-11-25', 6)]}
+        compareSeries={[point('2026-11-22', 1), point('2026-11-23', 2)]}
+        compareEnabled={false}
+        loading={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('暂无可比历史')).toBeTruthy();
+    expect(screen.getByText(/对比已关闭/)).toBeTruthy();
+  });
+
+  it('names the table and chart with daily granularity', async () => {
+    render(<TrendPanel series={[point('2026-11-24', 1)]} loading={false} onRetry={vi.fn()} />);
+    expect(screen.getByRole('region', { name: '访问趋势数据表（自然日）' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: /自然日数据点/ })).toBeTruthy();
+    await act(async () => {
+      intersect();
+    });
+    await waitFor(() => expect(coreMock.initChart).toHaveBeenCalledTimes(1));
+  });
+
+  it('uses month wording and a month aria-label for monthly buckets', () => {
+    render(
+      <TrendPanel
+        series={[
+          { bucket: '2026-09', pageViews: 2, visitorDays: 2, complete: true },
+          { bucket: '2026-11', pageViews: 1, visitorDays: 1, complete: false },
+        ]}
+        loading={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('region', { name: '访问趋势数据表（月份）' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: '月份' })).toBeTruthy();
+    expect(screen.getByText('尚未月结')).toBeTruthy();
+    expect(screen.getByText(/共 2 个月份/)).toBeTruthy();
+    expect(screen.queryByText('尚未日结')).toBeNull();
+  });
+
+  it('uses unique heading ids when several panels render together', () => {
+    const { container } = render(
+      <>
+        <TrendPanel series={[point('2026-11-24', 1)]} loading={false} onRetry={vi.fn()} />
+        <TrendPanel series={[point('2026-11-25', 2)]} loading={false} onRetry={vi.fn()} />
+      </>,
+    );
+    const ids = Array.from(container.querySelectorAll('[id]')).map((node) => node.id);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).not.toContain('trend-panel-heading');
+  });
+
+  it('renders tooltip content as text nodes and uses the mono token', async () => {
+    render(<TrendPanel series={[point('2026-11-24', 3)]} loading={false} onRetry={vi.fn()} />);
+    await act(async () => {
+      intersect();
+    });
+    await waitFor(() => expect(coreMock.initChart).toHaveBeenCalledTimes(1));
+    const option = lastOption();
+    expect(option.textStyle.fontFamily).toBe(coreMock.tokens.mono);
+
+    const content = option.tooltip.formatter([{ dataIndex: 0 }]) as HTMLElement;
+    expect(content).toBeInstanceOf(HTMLElement);
+    expect(content.innerHTML).not.toContain('<br');
+    expect(content.textContent).toContain('2026-11-24');
+    expect(content.textContent).toContain('浏览量：3');
+  });
+
   it('renders an honest empty state instead of an empty chart', async () => {
     render(<TrendPanel series={[]} loading={false} onRetry={vi.fn()} />);
     expect(screen.getByText('当前范围暂无浏览数据')).toBeTruthy();
-    expect(screen.queryByRole('table', { name: '访问趋势数据' })).toBeNull();
+    expect(screen.queryByRole('table', { name: /访问趋势数据/ })).toBeNull();
   });
 });

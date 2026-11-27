@@ -44,7 +44,14 @@ export type ChartTokenKey =
   | 'warning'
   | 'success';
 
-export type ChartTokens = Record<ChartTokenKey, string>;
+export type ChartTokens = Record<ChartTokenKey, string> & {
+  /**
+   * 画布字体。ECharts 不会继承页面 `font-family`：不显式设置时坐标轴/图例
+   * 会落到浏览器默认衬线字体。数字密集的趋势图用与页面一致的 mono 字体
+   * 更易读，也避免与表格的 `tabular-nums` 视觉割裂。
+   */
+  mono: string;
+};
 
 /**
  * 令牌 → CSS 变量名。必须显式映射：`ink2` / `ink3` 对应的变量是
@@ -79,7 +86,11 @@ const TOKEN_FALLBACKS: ChartTokens = {
   danger: '#b42318',
   warning: '#7a5200',
   success: '#0d6b46',
+  mono: "'Geist Mono Variable', 'Fira Code', ui-monospace, monospace",
 };
+
+/** 字体令牌不是 `--sf-*` 颜色，单独读取；与 `global.css` 的 `--font-mono` 对齐。 */
+const MONO_VAR = '--font-mono';
 
 /**
  * 读一个 `--sf-*` 令牌。
@@ -100,9 +111,10 @@ function readToken(name: string, fallback: string): string {
 /** 在创建 option 时解析当前主题下的画布令牌（不要缓存到模块级）。 */
 export function chartTokens(): ChartTokens {
   const tokens = {} as ChartTokens;
-  for (const key of Object.keys(TOKEN_FALLBACKS) as ChartTokenKey[]) {
+  for (const key of Object.keys(TOKEN_VARS) as ChartTokenKey[]) {
     tokens[key] = readToken(TOKEN_VARS[key], TOKEN_FALLBACKS[key]);
   }
+  tokens.mono = readToken(MONO_VAR, TOKEN_FALLBACKS.mono);
   return tokens;
 }
 
@@ -173,16 +185,35 @@ export function isReducedMotion(): boolean {
   }
 }
 
+/** 比较两份已解析的令牌，判断“主题真的变了吗”。 */
+function tokensEqual(a: ChartTokens, b: ChartTokens): boolean {
+  for (const key of Object.keys(a) as Array<keyof ChartTokens>) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 /**
  * 监听主题变化：根元素 class / data-theme / style 变化，以及系统配色偏好。
  * 返回取消订阅函数；画布颜色不能只算一次，否则切主题后图表仍是旧色。
+ *
+ * 只在解析后的令牌**确实变化**时才通知：根元素 `style` 会被主题脚本之外的
+ * 代码频繁改写（如滚动进度、调试样式），按属性变化直接重画会白白重建图表。
  */
 export function watchTheme(listener: () => void): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
 
+  let snapshot = chartTokens();
+  const notifyIfTokensChanged = () => {
+    const next = chartTokens();
+    if (tokensEqual(snapshot, next)) return;
+    snapshot = next;
+    listener();
+  };
+
   let observer: MutationObserver | null = null;
   if (typeof MutationObserver !== 'undefined') {
-    observer = new MutationObserver(() => listener());
+    observer = new MutationObserver(notifyIfTokensChanged);
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['class', 'data-theme', 'style'],
@@ -190,15 +221,14 @@ export function watchTheme(listener: () => void): () => void {
   }
 
   let media: MediaQueryList | null = null;
-  const onMediaChange = () => listener();
   if (typeof window.matchMedia === 'function') {
     media = window.matchMedia('(prefers-color-scheme: dark)');
-    media.addEventListener?.('change', onMediaChange);
+    media.addEventListener?.('change', notifyIfTokensChanged);
   }
 
   return () => {
     observer?.disconnect();
-    media?.removeEventListener?.('change', onMediaChange);
+    media?.removeEventListener?.('change', notifyIfTokensChanged);
   };
 }
 
