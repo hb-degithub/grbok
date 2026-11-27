@@ -38,6 +38,14 @@ http://img.hlydwz.com {
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
+            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
+            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
+            # 提供，无法在这里验证来源的地理头一律不向上游透传。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
         }
     }
 
@@ -78,6 +86,14 @@ http://img.hlydwz.com {
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
+            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
+            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
+            # 提供，无法在这里验证来源的地理头一律不向上游透传。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
         }
     }
 }
@@ -298,6 +314,14 @@ http://img.hlydwz.com {
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
+            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
+            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
+            # 提供，无法在这里验证来源的地理头一律不向上游透传。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
         }
     }
 
@@ -316,6 +340,14 @@ http://img.hlydwz.com {
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
+            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
+            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
+            # 提供，无法在这里验证来源的地理头一律不向上游透传。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
         }
     }
 
@@ -341,6 +373,14 @@ http://img.hlydwz.com {
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
+            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
+            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
+            # 提供，无法在这里验证来源的地理头一律不向上游透传。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
 
             header_down Access-Control-Allow-Origin "https://hlydwz.com"
             header_down Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
@@ -365,6 +405,14 @@ http://img.hlydwz.com {
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
+            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
+            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
+            # 提供，无法在这里验证来源的地理头一律不向上游透传。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
         }
     }
 

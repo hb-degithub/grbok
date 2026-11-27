@@ -36,10 +36,6 @@ export interface BlogStatsResponse {
   detail?: {
     uaCategories: { category: string; views: number }[];
   };
-  geo?: {
-    countries: { country: string; views: number; uniqueVisitors: number }[];
-    regions: { country: string; region: string; city: string; views: number; uniqueVisitors: number }[];
-  };
 }
 
 export interface PostEngagement {
@@ -153,6 +149,10 @@ export function mapPostEngagementFeed(raw: unknown): PostEngagement[] {
 }
 
 class InsightsService {
+  /**
+   * 看板总览：不请求 geo（该接口在 insights 场景只取总量 / 趋势 / 热门页面）。
+   * 公开地理等级由 statsService 负责，这里不做任何 geo 归一化。
+   */
   async getBlogStats(range: string = '7d'): Promise<BlogStatsResponse> {
     const pb = getPocketBase();
 

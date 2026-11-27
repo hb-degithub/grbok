@@ -58,14 +58,20 @@ else
   echo "${ENV_SSR} 已存在，已确认权限为 0600"
 fi
 
-echo "=== 3. 收敛应用目录权限（root:astro 只读）==="
+echo "=== 3. 收敛应用目录与备份 env 权限（root:astro 只读）==="
 if [ -d "${CUR}/dist" ]; then
-  chown -R root:astro "${CUR}/dist"
-  chmod -R g+rX "${CUR}/dist"
+  chown -R root:astro "${CUR}/dist/"
+  chmod -R g+rX "${CUR}/dist/"
   echo "已设置 ${CUR}/dist 属组 astro 可读"
 else
   echo "WARN: 目录 ${CUR}/dist 不存在，跳过目录权限设置" >&2
 fi
+for env_bak in "${CUR}"/.env.bak.*; do
+  if [ -f "$env_bak" ]; then
+    chmod 600 "$env_bak"
+    chown root:root "$env_bak"
+  fi
+done
 
 echo "=== 4. 备份并安装加固后的 systemd unit ==="
 if [ -f "$UNIT_DST" ]; then

@@ -89,6 +89,18 @@ services:
       - ESA_ACCESS_KEY_ID=${ESA_ACCESS_KEY_ID:-}
       - ESA_ACCESS_KEY_SECRET=${ESA_ACCESS_KEY_SECRET:-}
       - ESA_SITE_ID=${ESA_SITE_ID:-}
+      # 2026-11-26 Task 2：GeoLite2 许可数据库（GeoLite2-City.mmdb）在容器内的固定路径。
+      # 文件受 MaxMind 许可约束，禁止提交到仓库；缺失/不可读时 admin-auth 返回
+      # degraded，PB 记 geo_status=unavailable，绝不伪造地理位置。
+      - GEO_MMDB_PATH=/data/geoip/GeoLite2-City.mmdb
+    volumes:
+      # 只读挂载宿主机上的「目录」，不是单个文件。Docker 短语法 bind 在宿主机源
+      # 路径不存在时会创建一个目录而不是报错：若源是文件路径
+      # （.../data/geoip/GeoLite2-City.mmdb），就会留下一个同名目录，容器把目录
+      # 当文件读取 → degraded。目录 bind 下缺失时最多只是空的 data/geoip 目录。
+      # 部署前必须 `test -f "$GEO_MMDB_HOST_DIR/GeoLite2-City.mmdb"`，
+      # 见 docs/OPERATIONS_MANUAL.md §2.4。
+      - ${GEO_MMDB_HOST_DIR:-./data/geoip}:/data/geoip:ro
     networks:
       - blog_network
     user: "node"

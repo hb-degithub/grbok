@@ -17,8 +17,8 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { href: '/admin', label: '仪表盘', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6', section: '主控台', requiredRole: 'author', hint: '概览' },
-  { href: '/admin/stats', label: '统计', icon: 'M3 3v18h18M7 14l4-4 3 3 5-6', section: '主控台', requiredRole: 'author', hint: '访问' },
-  { href: '/admin/insights', label: '数据洞察', icon: 'M4 20V4m0 16h16M8 16V9m4 7V6m4 10v-4', section: '主控台', requiredRole: 'admin', hint: '洞察' },
+  // Task 9：统计与数据洞察合并为唯一工作台，/admin/stats 由服务端 308 跳到本页。
+  { href: '/admin/insights', label: '数据洞察', icon: 'M4 20V4m0 16h16M8 16V9m4 7V6m4 10v-4', section: '主控台', requiredRole: 'author', hint: '洞察' },
   { href: '/admin/monitor', label: '监控', icon: 'M22 12h-4l-3 9L9 3l-3 9H2', section: '主控台', requiredRole: 'admin', hint: '运行状态' },
   { href: '/admin/posts', label: '文章', icon: 'M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z', section: '内容', requiredRole: 'author', hint: '撰写' },
   { href: '/admin/comments', label: '评论', icon: 'M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z', section: '内容', requiredRole: 'admin', hint: '审核' },

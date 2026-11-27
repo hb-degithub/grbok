@@ -1,14 +1,37 @@
 'use strict';
 
 const mailCrypto = require('./mail_crypto.js');
+const analyticsContract = require('./analytics_contract.js');
+const analyticsSchema = require('./analytics_schema.js');
 
 const RATE_LIMIT_PER_MIN = 60;
 const STATS_RATE_LIMIT_PER_MIN = 30; // blogStats 查询接口限制更严格
 const WINDOW_MS = 60 * 1000;
-const RETENTION_DAYS = 90;
 
 const rateBuckets = globalThis.statsRateBuckets || (globalThis.statsRateBuckets = {});
 const lastCleanupRef = globalThis.statsLastCleanup || (globalThis.statsLastCleanup = { t: Date.now() });
+
+// 2026-11-26 Task 2 复审（设计 §8）：公开国家热度只给离散等级，不给任何国家级
+// 精确计数。阈值固定、不随当前最大值动态计算：
+//   * max(views, visitorDays) < 5 → 不披露（由 analytics_contract.publicCountry 抑制）；
+//   * 5..49 → low，50..499 → medium，>=500 → high。
+// 用 max 而不是单看 views：抑制门槛本来就取两者较大者，用同一口径避免出现
+// 「views=2 / visitorDays=5 被披露却落在 low 以下」的空档，也保证等级单调。
+const COUNTRY_LEVEL_LOW_MIN = 5;
+const COUNTRY_LEVEL_MEDIUM_MIN = 50;
+const COUNTRY_LEVEL_HIGH_MIN = 500;
+
+function publicCountryLevel(views, visitorDays) {
+  const v = typeof views === 'number' && isFinite(views) && views > 0 ? Math.floor(views) : 0;
+  const u = typeof visitorDays === 'number' && isFinite(visitorDays) && visitorDays > 0
+    ? Math.floor(visitorDays)
+    : 0;
+  const largest = v > u ? v : u;
+  if (largest >= COUNTRY_LEVEL_HIGH_MIN) return 'high';
+  if (largest >= COUNTRY_LEVEL_MEDIUM_MIN) return 'medium';
+  if (largest >= COUNTRY_LEVEL_LOW_MIN) return 'low';
+  return '';
+}
 
 function maybeCleanupBuckets() {
   const now = Date.now();
@@ -91,6 +114,21 @@ function isValidPath(path) {
   if (!PATH_ALLOWED_PATTERN.test(path)) return false;
   if (PATH_BAD_ESCAPE_PATTERN.test(path)) return false;
   return true;
+}
+
+// 2026-11-26 Task 2：先把完整上报值（可含 ?/#）按既有白名单校验，再规范为站内
+// pathname：移除 query 与 fragment 及其后的全部内容。校验必须在规范化之前，
+// 否则 `/%zz?x`、`//evil.example/path` 这类非法输入会被剥离后的合法前缀掩盖。
+// 返回 '' 表示不可接受；调用方必须返回 INVALID_PATH，绝不静默丢弃或写成别的路径。
+function normalizePath(rawPath) {
+  if (!isValidPath(rawPath)) return '';
+  const path = String(rawPath);
+  let cut = path.length;
+  const query = path.indexOf('?');
+  if (query !== -1 && query < cut) cut = query;
+  const fragment = path.indexOf('#');
+  if (fragment !== -1 && fragment < cut) cut = fragment;
+  return path.slice(0, cut);
 }
 
 function validTargetShape(value) {
@@ -189,6 +227,11 @@ function extractPostSlug(path) {
 // 旧实现按 slug 查 posts（不看 status），匿名请求可以把草稿/归档甚至已删除
 // 文章的历史 slug 刷出浏览量。slug 可能是 URL 编码形式（浏览器 location.pathname
 // 对非 ASCII 会编码），先试原样再试解码；两者都查不到或不是 published 一律返回 null。
+//
+// 2026-11-26 Task 2 澄清（不放宽采集）：新事件只有在文章 published 时才写
+// page_views（含 post_id）；draft / archived / 未知 slug 一律不写 page_views、
+// 不增 posts.views。历史已下架文章的唯一归属来源是「删除/下架前已存在的 raw 行」，
+// 由 Task 3 回填并汇总进 post:unavailable —— 不扩大新的匿名采集面。
 function findPublishedPostBySlug(slug) {
   if (!slug) return null;
   var dao = $app.dao();
@@ -211,6 +254,16 @@ function findPublishedPostBySlug(slug) {
     } catch (_) {}
   }
   return null;
+}
+
+// 集合是否有某字段：迁移未应用的精简夹具环境里 post_id / geo_status 不存在，
+// 未知字段写入会让整条事件保存失败，因此只在字段真实存在时写入。
+function hasField(collection, name) {
+  try {
+    return !!collection.schema.getFieldByName(name);
+  } catch (_) {
+    return false;
+  }
 }
 
 // 同一 visitor 的每日去重：visitor_hash 本身按日轮换（见 visitorHash），
@@ -310,10 +363,13 @@ function trackView(e) {
 
   const body = readBody(e);
   const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
-  if (!isValidPath(rawPath)) {
+  // 2026-11-26 Task 2 + 2026-11-27 F37：先校验完整上报值（可含 ?/#），再剥离 query/fragment 与尾部斜杠。
+  // 规范化之后的 pathname 才是落库、去重与文章解析的唯一口径。
+  const validatedPath = normalizePath(rawPath);
+  if (!validatedPath) {
     return e.json(400, { ok: false, error: 'INVALID_PATH' });
   }
-  const path = normalizeTrackPath(rawPath);
+  const path = normalizeTrackPath(validatedPath);
 
   if (path.startsWith('/admin') || path.startsWith('/api') || path.startsWith('/_')) {
     return e.json(202, { ok: true });
@@ -338,8 +394,9 @@ function trackView(e) {
     return trackingUnavailable(e);
   }
 
-  // 文章路径必须解析到「存在且已发布」的文章；否则按前端兼容的成功响应返回，
-  // 不写 page_views、不递增 posts.views（draft/archived/不存在的 slug 均不可计数）。
+  // 文章路径必须在规范化之后解析，且只接受「存在且已发布」的文章。
+  // draft / archived / 未知 slug：按前端兼容的成功响应返回，不写 page_views、
+  // 不增 posts.views（渗透测试 #24 的采集安全契约，Task 2 未放宽）。
   // 非 /posts/<slug> 路径仍作为普通页面浏览记录（/api/blog-stats 与既有统计夹具依赖）。
   let post = null;
   if (event === 'pageview') {
@@ -351,11 +408,14 @@ function trackView(e) {
   }
 
   // 访客地理（仅 pageview 解析，link_click 复用意义不大且省一次内网调用）。
-  // 在事务外解析，避免内网调用占用写事务。
+  // 在事务外解析，避免内网调用占用写事务。status 由 stats_geo 显式给出：
+  // resolved / unavailable（GeoIP 未配置或 MMDB degraded）/ unresolved（已配置但失败）。
+  // cacheKey 传当日轮换的 visitor hash：GeoLite2 结果按它做进程内短 TTL 缓存，
+  // 既不缓存原始 IP，也不把缓存写进数据库。
   let geo = null;
   if (event === 'pageview') {
     try {
-      geo = require('./stats_geo.js').resolve(e, ip);
+      geo = require('./stats_geo.js').resolve(e, ip, visitorHashValue);
     } catch (_) {
       geo = null;
     }
@@ -368,7 +428,10 @@ function trackView(e) {
         return;
       }
 
-      // 同一 visitor 当天对同一归一化 path 只计一次文章浏览量。
+      // 同一 visitor 当天对同一归一化 path 只计一次浏览量；page_views 全量行仍保留，
+      // 供 /api/blog-stats 的 totalViews/topPages 使用（限流已约束写入速率）。
+      // 走到这里时 post 一定是 published（draft/archived/未知 slug 已在事务外返回），
+      // 因此 posts.views 的累计口径与旧实现完全一致。
       var alreadyCounted = false;
       if (post) alreadyCounted = hasExistingPageView(txDao, visitorHashValue, path);
 
@@ -380,10 +443,19 @@ function trackView(e) {
       record.set('visitor_hash', visitorHashValue);
       record.set('event', event);
       if (event === 'link_click') record.set('target', target);
+      // Task 2：published 文章的新事件记录归属；迁移未应用的精简夹具里没有该字段，
+      // 未知字段写入会让整条事件保存失败，因此先探测字段是否真实存在。
+      if (post && hasField(collection, 'post_id')) record.set('post_id', post.id);
       if (geo && geo.country) {
         record.set('country', geo.country);
         record.set('region_code', geo.region_code || '');
         record.set('city', geo.city || '');
+      }
+      // geo_status 只写 schema 白名单里的值：迁移没应用时字段不存在（hasField
+      // 为 false），解析结果异常时也不会写入未定义枚举污染历史数据。
+      if (geo && geo.status && hasField(collection, 'geo_status')
+        && analyticsSchema.isGeoStatus(geo.status)) {
+        record.set('geo_status', geo.status);
       }
       txDao.saveRecord(record);
 
@@ -486,30 +558,32 @@ function blogStats(e) {
       };
     }
 
-    // 访客地理聚合：国家级聚合对公开统计页可用；省份/城市明细仅对管理员开放（F26/R8/L2）。
+    // 访客地理聚合（geo=1 时对所有用户开放；只返回国家级聚合，绝不返回
+    // visitor_hash、单条记录、地区计数或城市字段 —— F26/R8/L2 + 设计 §8）。
     if (wantGeo) {
       const countryRaw = queryRows(
-        "SELECT country, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country ORDER BY c DESC",
+        "SELECT country, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country ORDER BY country ASC",
         { ev: 'pageview', from: from }, { country: '', c: 0, uv: 0 });
-      const regionRaw = adminRequest
-        ? queryRows(
-            "SELECT country, region_code, city, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND created >= {:from} AND country != '' GROUP BY country, region_code ORDER BY c DESC",
-            { ev: 'pageview', from: from }, { country: '', region_code: '', city: '', c: 0, uv: 0 })
-        : [];
-      response.geo = {
-        countries: countryRaw.map((row) => ({
-          country: String(row.country),
+      const countries = [];
+      for (let i = 0; i < countryRaw.length; i++) {
+        const row = countryRaw[i];
+        const disclosed = analyticsContract.publicCountry({
+          key: String(row.country),
           views: Number(row.c),
-          uniqueVisitors: Number(row.uv),
-        })),
-        regions: adminRequest ? regionRaw.map((row) => ({
-          country: String(row.country),
-          region: String(row.region_code),
-          city: String(row.city || ''),
-          views: Number(row.c),
-          uniqueVisitors: Number(row.uv),
-        })) : [],
-      };
+          visitorDays: Number(row.uv),
+        });
+        if (!disclosed) continue;
+        const level = publicCountryLevel(disclosed.views, disclosed.visitorDays);
+        if (!level) continue;
+        const entry = { country: disclosed.key, level: level };
+        // 固定按国家代码升序插入（不用原生 sort，保持 PB JSVM 兼容约定）。
+        let insertAt = countries.length;
+        for (let j = 0; j < countries.length; j++) {
+          if (entry.country < countries[j].country) { insertAt = j; break; }
+        }
+        countries.splice(insertAt, 0, entry);
+      }
+      response.geo = { countries: countries };
     }
 
     queryCache[cacheKey] = { expiry: Date.now() + 60 * 1000, data: response };
@@ -549,14 +623,73 @@ function friendLinkStats(e) {
   }
 }
 
-function retentionCleanup() {
-  const cutoff = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000)
-    .toISOString().replace('T', ' ').slice(0, 19);
+// ---------------------------------------------------------------- 调度与保留
+
+// Task 3：唯一的分析调度入口（stats_track.pb.js 的 analytics-daily-finalize 只调它）。
+//
+// 顺序固定且不可交换：先 backfill 把连续水位日结到昨天，再受保护地清理
+// today-89 之前的原始事件。清理必须先看到「已日结」的水位证明，否则宁可一行
+// 都不删；顺序反了就等于把「清理未汇总原始数据」重新打开。
+//
+// 进程内布尔锁只防同一进程的 cron 重入（上一轮尚未结束又被触发）：
+//   * 放在 globalThis，不落库、不持久化，进程重启自动消失；
+//   * finally 无条件释放：任何一天回填失败都不会让下一轮调度永久停摆；
+//   * 重入直接 skip，不并发执行，也不排队堆积出第二份负载。
+// 日志只写固定 stage / 结果 / 安全 code：rollup 模块已把内部异常折成固定 code，
+// 这里也绝不拼接 error.message（可能带 SQL 片段、约束名或行内容）、raw IP、
+// visitor_hash 或原始行。
+const ANALYTICS_DAILY_LOCK_KEY = '__analyticsDailyFinalizeRunning';
+const ANALYTICS_DAILY_LOG_TAG = '[analytics-rollup]';
+
+function safeRollupCode(error) {
+  if (error && typeof error.code === 'string' && error.code) return error.code;
+  return 'ROLLUP_FAILED';
+}
+
+function runAnalyticsDailyFinalize(nowMs) {
+  const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+  if (globalThis[ANALYTICS_DAILY_LOCK_KEY] === true) {
+    console.log(ANALYTICS_DAILY_LOG_TAG + ' operation=daily-finalize result=SKIPPED_OVERLAP');
+    return { ok: true, skipped: 'OVERLAP', backfill: null, retention: null };
+  }
+
+  globalThis[ANALYTICS_DAILY_LOCK_KEY] = true;
   try {
-    $app.dao().db().newQuery('DELETE FROM page_views WHERE created < {:cutoff}')
-      .bind({ cutoff: cutoff }).execute();
+    const rollup = require('./analytics_rollup.js');
+    const backfillResult = rollup.backfill(now);
+    const retentionResult = rollup.retentionCleanup(now);
+    console.log(
+      ANALYTICS_DAILY_LOG_TAG
+        + ' operation=daily-finalize result=OK'
+        + ' finalized=' + Number((backfillResult && backfillResult.finalized) || 0)
+        + ' deleted=' + Number((retentionResult && retentionResult.deleted) || 0),
+    );
+    return { ok: true, skipped: '', backfill: backfillResult, retention: retentionResult };
+  } catch (error) {
+    const code = safeRollupCode(error);
+    console.error(ANALYTICS_DAILY_LOG_TAG + ' operation=daily-finalize result=FAILED code=' + code);
+    return { ok: false, skipped: '', code: code, backfill: null, retention: null };
+  } finally {
+    globalThis[ANALYTICS_DAILY_LOCK_KEY] = false;
+  }
+}
+
+// 旧入口：保留函数名与 [stats][STATS_RETENTION_FAILED] 日志 marker（历史测试与
+// 静态契约依赖），但不再自己 DELETE —— 一律委托 analytics_rollup.retentionCleanup()
+// 的「水位 + 已日结证明」守卫。水位缺失时删 0 行；守卫拒绝时按旧语义记一条固定
+// marker 并返回安全结果，绝不静默删数据。
+function retentionCleanup(nowMs) {
+  try {
+    return require('./analytics_rollup.js').retentionCleanup(nowMs);
   } catch (_) {
     console.error('[stats][STATS_RETENTION_FAILED]');
+    return {
+      deleted: 0,
+      cutoff: '',
+      raw_from_day: '',
+      last_finalized_day: '',
+      skipped: 'GUARD_BLOCKED',
+    };
   }
 }
 
@@ -566,7 +699,13 @@ module.exports = {
   friendLinkStats: friendLinkStats,
   retentionCleanup: retentionCleanup,
   normalizeTrackPath: normalizeTrackPath,
+  // Task 3：cron 与真实夹具共用的「先回填、再受保护清理」单一 pipeline。
+  runAnalyticsDailyFinalize: runAnalyticsDailyFinalize,
   // 供测试夹具直接穷举字符集白名单（tests/security-rate/login_otp_rate_fixture.pb.js）
   isValidPath: isValidPath,
+  // Task 2：完整路径校验后的规范化（去 query/fragment），真实夹具直接断言。
+  normalizePath: normalizePath,
+  // Task 2 复审：公开国家等级（纯函数，真实夹具逐档断言，不做数值披露）。
+  publicCountryLevel: publicCountryLevel,
   MAX_PATH_LENGTH: MAX_PATH_LENGTH,
 };

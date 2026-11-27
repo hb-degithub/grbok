@@ -81,8 +81,9 @@ test('F21/F26/R8 & F37: stats_lib 匿名不泄露 regions、归一化 path 去�
   assert.match(src, /UPDATE posts SET views = COALESCE\(views, 0\) \+ 1 WHERE id = \{:id\}/);
   // link_click 必须检查当日重复
   assert.match(src, /hasExistingLinkClick/);
-  // 匿名 blog-stats?geo=1 不再向非管理员下发 regions 明细
-  assert.match(src, /regions:\s*adminRequest\s*\?/);
+  // 匿名 blog-stats?geo=1 只返回国家级离散热度，彻底不下发 regions/city 明细
+  assert.match(src, /response\.geo\s*=\s*\{\s*countries:\s*countries\s*\}/);
+  assert.doesNotMatch(src, /regions\s*:/);
 });
 
 test('F44: /api/comments/verification/send 强制校验 comment_id 归属或登录用户本人邮箱，防止向任意邮箱群发', () => {

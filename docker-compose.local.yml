@@ -1,4 +1,4 @@
-﻿# ===========================
+# ===========================
 # 本地测试环境 Docker Compose 配置
 # ===========================
 # ⚠️ 此文件仅用于本地测试，禁止上传至服务器
@@ -36,6 +36,14 @@ services:
       - ALIYUN_SMTP_PASSWORD=${ALIYUN_SMTP_PASSWORD:-}
       - ALIYUN_FROM_EMAIL=${ALIYUN_FROM_EMAIL:-}
       - ALIYUN_FROM_NAME=${ALIYUN_FROM_NAME:-}
+      # 2026-11-26 Task 2：与生产一致的 GeoLite2 内网解析路径；本地没有许可数据库时
+      # 保持 degraded（PB 记 unavailable），不会伪造位置。见 .env.example 的说明。
+      - GEO_MMDB_PATH=/data/geoip/GeoLite2-City.mmdb
+    volumes:
+      # 只读目录挂载（与生产一致）：宿主机目录缺失时 Docker 只创建空目录，
+      # 容器内仍读不到 GeoLite2-City.mmdb → degraded。本地用
+      # `mkdir -p data/geoip && test -f data/geoip/GeoLite2-City.mmdb` 检查真实文件。
+      - ${GEO_MMDB_HOST_DIR:-./data/geoip}:/data/geoip:ro
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8787/health"]
       interval: 5s

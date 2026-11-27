@@ -540,3 +540,207 @@ export function normalizedHex(value: string): string {
   const hex = (n: number) => Math.round(n).toString(16).padStart(2, '0');
   return `#${hex(color.r)}${hex(color.g)}${hex(color.b)}`;
 }
+
+/* ------------------------------------------------------------------ */
+/* 公开观测站 /stats 夹具（不连真实 PocketBase）                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 观测站只读夹具。
+ *
+ * - `/api/analytics/overview` 走 PocketBase SDK（跨源 8199），所以替身响应必须带
+ *   CORS 头，否则浏览器把请求判为跨源失败，页面只会进错误态；
+ * - `/world-zh.json` 用最小 GeoJSON 替身，避免每次验收都拉 1MB+ 真实地图；
+ * - 夹具数字只用来证明「页面渲染的是服务端给的数」，不是产品口径。
+ *
+ * 必须在 `mockPocketBase` 之后注册：Playwright 后注册的路由优先匹配。
+ */
+export const ANALYTICS_OVERVIEW_ROUTE = /\/api\/analytics\/overview(\?.*)?$/;
+
+const STATS_HEADERS: Record<string, string> = {
+  'content-type': 'application/json',
+  'access-control-allow-origin': '*',
+};
+
+const STATS_END_DAY = '2026-11-27';
+const STATS_GENERATED_AT = '2026-11-27T05:30:00.000Z';
+const STATS_DAY_MS = 86_400_000;
+
+export type StatsRange = '7d' | '30d' | '90d' | '1y' | 'all';
+
+function statsDayBuckets(days: number) {
+  const end = Date.parse(`${STATS_END_DAY}T00:00:00Z`);
+  return Array.from({ length: days }, (_, index) => {
+    const bucket = new Date(end - (days - 1 - index) * STATS_DAY_MS).toISOString().slice(0, 10);
+    return {
+      bucket,
+      pageViews: 40,
+      visitorDays: 20,
+      // 今天尚未日结；其余为终值。
+      complete: bucket !== STATS_END_DAY,
+    };
+  });
+}
+
+/** 上一周期逐日序列：与当前窗口的完整日等长（服务端 `previousSeries` 口径）。 */
+function statsPreviousBuckets(days: number) {
+  const end = Date.parse(`${STATS_END_DAY}T00:00:00Z`);
+  const count = days - 1;
+  return Array.from({ length: count }, (_, index) => {
+    const offset = days + (count - 1 - index);
+    return {
+      bucket: new Date(end - offset * STATS_DAY_MS).toISOString().slice(0, 10),
+      pageViews: 36,
+      visitorDays: 18,
+      complete: true,
+    };
+  });
+}
+
+/** 与服务端 `buildPayload` 同形的公开 overview，窗口与环比资格随 range 真实变化。 */
+export interface StatsOverviewOptions {
+  /**
+   * 请求是否带 compare（服务端 `meta.compare = query.compare === true`）。
+   *
+   * 后端只在 7 / 30 天产生环比：90d 与 1y/all 即使请求 compare 也返回
+   * `available:false` + `previousSeries:[]`；`compare=false` 时 reason 为 null。
+   */
+  compare?: boolean;
+}
+
+export function statsOverview(
+  range: StatsRange = '30d',
+  options: StatsOverviewOptions = {},
+): Record<string, unknown> {
+  const compareRequested = options.compare !== false;
+  const monthly = range === '1y' || range === 'all';
+  const days = range === '7d' ? 7 : range === '90d' ? 90 : 30;
+  const series = monthly
+    ? [
+        { bucket: '2026-10', pageViews: 400, visitorDays: 200, complete: true },
+        { bucket: '2026-11', pageViews: 620, visitorDays: 310, complete: false },
+      ]
+    : statsDayBuckets(days);
+  const comparable = compareRequested && !monthly && range !== '90d';
+  // 上一周期逐日序列：只有真的产生 baseline 时才给，且与当前完整日等长。
+  const previousSeries = comparable ? statsPreviousBuckets(days) : [];
+  const compare = comparable
+    ? { available: true, baseline: 39.9, delta: 1.3, reason: null }
+    : {
+        available: false,
+        baseline: null,
+        delta: null,
+        reason: !compareRequested
+          ? null
+          : monthly
+            ? 'RANGE_NOT_COMPARABLE'
+            : range === '90d'
+              ? 'RANGE_90D_NOT_COMPARABLE'
+              : 'PREVIOUS_WINDOW_NOT_COVERED',
+      };
+  const windowStartDay = series[0]!.bucket;
+  return {
+    meta: {
+      range,
+      fromDay: windowStartDay,
+      toDay: STATS_END_DAY,
+      from: `${windowStartDay}T00:00:00.000Z`,
+      toExclusive: `${STATS_END_DAY}T00:00:00.000Z`,
+      compare: compareRequested,
+      previous: previousSeries.length
+        ? { fromDay: previousSeries[0]!.bucket, toDay: previousSeries[previousSeries.length - 1]!.bucket }
+        : null,
+      timezone: 'Asia/Shanghai',
+      generatedAt: STATS_GENERATED_AT,
+      filters: {},
+      dimension: null,
+      scope: 'public',
+    },
+    coverage: {
+      mode: 'mixed-daily',
+      timezone: 'Asia/Shanghai',
+      sourceMinDay: '2026-01-01',
+      rawFromDay: '2026-11-01',
+      rawStartDay: '2026-11-01',
+      lastFinalizedDay: '2026-11-26',
+      windowStartDay,
+      windowEndDay: STATS_END_DAY,
+      metricEndDay: STATS_END_DAY,
+      coveredDays: series.length,
+      missingDays: [],
+      partial: false,
+      detail: 'available',
+    },
+    metrics: {
+      pageViews: 1234,
+      visitorDays: 321,
+      averageDaily: 41.1,
+      completeDayAverage: 41.2,
+      coveredDayAverage: 41.1,
+      todayPartial: 3,
+      interactions: 12,
+    },
+    compare,
+    series,
+    previousSeries,
+    countries: [
+      { key: 'CN', level: 'high' },
+      { key: 'US', level: 'medium' },
+      { key: 'JP', level: 'low' },
+    ],
+    // 只提示「存在样本过小的国家」，不披露数量。
+    smallCountryCount: 3,
+    geo: { status: 'ready' },
+    availability: { views: true, interactions: true, geo: true },
+    topPosts: [
+      { key: 'post-1', title: '把观测站做成一面镜子', slug: 'observatory-mirror', views: 120, visitorDays: 60 },
+      { key: 'post-2', title: '按日匿名标识与聚合统计', slug: 'anonymous-rollup', views: 80, visitorDays: 40 },
+    ],
+    topReferrers: [
+      { key: 'https://example.com', views: 30 },
+      { key: 'https://search.example.org', views: 12 },
+    ],
+    topDevices: null,
+  };
+}
+
+export async function mockAnalyticsOverview(
+  page: Page,
+  range: StatsRange = '30d',
+  options: StatsOverviewOptions = {},
+) {
+  await page.route(ANALYTICS_OVERVIEW_ROUTE, (route) =>
+    route.fulfill({
+      status: 200,
+      headers: STATS_HEADERS,
+      body: JSON.stringify(statsOverview(range, options)),
+    }),
+  );
+}
+
+/** 最小世界地图替身：只保留排行里出现的三个国家要素。 */
+const WORLD_MAP_FIXTURE = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      properties: { name: '中国', iso_n3: '156' },
+      geometry: { type: 'Polygon', coordinates: [[[73, 18], [135, 18], [135, 53], [73, 53], [73, 18]]] },
+    },
+    {
+      type: 'Feature',
+      properties: { name: '美国', iso_n3: '840' },
+      geometry: { type: 'Polygon', coordinates: [[[-125, 24], [-66, 24], [-66, 49], [-125, 49], [-125, 24]]] },
+    },
+    {
+      type: 'Feature',
+      properties: { name: '日本', iso_n3: '392' },
+      geometry: { type: 'Polygon', coordinates: [[[129, 31], [146, 31], [146, 46], [129, 46], [129, 31]]] },
+    },
+  ],
+};
+
+export async function mockWorldMap(page: Page) {
+  await page.route(/\/world-zh\.json(\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(WORLD_MAP_FIXTURE) }));
+}

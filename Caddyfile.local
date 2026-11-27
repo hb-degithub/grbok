@@ -104,6 +104,12 @@
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：与生产 Caddyfile 同步，删除客户端可伪造的地理头。
+            # 本地 PB 也只把 Caddy 当可信 peer，地理统一走 admin-auth GeoLite2。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
         }
     }
 
@@ -133,6 +139,11 @@
             header_up X-Real-IP {client_ip}
             header_up X-Forwarded-For {client_ip}
             header_up X-Forwarded-Proto {scheme}
+            # 2026-11-26 Task 2：删除客户端可伪造的 ali-* 地理头（同生产 Caddyfile）。
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
 
             header_down Access-Control-Allow-Origin "http://localhost"
             header_down Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"

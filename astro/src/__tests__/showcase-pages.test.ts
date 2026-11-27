@@ -37,7 +37,17 @@ const RETAINED: Record<string, string[]> = {
     'mailto:670486183@qq.com',
     '申请友链',
   ],
-  'pages/stats.astro': ['<StatsDashboard', 'client:load', 'variant="public"', '访问统计'],
+  'pages/stats.astro': [
+    '<StatsDashboard',
+    'client:load',
+    'variant="public"',
+    // 观测站叙事是唯一 h1；导航名称仍保留「访问统计」。
+    'Stats / Observatory',
+    '每一次到访，都有回响。',
+    // 诚实口径：按日匿名标识 + 聚合统计，不承诺「完全匿名」。
+    '按日匿名标识',
+    '不提供原始访问记录',
+  ],
 };
 
 describe.each(SHOWCASE_PAGES)('%s · 轨道日志外壳', (file) => {
@@ -81,11 +91,18 @@ describe('展示页 · 具体约定', () => {
     expect(src).toContain('←/→');
   });
 
-  it('统计页不再挂装饰粒子层，页头由静态原语输出', () => {
+  it('统计页不挂装饰粒子层，也没有旧的固定 30 天口径', () => {
     const src = readSource('pages/stats.astro');
     expect(src).not.toContain('ParticleField');
     expect(src).not.toContain('ScrollReveal');
-    expect(src).toContain('数据概览');
+    // 观测站叙事取代「访问统计」标题，但导航名称仍由站点导航保留。
+    expect(src).toContain('观测窗口');
+    expect(src).toContain('每一次到访，都有回响。');
+    // 旧看板的固定文案与「近 30 天」假设不再出现在页面上。
+    expect(src).not.toContain('数据概览');
+    expect(src).not.toContain('总访问量');
+    expect(src).not.toContain('独立访客');
+    expect(src).not.toContain('近 30 天');
   });
 
   it('友链页申请区块使用轨道面板并保留三项申请格式', () => {

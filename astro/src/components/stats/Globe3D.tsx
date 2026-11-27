@@ -1,25 +1,31 @@
 import React, { useState, useEffect, useRef, useCallback, useId, memo } from 'react';
-import { Globe3DEngine, type GlobeGeoData } from '../../lib/globe-3d';
-import { viewMaximum } from '../../lib/globe-geo';
+import { Globe3DEngine, type GlobeHoverData } from '../../lib/globe-3d';
+import { geoLevelLabel, type GeoMapDatum } from '../../lib/services/statsService';
 import styles from './Globe3D.module.css';
 
 interface Globe3DProps {
-  worldData: Record<string, GlobeGeoData>;
+  /** 公开热度数据：weight 是等级权重（1/2/3），不是浏览量 */
+  worldData: Record<string, GeoMapDatum>;
+  /** WebGL / 初始化失败：调用方负责切回 2D，本组件不再整页刷新。 */
   onFallback?: () => void;
+  /** 引擎真正初始化成功：调用方据此清除"已回退到 2D"的提示。 */
+  onReady?: () => void;
 }
-interface TooltipState { data: GlobeGeoData; x: number; y: number }
+interface TooltipState { data: GlobeHoverData; x: number; y: number }
 
-function Globe3D({ worldData, onFallback }: Globe3DProps) {
+function Globe3D({ worldData, onFallback, onReady }: Globe3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Globe3DEngine | null>(null);
   const fallbackRef = useRef(onFallback);
   fallbackRef.current = onFallback;
+  const readyRef = useRef(onReady);
+  readyRef.current = onReady;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
   const instructionsId = useId();
-  const handleHover = useCallback((data: GlobeGeoData | null, x: number, y: number) => {
+  const handleHover = useCallback((data: GlobeHoverData | null, x: number, y: number) => {
     setTooltip(data ? { data, x, y } : null);
   }, []);
 
@@ -38,7 +44,12 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
       onError: handleError,
     });
     engineRef.current = engine;
-    engine.init().then(() => { if (!cancelled) setLoading(false); }).catch(() => {
+    engine.init().then(() => {
+      if (cancelled) return;
+      setLoading(false);
+      // 只有真正初始化成功才算"3D 可用"，清掉上一轮回退提示。
+      readyRef.current?.();
+    }).catch(() => {
       if (!cancelled) { engine.destroy(); handleError(); }
     });
     return () => {
@@ -54,8 +65,9 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
     if (!loading && !error) engineRef.current?.updateData(worldData);
   }, [worldData, loading, error]);
 
-  const maximum = viewMaximum(worldData);
-  const hasVisits = Object.values(worldData).some(item => item.views > 0);
+  const hasHeat = Object.values(worldData).some(item => item.weight > 0);
+  // 未知等级（后端新增档位 / 脏数据）统一走 geoLevelLabel → 「未知」，不输出 undefined。
+  const hoverLevel = tooltip && tooltip.data.level !== null ? geoLevelLabel(tooltip.data.level) : null;
   return (
     <div className={styles.globe}>
       <div className={styles.stage}>
@@ -94,12 +106,12 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
             }}
           >
             <strong>{tooltip.data.name}</strong>
-            {tooltip.data.views > 0
-              ? <span><b>{tooltip.data.views.toLocaleString()}</b> 次浏览 <em>·</em> {tooltip.data.uv.toLocaleString()} 位访客</span>
-              : <span>暂无访问记录</span>}
+            {hoverLevel === null
+              ? <span>暂无热度数据</span>
+              : <span>热度：<b>{hoverLevel}</b></span>}
           </div>
         )}
-        {!hasVisits && !loading && !error && <div className={styles.empty}>暂无访问记录</div>}
+        {!hasHeat && !loading && !error && <div className={styles.empty}>暂无热度数据</div>}
       </div>
       <div className={styles.toolbar}>
         <span className={styles.hint}>拖拽探索<span> · 悬停查看</span></span>
@@ -114,9 +126,10 @@ function Globe3D({ worldData, onFallback }: Globe3DProps) {
           </button>
         </div>
       </div>
-      <div className={styles.legend} aria-label={'浏览量图例，当前区域最高 ' + maximum + ' 次'}>
-        <span>浏览量</span><span className={styles.scale}><i /><i /><i /><i /><i /></span>
-        <span>少 → 多</span><span className={styles.legendEnd}>{hasVisits ? '最高 ' + maximum.toLocaleString() + ' 次' : '暂无数据'}</span>
+      <div className={styles.legend} aria-label="热度等级图例，低到高">
+        {/* 与 2D 的 visualMap 一致：只有低 / 中 / 高三档。 */}
+        <span>热度</span><span className={styles.scale}><i /><i /><i /></span>
+        <span>低 → 高</span><span className={styles.legendEnd}>{hasHeat ? '热度等级' : '暂无数据'}</span>
       </div>
     </div>
   );
