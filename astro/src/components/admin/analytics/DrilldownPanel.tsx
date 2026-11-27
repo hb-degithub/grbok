@@ -72,8 +72,23 @@ export interface DrilldownObject {
   href: string | null;
   /** 不可下钻 / 不可展示的合并桶（已下架文章）。 */
   unavailable: boolean;
+  /**
+   * 只有文章对象才有状态徽标（已发布 / 已下架 / 无法确认 / 更新中）；
+   * 非文章对象没有「已发布」这个概念，徽标为 null。
+   */
+  badge: string | null;
+  /** 当前窗口没有该对象的可用聚合：既不能确认标题，也不能据此断言文章下架。 */
+  unconfirmed?: boolean;
   /** 标题状态说明：已下架桶 / 未验证 / 加载中，绝不猜标题。 */
   note: string;
+}
+
+export interface ResolveDrilldownObjectOptions {
+  /**
+   * 面板正在等新响应（`status === 'loading'`）却仍持有上一份数据：
+   * 这时的标题/链接没有本次响应背书，只能显示「更新中」。
+   */
+  provisional?: boolean;
 }
 
 function objectFilterName(query: AnalyticsQueryState): AnalyticsFilterName {
@@ -87,15 +102,20 @@ function objectFilterName(query: AnalyticsQueryState): AnalyticsFilterName {
  * 由 URL 里的对象筛选 + 服务端 DTO 推导对象标题。
  *
  * 绝不用筛选值本身当标题：post 的 key 是内部 id，标题只能来自服务端
- * `topPosts`，且只有非空 slug 才认为文章仍可打开。
+ * `topPosts`。`topPosts` 是排行/受限窗口的切片，**它没返回某个 key 不等于
+ * 文章已下架**，尤其当 `coverage.detail` 是能力边界或 `availability.views=false`
+ * 时更无法确认：这种情形只说「当前窗口无该对象可用聚合，无法确认标题/链接」，
+ * 绝不声称「没有已发布匹配 / 已下架 / 不公开标题」。
  */
 export function resolveDrilldownObject(
   query: AnalyticsQueryState,
   drilldown: AnalyticsDrilldown | null,
+  options: ResolveDrilldownObjectOptions = {},
 ): DrilldownObject | null {
   const name = objectFilterName(query);
   const value = query.filters[name];
   if (typeof value !== 'string' || !value) return null;
+  const provisional = options.provisional === true;
 
   if (name === 'postId') {
     if (value === UNAVAILABLE_BUCKET) {
@@ -105,41 +125,49 @@ export function resolveDrilldownObject(
         label: UNAVAILABLE_LABEL,
         href: null,
         unavailable: true,
+        badge: '已下架 · 不公开标题',
         note: '已下架 / 已删除文章只保留历史聚合，不公开标题，也不提供站内跳转。',
       };
     }
     const post = drilldown?.topPosts?.find((entry) => entry.key === value);
     if (!post) {
-      // 没有服务端确认的已发布文章：既不回显内部 id，也不猜标题，更不链接。
-      if (!drilldown) {
-        return {
-          name,
-          value,
-          label: '文章对象',
-          href: null,
-          unavailable: true,
-          note: '正在等待服务端确认该对象是否仍为已发布文章；标题暂不显示。',
-        };
-      }
       return {
         name,
         value,
-        label: '文章（当前窗口没有已发布匹配）',
+        label: '文章对象',
         href: null,
-        unavailable: true,
-        note: '当前窗口没有可验证的已发布文章：不显示标题，也不提供跳转。',
+        unavailable: false,
+        unconfirmed: true,
+        badge: provisional ? '更新中' : '无法确认',
+        note: provisional
+          ? '正在等待本次响应确认该对象；标题与链接以服务端返回的已发布索引为准。'
+          : '当前窗口没有该对象的可用聚合数据，无法确认标题与链接。',
+      };
+    }
+    if (provisional) {
+      // M8：上一份数据可能仍属于切换前的对象，标题绝不能配上旧数据继续展示。
+      return {
+        name,
+        value,
+        label: '文章对象',
+        href: null,
+        unavailable: false,
+        unconfirmed: true,
+        badge: '更新中',
+        note: '正在按当前对象取数；标题与链接以服务端返回的已发布索引为准。',
       };
     }
     const href = post.slug ? `/posts/${post.slug}` : null;
     return {
       name,
       value,
-      label: post.title || (href ? post.slug : UNAVAILABLE_LABEL),
+      label: post.title || (href ? post.slug : '文章对象'),
       href,
-      unavailable: href === null,
+      unavailable: false,
+      badge: href ? '已发布' : '无站内链接',
       note: href
         ? '已发布文章：标题来自服务端已发布索引，可打开站内原文。'
-        : '已下架 / 已删除文章只保留历史聚合，不公开标题，也不提供站内跳转。',
+        : '服务端没有返回该文章的站内 slug：保留标题与聚合，但不提供跳转。',
     };
   }
 
@@ -150,10 +178,11 @@ export function resolveDrilldownObject(
       label: DEVICE_LABELS[value] ?? value,
       href: null,
       unavailable: false,
+      badge: null,
       note: '设备维度包含已识别的 bot，不是真实人类设备占比。',
     };
   }
-  return { name, value, label: value, href: null, unavailable: false, note: '' };
+  return { name, value, label: value, href: null, unavailable: false, badge: null, note: '' };
 }
 
 function windowLabel(drilldown: AnalyticsDrilldown | null): string {
@@ -205,11 +234,16 @@ export default function DrilldownPanel({
   const uid = useId();
   const headingId = `${uid}-heading`;
   const dimension = query.dimension ?? 'post';
-  const object = useMemo(() => resolveDrilldownObject(query, drilldown), [query, drilldown]);
   const detail = drilldown?.coverage?.detail ?? null;
   const capability = isCapability(detail) ? capabilityNote(detail as string) : '';
   const stepUp = error?.code === 'ADMIN_STEP_UP_REQUIRED';
   const busy = status === 'loading';
+  // 加载中仍持有上一份数据：标题/链接尚未被本次响应确认（M8）。
+  const provisional = busy && drilldown !== null;
+  const object = useMemo(
+    () => resolveDrilldownObject(query, drilldown, { provisional }),
+    [query, drilldown, provisional],
+  );
   const hasTrend = Array.isArray(drilldown?.series) && (drilldown?.series.length ?? 0) > 0;
 
   const activeFilters = useMemo(
@@ -231,7 +265,8 @@ export default function DrilldownPanel({
         .filter((post) => post.key !== UNAVAILABLE_BUCKET)
         .map((post) => ({
           key: post.key,
-          label: post.title || post.slug || UNAVAILABLE_LABEL,
+          // 服务端没返回标题时只说「未返回标题」，不推断为已下架。
+          label: post.title || post.slug || '未返回标题的文章',
           value: post.views,
           secondary: post.visitorDays,
         }));
@@ -302,6 +337,8 @@ export default function DrilldownPanel({
       data-testid="drilldown-panel"
       data-dimension={dimension}
       data-unavailable={object.unavailable ? 'true' : 'false'}
+      data-unconfirmed={object.unconfirmed ? 'true' : 'false'}
+      data-provisional={provisional ? 'true' : 'false'}
       className={PANEL}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--sf-line)] px-3 py-2">
@@ -330,15 +367,11 @@ export default function DrilldownPanel({
             ) : (
               <span className="min-w-0 truncate font-semibold text-[var(--sf-ink)]">{object.label}</span>
             )}
-            {object.unavailable ? (
+            {object.badge ? (
               <span className="rounded-[2px] border border-[var(--sf-line-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--sf-ink-3)]">
-                不可下钻 / 不公开标题
+                {object.badge}
               </span>
-            ) : (
-              <span className="rounded-[2px] border border-[var(--sf-line-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--sf-ink-3)]">
-                已发布
-              </span>
-            )}
+            ) : null}
           </p>
           <p data-testid="drilldown-context" className="m-0 text-[11px] leading-relaxed text-[var(--sf-ink-2)]">
             {rangeLabel(query.range)} · {windowLabel(drilldown)}
@@ -349,13 +382,17 @@ export default function DrilldownPanel({
           ) : null}
         </div>
 
-        {capability ? (
-          <p role="status" data-testid="drilldown-capability" className={NOTE}>
-            {capability}
+        {busy ? (
+          <p role="status" data-testid="drilldown-updating" className={NOTE}>
+            更新中：正在按当前对象重新取数；标题、趋势与关联分布会在响应后更新。
           </p>
         ) : null}
 
-        {error && !capability ? (
+        {/*
+          错误优先于「上一次成功结果」的能力说明：403 step-up 过期 / 网络失败时，
+          旧响应里的 `coverage.detail` 不能代表当前请求，必须让错误可见。
+        */}
+        {error ? (
           <div
             role="alert"
             data-testid="drilldown-error"
@@ -371,6 +408,12 @@ export default function DrilldownPanel({
               </button>
             ) : null}
           </div>
+        ) : null}
+
+        {capability ? (
+          <p role="status" data-testid="drilldown-capability" className={NOTE}>
+            {error ? `上一次成功结果的能力说明：${capability}` : capability}
+          </p>
         ) : null}
 
         {hasTrend ? (

@@ -330,6 +330,76 @@ describe('DimensionExplorer · 维度切换与可访问表格', () => {
     fireEvent.click(screen.getByRole('button', { name: /重试维度聚合/ }));
     expect(props.onRetry).toHaveBeenCalledTimes(1);
   });
+
+  it('path / region 不在四个主入口时，当前维度 tab 仍可聚焦，tabpanel 语义完整', () => {
+    const { props } = renderExplorer({ dimension: 'path', items: [], pagination: null });
+    const tablist = screen.getByRole('tablist', { name: /维度/ });
+    const pathTab = within(tablist).getByRole('tab', { name: '页面' });
+    expect(pathTab.getAttribute('aria-selected')).toBe('true');
+    // 漫游 tabIndex：恰好一个 0，绝不是全部 -1
+    expect(pathTab.getAttribute('tabindex')).toBe('0');
+    const allTabs = within(tablist).getAllByRole('tab');
+    expect(allTabs).toHaveLength(5);
+    expect(allTabs.filter((tab) => tab.getAttribute('tabindex') === '0')).toHaveLength(1);
+
+    const panel = screen.getByRole('tabpanel');
+    expect(panel.getAttribute('aria-labelledby')).toBe(pathTab.getAttribute('id'));
+
+    pathTab.focus();
+    fireEvent.keyDown(pathTab, { key: 'ArrowLeft' });
+    expect(props.onDimension).toHaveBeenLastCalledWith('device');
+
+    cleanup();
+    renderExplorer({ dimension: 'region', items: [], pagination: null });
+    const regionTab = screen.getByRole('tab', { name: '地区' });
+    expect(regionTab.getAttribute('aria-selected')).toBe('true');
+    expect(regionTab.getAttribute('tabindex')).toBe('0');
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(
+      regionTab.getAttribute('id'),
+    );
+  });
+
+  it('页内排序有可见说明；空页仍能回到第 1 页', () => {
+    const { props } = renderExplorer({
+      items: [],
+      status: 'ready',
+      pagination: { total: 45, page: 2, limit: 20, totalPages: 3 },
+    });
+    // rows 为空时表格不渲染，但分页控件仍在：否则用户无法从空页回到第 1 页。
+    expect(screen.queryByTestId('dimension-table')).toBeNull();
+    const pagination = screen.getByTestId('dimension-pagination');
+    expect(pagination.textContent).toContain('第 2 / 3 页');
+    const prev = within(pagination).getByRole('button', { name: /上一页/ }) as HTMLButtonElement;
+    expect(prev.disabled).toBe(false);
+    fireEvent.click(prev);
+    expect(props.onPage).toHaveBeenCalledWith(1);
+    expect(screen.getByTestId('dimension-status').textContent).toContain('可返回第 1 页');
+
+    cleanup();
+    renderExplorer();
+    expect(screen.getByTestId('dimension-sort-note').textContent).toContain('当前页');
+  });
+
+  it('真实错误优先于旧能力说明：403 / 网络失败不会被 capability 藏掉', () => {
+    const { props } = renderExplorer({
+      detail: 'CROSS_FILTER_REQUIRES_RAW',
+      items: [],
+      status: 'error',
+      error: {
+        name: 'AnalyticsRequestError',
+        message: 'step',
+        code: 'ADMIN_STEP_UP_REQUIRED',
+        status: 403,
+        detail: '',
+        retryAfterSeconds: null,
+      },
+    });
+    const alert = screen.getByTestId('dimension-error');
+    expect(alert.textContent).toContain('管理验证已过期');
+    expect(screen.getByTestId('dimension-capability').textContent).toContain('上一次成功结果');
+    fireEvent.click(within(alert).getByRole('button', { name: /重试维度聚合/ }));
+    expect(props.onRetry).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('DimensionExplorer · 工作台首屏与激活', () => {
@@ -439,5 +509,49 @@ describe('DimensionExplorer · 工作台首屏与激活', () => {
       await Promise.resolve();
     });
     expect(drilldownMock).not.toHaveBeenCalled();
+  });
+
+  it('点公开来源总览不激活下钻：referrerOrigin 与 parse 激活规则一致，不触发 step-up', async () => {
+    goto('/admin/insights?compare=1');
+    const stepUp = vi.fn();
+    const unsubscribe = onStepUpRequired(stepUp);
+    render(<InsightsDashboard />);
+
+    expect(await screen.findByTestId('metric-readouts')).toBeTruthy();
+    expect(screen.getByTestId('dimension-idle')).toBeTruthy();
+    expect(drilldownMock).not.toHaveBeenCalled();
+
+    const sourceCard = await screen.findByRole('region', { name: /访问来源/ });
+    fireEvent.click(within(sourceCard).getByRole('button', { name: /example\.com/ }));
+
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get('referrerOrigin')).toBe(
+        'https://example.com',
+      ),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    // 公开来源筛选不是下钻意图：不请求 step-up 接口，也不在 URL 里写 dimension。
+    expect(drilldownMock).not.toHaveBeenCalled();
+    expect(stepUp).not.toHaveBeenCalled();
+    expect(window.location.search).not.toContain('dimension=');
+    expect(screen.getByTestId('dimension-idle')).toBeTruthy();
+    unsubscribe();
+  });
+
+  it('退出维度分析后维度复位到 post、回到 idle（URL 不再带 dimension / 筛选）', async () => {
+    goto('/admin/insights?compare=1&dimension=referrer&referrerOrigin=https%3A%2F%2Fexample.com');
+    render(<InsightsDashboard />);
+
+    expect(await screen.findByTestId('drilldown-exit')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('drilldown-exit'));
+
+    await waitFor(() => expect(screen.getByTestId('dimension-idle')).toBeTruthy());
+    expect(window.location.search).toBe('?compare=1');
+    const tablist = screen.getByRole('tablist', { name: /维度/ });
+    expect(within(tablist).getByRole('tab', { name: '文章' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
   });
 });
