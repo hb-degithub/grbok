@@ -863,9 +863,16 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
         return;
       }
 
-      // 用户在管理范围里选中了某个筛选值 = 明确的维度项点击：同时激活下钻。
-      // 清除单个筛选（value 为空）不反向退出，避免「删掉一个筛选就丢失详情」。
-      applyQuery(patch, 'push', issues, trimmed ? true : undefined);
+      // 用户在管理范围里选中了某个对象筛选值 = 明确的维度项点击：只有「真正
+      // 的对象 / 管理维度」才激活下钻。规则与 parseAnalyticsUrl 完全一致
+      // （DRILLDOWN_ACTIVATING_FILTERS）：referrerOrigin 同时是公开 overview
+      // 筛选，点「访问来源」总览只是筛总览，不能顺带打 step-up 接口；
+      // 已激活时追加来源筛选则保留下钻状态（nextActive 传 undefined 不覆盖）。
+      // 清除单个筛选（value 为空）同样不反向退出，避免「删掉一个筛选就丢失详情」。
+      const activatesDrilldown = scope === 'admin'
+        && trimmed !== ''
+        && DRILLDOWN_ACTIVATING_FILTERS.includes(name);
+      applyQuery(patch, 'push', issues, activatesDrilldown ? true : undefined);
     },
     [applyQuery, scope],
   );
@@ -873,9 +880,16 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const clearFilters = useCallback(() => {
     // 清除是立即动作：丢弃挂起的防抖输入，避免 250ms 后又被旧值覆盖。
     // 清空筛选同时退出下钻：没有筛选就没有下钻上下文，回到 idle 并停止请求。
+    // 维度必须一起重置回默认 post：否则 URL 清空后 UI 仍停在上一个维度
+    // （例如包来源/页面），与「退出下钻」的状态不一致。
     takePendingFilters();
-    applyQuery({ filters: {}, page: DEFAULT_ANALYTICS_PAGE }, 'push', [], false);
-  }, [applyQuery, takePendingFilters]);
+    const reset: Partial<AnalyticsQueryState> = {
+      filters: {},
+      page: DEFAULT_ANALYTICS_PAGE,
+    };
+    if (scope === 'admin') reset.dimension = DEFAULT_ADMIN_DIMENSION;
+    applyQuery(reset, 'push', [], false);
+  }, [applyQuery, scope, takePendingFilters]);
 
   /**
    * 显式进入下钻（「进入分析」按钮 / 维度项点击）。
@@ -918,7 +932,14 @@ export function useAnalytics({ scope }: UseAnalyticsOptions): UseAnalyticsResult
   const deactivateDrilldown = useCallback(() => {
     if (scope !== 'admin') return;
     takePendingFilters();
-    applyQuery({ filters: {}, page: DEFAULT_ANALYTICS_PAGE }, 'push', [], false);
+    // 退出必须同时把维度复位到默认 post 并清空筛选：只清激活态会让维度停留在
+    // 上一个对象（referrer/path/...），UI 看起来「退出了」但上下文没退。
+    applyQuery(
+      { filters: {}, page: DEFAULT_ANALYTICS_PAGE, dimension: DEFAULT_ADMIN_DIMENSION },
+      'push',
+      [],
+      false,
+    );
   }, [applyQuery, scope, takePendingFilters]);
 
   const setDimension = useCallback(

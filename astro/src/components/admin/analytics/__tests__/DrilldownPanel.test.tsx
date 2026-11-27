@@ -324,6 +324,105 @@ describe('DrilldownPanel · 对象详情框架', () => {
     expect(alert.textContent).toContain('管理验证已过期，请重新验证后再试');
     expect(screen.queryByRole('button', { name: /重试/ })).toBeNull();
   });
+
+  it('受限窗口（views 真实可用 + detail 是能力边界）且 topPosts 无对象：只说无法确认标题/链接', async () => {
+    renderPanel({
+      query: queryState({ filters: { postId: 'post9' } }),
+      drilldown: drilldown({
+        detail: 'CROSS_FILTER_REQUIRES_RAW',
+        topPosts: [],
+        items: [],
+      }),
+    });
+    await flushTrendPanel();
+
+    const panel = screen.getByTestId('drilldown-panel');
+    // views 仍然是 true：不能因为 topPosts 没返回就断言文章已下架/不可下钻。
+    expect(panel.getAttribute('data-unconfirmed')).toBe('true');
+    expect(panel.getAttribute('data-unavailable')).toBe('false');
+
+    const object = screen.getByTestId('drilldown-object');
+    expect(object.textContent).toContain('文章对象');
+    expect(object.textContent).not.toContain('已发布');
+    expect(object.textContent).not.toContain('不可下钻');
+    expect(object.textContent).not.toContain('不公开标题');
+    expect(screen.queryByText(/没有已发布匹配/)).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByText(/当前窗口没有该对象的可用聚合数据，无法确认标题与链接/)).toBeTruthy();
+    // 能力说明保留（能力边界不是失败），并且不是可重试错误。
+    expect(screen.getByTestId('drilldown-capability').textContent).toContain('保留');
+    expect(screen.queryByTestId('drilldown-error')).toBeNull();
+
+    cleanup();
+    // availability.views=false 同样无法确认标题：绝不说「没有已发布匹配」。
+    renderPanel({
+      query: queryState({ filters: { postId: 'post9' } }),
+      drilldown: drilldown({
+        availability: { views: false, interactions: true, geo: true },
+        topPosts: [],
+        items: [],
+      }),
+    });
+    await flushTrendPanel();
+    expect(screen.getByText(/无法确认标题与链接/)).toBeTruthy();
+    expect(screen.queryByText(/没有已发布匹配/)).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('403 / 网络错误优先于旧能力说明：错误可见，能力说明标为上一次结果', async () => {
+    renderPanel({
+      query: queryState({ filters: { postId: 'post1' } }),
+      drilldown: drilldown({ detail: 'CROSS_FILTER_REQUIRES_RAW' }),
+      status: 'error',
+      error: {
+        name: 'AnalyticsRequestError',
+        message: 'step up required',
+        code: 'ADMIN_STEP_UP_REQUIRED',
+        status: 403,
+        detail: '',
+        retryAfterSeconds: null,
+      },
+    });
+    await flushTrendPanel();
+
+    const alert = screen.getByTestId('drilldown-error');
+    expect(alert.textContent).toContain('管理验证已过期');
+    // 旧响应的 capability 不能把 step-up 过期藏掉；它同时可见并注明是上一次的结果。
+    expect(screen.getByTestId('drilldown-capability').textContent).toContain('上一次成功结果');
+    // step-up 过期不给可循环点击的重试按钮（错误块里没有重试，其他模块的重试不受影响）
+    expect(within(alert).queryByRole('button', { name: /重试/ })).toBeNull();
+  });
+
+  it('非文章对象没有「已发布」徽标（国家 / 设备 / 来源只是对象标签）', async () => {
+    renderPanel({
+      query: queryState({ dimension: 'country', filters: { country: 'CN' } }),
+      drilldown: drilldown({ meta: { ...drilldown().meta, dimension: 'country' } }),
+    });
+    await flushTrendPanel();
+
+    const object = screen.getByTestId('drilldown-object');
+    expect(object.textContent).toContain('CN');
+    expect(object.textContent).not.toContain('已发布');
+  });
+
+  it('加载中不把旧数据标题配给新对象：标题先显示「更新中」', async () => {
+    renderPanel({
+      query: queryState({ filters: { postId: 'post2' } }),
+      status: 'loading',
+      drilldown: drilldown({
+        topPosts: [{ key: 'post2', title: '文章二', slug: 'post-two', views: 5, visitorDays: 3 }],
+      }),
+    });
+    await flushTrendPanel();
+
+    const panel = screen.getByTestId('drilldown-panel');
+    expect(panel.getAttribute('data-provisional')).toBe('true');
+    expect(screen.getByTestId('drilldown-updating')).toBeTruthy();
+    // 上一份数据可能属于另一个对象：加载期间不展示它的标题，也不生成链接。
+    expect(screen.queryByText('文章二')).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByTestId('drilldown-object').textContent).toContain('更新中');
+  });
 });
 
 describe('InsightsDashboard · 对象下钻与交叉筛选', () => {

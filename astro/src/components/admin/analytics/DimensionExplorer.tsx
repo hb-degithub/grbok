@@ -149,6 +149,22 @@ export default function DimensionExplorer({
   const [innerSort, setInnerSort] = useState<DimensionSortState>(DEFAULT_SORT);
   const effectiveSort = sort ?? innerSort;
 
+  /**
+   * 可切换维度 = 四个主入口 + 当前维度。
+   *
+   * `path` / `region` 不在四个主入口里：如果当前维度是它们而 tablist 只渲染
+   * 四个固定 tab，就会没有任何 `aria-selected`、漫游 `tabIndex` 全为 -1，
+   * 键盘和读屏都没有焦点落点。把当前维度补进 tablist 保证「当前维度」始终
+   * 可聚焦，同时保持四个主入口不变。
+   */
+  const tabs = useMemo<readonly string[]>(() => {
+    const list: string[] = [...EXPLORER_DIMENSIONS];
+    if (!list.includes(dimension)) list.push(dimension);
+    return list;
+  }, [dimension]);
+  const selectedTabId = `${uid}-tab-${dimension}`;
+  const panelId = `${uid}-panel`;
+
   const changeSort = useCallback(
     (key: DimensionSortKey) => {
       const next: DimensionSortState = effectiveSort.key === key
@@ -180,8 +196,8 @@ export default function DimensionExplorer({
   );
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: string) => {
-    const order = EXPLORER_DIMENSIONS;
-    const index = order.indexOf(current as ExplorerDimension);
+    const order = tabs;
+    const index = order.indexOf(current);
     if (index === -1) return;
     let nextIndex: number;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % order.length;
@@ -192,11 +208,14 @@ export default function DimensionExplorer({
     event.preventDefault();
     const nextDimension = order[nextIndex]!;
     tabRefs.current[nextDimension]?.focus();
-    onDimension?.(nextDimension);
+    onDimension?.(nextDimension as AnalyticsDimension);
   };
 
   const capability = isCapability(detail) ? detailText(detail) : '';
   const showTable = active && rows.length > 0 && !capability;
+  // 分页独立于表格：页内 rows 为空（例如筛选后该页没有数据）时仍然要能
+  // 回到第 1 页，不能把唯一的分页控件一起藏掉。
+  const showPagination = active && !capability && pagination !== null && totalPages > 0;
   const sortableHeader = (key: DimensionSortKey, label: string) => {
     const isActive = effectiveSort.key === key;
     const ariaSort = isActive ? (effectiveSort.direction === 'desc' ? 'descending' : 'ascending') : 'none';
@@ -244,20 +263,23 @@ export default function DimensionExplorer({
         data-testid="dimension-tabs"
         className="flex flex-wrap items-center gap-1 border-b border-[var(--sf-line-soft)] px-3 py-2"
       >
-        {EXPLORER_DIMENSIONS.map((value) => {
+        {tabs.map((value) => {
           const selected = value === dimension;
           return (
             <button
               key={value}
+              id={`${uid}-tab-${value}`}
               ref={(node) => {
                 tabRefs.current[value] = node;
               }}
               type="button"
               role="tab"
               aria-selected={selected}
-              aria-controls={showTable ? tableRegionId : undefined}
+              // 所有 tab 都指向同一个 tabpanel；即使当前维度不是四个主入口之一，
+              // 面板语义仍然完整（tab → tabpanel，tabpanel 反向标注 selected tab）。
+              aria-controls={panelId}
               tabIndex={selected ? 0 : -1}
-              onClick={() => onDimension?.(value)}
+              onClick={() => onDimension?.(value as AnalyticsDimension)}
               onKeyDown={(event) => handleTabKeyDown(event, value)}
               className={`min-h-9 rounded-[2px] px-2.5 font-mono text-[11px] tracking-[0.06em] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ${
                 selected
@@ -271,7 +293,13 @@ export default function DimensionExplorer({
         })}
       </div>
 
-      <div className="space-y-2 px-3 py-2.5">
+      <div
+        role="tabpanel"
+        id={panelId}
+        aria-labelledby={selectedTabId}
+        data-testid="dimension-panel"
+        className="space-y-2 px-3 py-2.5"
+      >
         {!active ? (
           <div className="flex flex-wrap items-center gap-2">
             <p data-testid="dimension-idle" className={NOTE}>
@@ -286,13 +314,12 @@ export default function DimensionExplorer({
           </div>
         ) : null}
 
-        {capability ? (
-          <p role="status" data-testid="dimension-capability" className={NOTE}>
-            {capability}（这是能力边界，不是加载失败，不需要重试）
-          </p>
-        ) : null}
-
-        {active && error && !capability ? (
+        {/*
+          错误优先于「上一次成功结果」的能力说明：403 step-up 过期 / 网络失败时
+          旧响应里的 `coverage.detail` 已经不能代表当前请求，绝不能用它把错误藏掉。
+          两者同时存在时都渲染，但错误在前。
+        */}
+        {active && error ? (
           <div
             role="alert"
             data-testid="dimension-error"
@@ -307,17 +334,23 @@ export default function DimensionExplorer({
           </div>
         ) : null}
 
-        {active && !capability ? (
+        {capability ? (
+          <p role="status" data-testid="dimension-capability" className={NOTE}>
+            {error ? `上一次成功结果的能力说明：${capability}` : `${capability}（这是能力边界，不是加载失败，不需要重试）`}
+          </p>
+        ) : null}
+
+        {active && !capability && !error ? (
           <p data-testid="dimension-status" className="m-0 text-[11px] text-[var(--sf-ink-3)]">
             {busy
               ? '正在请求下钻聚合…'
               : status === 'idle'
                 ? '尚未请求下钻'
-                : status === 'error'
-                  ? '下钻聚合暂不可用，可手动重试'
-                  : rows.length === 0
-                    ? '当前筛选下暂无该维度数据'
-                    : `已返回 ${formatNumber(total)} 条聚合`}
+                : rows.length === 0
+                  ? page > 1
+                    ? '当前筛选下这一页没有数据，可返回第 1 页'
+                    : '当前筛选下暂无该维度数据'
+                  : `已返回 ${formatNumber(total)} 条聚合`}
           </p>
         ) : null}
 
@@ -397,34 +430,44 @@ export default function DimensionExplorer({
               </table>
             </div>
 
-            <div
-              data-testid="dimension-pagination"
-              className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--sf-line-soft)] pt-2 text-[11px] text-[var(--sf-ink-3)]"
+            <p
+              data-testid="dimension-sort-note"
+              className="m-0 text-[10px] leading-relaxed text-[var(--sf-ink-3)]"
             >
-              <span className="font-mono tabular-nums">
-                共 {formatNumber(total)} 条 · 第 {page} / {totalPages} 页 · 每页 {formatNumber(pagination?.limit)}
-                条
-              </span>
-              <span className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => goToPage(page - 1)}
-                  disabled={prevDisabled}
-                  className={BUTTON}
-                >
-                  上一页
-                </button>
-                <button
-                  type="button"
-                  onClick={() => goToPage(page + 1)}
-                  disabled={nextDisabled}
-                  className={BUTTON}
-                >
-                  下一页
-                </button>
-              </span>
-            </div>
+              排序仅作用于当前页（本页 {formatNumber(rows.length)} 行，等值行按对象键升序保持稳定）；
+              跨页顺序由服务端按浏览量降序、相同浏览量按对象键升序决定，不是全量重排。
+            </p>
           </>
+        ) : null}
+
+        {showPagination ? (
+          <div
+            data-testid="dimension-pagination"
+            className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--sf-line-soft)] pt-2 text-[11px] text-[var(--sf-ink-3)]"
+          >
+            <span className="font-mono tabular-nums">
+              共 {formatNumber(total)} 条 · 第 {page} / {totalPages} 页 · 每页 {formatNumber(pagination?.limit)}
+              条
+            </span>
+            <span className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => goToPage(page - 1)}
+                disabled={prevDisabled}
+                className={BUTTON}
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                onClick={() => goToPage(page + 1)}
+                disabled={nextDisabled}
+                className={BUTTON}
+              >
+                下一页
+              </button>
+            </span>
+          </div>
         ) : null}
       </div>
     </section>

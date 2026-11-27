@@ -449,7 +449,8 @@ function InsightsWorkbench({ scope, canDrilldown }: WorkbenchProps) {
     () =>
       (overview?.topPosts ?? []).map((post) => ({
         key: post.key,
-        label: post.title || post.slug || post.key,
+        // 不回显内部 id 当标题：没有标题就用中性占位，避免把 key 误读成标题。
+        label: post.title || post.slug || '未返回标题的文章',
         value: post.views,
         secondary: post.visitorDays,
         // 只链接站内已发布文章；下架/删除的文章保留聚合但不公开标题跳转。

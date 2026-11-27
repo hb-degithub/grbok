@@ -1494,6 +1494,9 @@ describe('useAnalytics · 下钻显式激活（首屏绝不自动 step-up）', (
     act(() => result.current.deactivateDrilldown());
     await waitFor(() => expect(result.current.drilldownStatus).toBe('idle'));
     expect(result.current.drilldownActive).toBe(false);
+    // 退出必须把维度一起复位到默认 post，不能只关掉激活态。
+    expect(result.current.query.dimension).toBe('post');
+    expect(result.current.query.filters).toEqual({});
     expect(window.location.search).toBe('?compare=1');
     await act(async () => {
       await Promise.resolve();
@@ -1517,7 +1520,49 @@ describe('useAnalytics · 下钻显式激活（首屏绝不自动 step-up）', (
     expect(window.location.search).toBe('?compare=1&dimension=referrer');
   });
 
-  it('清除全部筛选回到 idle 且不再请求下钻', async () => {
+  it('清除全部筛选回到 idle 且不再请求下钻，维度复位 post', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=1&dimension=post&postId=p1');
+    service.overview.mockResolvedValue(overviewFixture());
+    service.drilldown.mockResolvedValue(drilldownFixture());
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
+    // 从非默认维度进入，清空后必须同步回 post，而不是停在上一个维度。
+    act(() => result.current.setDimension('referrer'));
+    await waitFor(() => expect(result.current.query.dimension).toBe('referrer'));
+
+    act(() => result.current.clearFilters());
+    await waitFor(() => expect(result.current.drilldownStatus).toBe('idle'));
+    expect(result.current.drilldownActive).toBe(false);
+    expect(result.current.query.dimension).toBe('post');
+    expect(result.current.query.filters).toEqual({});
+    expect(window.location.search).toBe('?compare=1');
+  });
+
+  it('referrerOrigin 是公开总览筛选：setFilter 不自动激活下钻，也不触发 step-up', async () => {
+    window.history.replaceState(null, '', '/admin/insights?compare=1');
+    service.overview.mockResolvedValue(overviewFixture());
+    const stepUp = vi.fn();
+    const unsubscribe = onStepUpRequired(stepUp);
+
+    const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    act(() => result.current.setFilter('referrerOrigin', 'https://example.com'));
+    // 等这次筛选引发的 overview 重新取数落地，避免测试结束后的 act 警告。
+    await waitFor(() => expect(result.current.overviewStatus).toBe('ready'));
+
+    // 与 parse 的激活规则一致：只有对象 / 管理维度筛选才算下钻意图。
+    expect(result.current.drilldownActive).toBe(false);
+    expect(result.current.drilldownStatus).toBe('idle');
+    expect(result.current.query.filters).toEqual({ referrerOrigin: 'https://example.com' });
+    expect(service.drilldown).not.toHaveBeenCalled();
+    expect(stepUp).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?compare=1&referrerOrigin=https%3A%2F%2Fexample.com');
+    unsubscribe();
+  });
+
+  it('已激活时追加 referrerOrigin 保留下钻状态，并把筛选带进请求', async () => {
     window.history.replaceState(null, '', '/admin/insights?compare=1&dimension=post&postId=p1');
     service.overview.mockResolvedValue(overviewFixture());
     service.drilldown.mockResolvedValue(drilldownFixture());
@@ -1525,11 +1570,18 @@ describe('useAnalytics · 下钻显式激活（首屏绝不自动 step-up）', (
     const { result } = renderHook(() => useAnalytics({ scope: 'admin' }));
     await waitFor(() => expect(result.current.drilldownStatus).toBe('ready'));
 
-    act(() => result.current.clearFilters());
-    await waitFor(() => expect(result.current.drilldownStatus).toBe('idle'));
-    expect(result.current.drilldownActive).toBe(false);
-    expect(result.current.query.filters).toEqual({});
-    expect(window.location.search).toBe('?compare=1');
+    act(() => result.current.setFilter('referrerOrigin', 'https://example.com'));
+
+    await waitFor(() =>
+      expect(service.drilldown).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filters: { postId: 'p1', referrerOrigin: 'https://example.com' },
+        }),
+        signalMatcher,
+      ),
+    );
+    expect(result.current.drilldownActive).toBe(true);
+    expect(window.location.search).toContain('dimension=post');
   });
 
   it('旧的下钻响应晚到不得覆盖新筛选的数据', async () => {
