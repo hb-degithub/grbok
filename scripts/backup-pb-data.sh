@@ -12,10 +12,17 @@
 # 部署位置：/opt/hlydwz-blog/scripts/backup-pb-data.sh（chmod 700）
 # 调度：crontab 每日 03:30（root）：
 #   30 3 * * * /opt/hlydwz-blog/scripts/backup-pb-data.sh >/dev/null 2>&1
-# 产物：/opt/hlydwz-blog/backups/pb_data/pb_data-YYYYMMDD-HHMM.tar.gz
+# 产物：/opt/hlydwz-blog/backups/pb_data/pb_data-YYYYMMDD-HHMM.tar.gz.age（age 加密，默认主流程）
+#       未配置 age 公钥时 fail-closed；仅在本地排障时显式 BACKUP_ALLOW_UNENCRYPTED=1 才落明文 .tar.gz
 # 保留：最近 14 天滚动删除
 # 权限：备份目录 700，备份文件 600（含 TOTP 密钥、SMTP 密码等敏感数据）
 # 日志：/opt/hlydwz-blog/backups/backup.log
+#
+# 恢复：见 docs/pb-data-backup-restore.md §4（age -d 解密到独立新目录 → 校验 → 停库交换）
+#
+# 可测性（默认值不变，仅演练/测试重定向源与目标；生产 crontab 不应设置这些变量）：
+#   PB_VOLUME_SRC=/path/to/_data BACKUP_ROOT=/path/to/backups bash backup-pb-data.sh
+#   演练脚本：tests/recovery/o2-backup-restore-drill.sh
 #
 # 约束：不重启容器、不改动 PB 运行数据；失败时退出非零码（cron 邮件可见）
 # =============================================================================
@@ -23,8 +30,9 @@
 set -euo pipefail
 
 # ---------------- 配置项 ----------------
-PB_VOLUME_SRC="/var/lib/docker/volumes/blog_pb_data/_data"  # PB 数据卷挂载点
-BACKUP_ROOT="/opt/hlydwz-blog/backups"
+# 默认生产路径；允许用同名环境变量覆盖（演练/测试用），默认行为完全不变
+PB_VOLUME_SRC="${PB_VOLUME_SRC:-/var/lib/docker/volumes/blog_pb_data/_data}"  # PB 数据卷挂载点
+BACKUP_ROOT="${BACKUP_ROOT:-/opt/hlydwz-blog/backups}"
 BACKUP_DIR="${BACKUP_ROOT}/pb_data"
 LOG_FILE="${BACKUP_ROOT}/backup.log"
 RETENTION_DAYS=14          # 保留天数
@@ -53,6 +61,23 @@ cleanup() {
     rm -rf "${TMPDIR_BAK}" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+# ---------------- 路径安全守卫（fail-closed，不可绕过） ----------------
+# 只接受「绝对路径 + 非根目录 + 备份源不在备份根目录内」，
+# 避免环境变量误配置把 / 或备份目录自身当作备份源。
+fail() {
+    local msg="$*"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] 拒绝执行：${msg}" >&2
+    { [ -d "${BACKUP_ROOT}" ] && echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] 拒绝执行：${msg}" >> "${LOG_FILE}"; } 2>/dev/null || true
+    exit 1
+}
+case "${PB_VOLUME_SRC}" in /*) ;; *) fail "PB_VOLUME_SRC 必须为绝对路径（当前: ${PB_VOLUME_SRC}）" ;; esac
+case "${BACKUP_ROOT}" in /*) ;; *) fail "BACKUP_ROOT 必须为绝对路径（当前: ${BACKUP_ROOT}）" ;; esac
+if [ "${PB_VOLUME_SRC}" = "/" ]; then fail "PB_VOLUME_SRC 不能是根目录 /"; fi
+if [ "${BACKUP_ROOT}" = "/" ]; then fail "BACKUP_ROOT 不能是根目录 /"; fi
+case "${PB_VOLUME_SRC%/}/" in
+    "${BACKUP_ROOT%/}/"*) fail "备份源不得位于备份根目录内（PB_VOLUME_SRC=${PB_VOLUME_SRC}，BACKUP_ROOT=${BACKUP_ROOT}）" ;;
+esac
 
 # ---------------- 前置检查 ----------------
 if [ ! -d "${PB_VOLUME_SRC}" ]; then
