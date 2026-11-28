@@ -290,6 +290,52 @@ done
   );
 }
 
+// 「生产机没有 flock」的精确复现：构造一个只包含部署脚本所需真实命令的 PATH，
+// 唯独不含 flock。不使用任何生产环境可放宽的开关（例如 DEPLOY_SKIP_LOCK），
+// 生产默认行为因此无法被测试替身绕过。
+const FLOCKLESS_COMMANDS = [
+  'bash',
+  'mkdir',
+  'chmod',
+  'rm',
+  'mktemp',
+  'sha256sum',
+  'dirname',
+  'basename',
+  'tar',
+  'gzip',
+  'ls',
+  'id',
+  'chown',
+  'systemctl',
+  'sleep',
+  'curl',
+  'grep',
+  'sed',
+  'tr',
+  'tail',
+  'head',
+  'docker',
+  'printenv',
+  'stat',
+];
+
+function buildFlocklessPath(baseDir, stubDir) {
+  const dir = path.join(baseDir, 'flockless-bin');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of FLOCKLESS_COMMANDS) {
+    if (fs.existsSync(path.join(stubDir, name))) continue; // 有测试替身时优先用替身
+    const resolved = execFileSync('bash', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
+    assert.ok(resolved, `测试宿主机缺少命令 ${name}，无法构造 flockless PATH`);
+    fs.symlinkSync(resolved, path.join(dir, name));
+  }
+  for (const stub of fs.readdirSync(stubDir)) {
+    fs.symlinkSync(path.join(stubDir, stub), path.join(dir, stub));
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'flock')), false, 'flockless PATH 不应包含 flock');
+  return dir;
+}
+
 function createHarness(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'o1-release-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -678,6 +724,75 @@ test('flock 串行化发布：持锁时等待，等待不足时快速失败且�
   // 本次已上传的目录允许被自己的 trap 清掉（避免残留），但绝不能删别人的
   assert.ok(!fs.existsSync(dir2), '拿锁失败后本次目录应清理，避免残留在 /tmp');
   assert.ok(fs.existsSync(path.join(otherDir, 'sentinel.txt')), '拿锁失败却删除了其他运行的目录');
+});
+
+test('fail-closed：缺 flock / 锁文件打不开 / 缺 sha256 都必须非零退出且不碰生产', (t) => {
+  const h = createHarness(t);
+  const runnerTemp = path.join(h.root, 'runner-temp');
+  const deployStep = findStep(h.steps, 'Verify checksum and deploy on server');
+  const deployScriptText = stepScript(deployStep);
+  const before = snapshotTree(h.prodCurrent);
+
+  // 用例 A：生产机没有 flock。此前这里只打 WARN 就继续部署，等于串行锁形同虚设。
+  const idA = '111111111111-7-1';
+  const artifactA = packArtifact({ releaseId: idA, outDir: runnerTemp });
+  const dirA = placeArtifact(h.remoteRoot, idA, artifactA);
+  const flocklessPath = buildFlocklessPath(path.join(h.root, 'no-flock'), h.binDir);
+  const noFlock = runShell(deployScriptText, {
+    env: { ...h.env, PATH: flocklessPath, RELEASE_ID: idA },
+  });
+  assert.notEqual(noFlock.status, 0, 'flock 不存在时仍返回成功（串行锁被静默跳过）');
+  assert.match(`${noFlock.stdout}${noFlock.stderr}`, /flock/i);
+  assert.doesNotMatch(noFlock.stderr, /WARN: 未安装 flock/, 'flock 缺失必须失败关闭，不得 WARN 后继续');
+  assert.deepEqual(snapshotTree(h.prodCurrent), before, 'flock 缺失却改动了生产目录');
+  assert.ok(!fs.existsSync(dirA), 'flock 缺失失败后未清理本次专属目录');
+
+  // 用例 B：锁文件打不开（父路径是普通文件，即使以 root 运行也会 ENOTDIR）。
+  const idB = '222222222222-8-2';
+  const artifactB = packArtifact({ releaseId: idB, outDir: runnerTemp });
+  const dirB = placeArtifact(h.remoteRoot, idB, artifactB);
+  const notADir = path.join(h.root, 'lock-parent-is-a-file');
+  fs.writeFileSync(notADir, 'not a directory');
+  const noLock = runShell(`'${h.installedScript}'`, {
+    env: {
+      ...h.env,
+      RELEASE_ID: idB,
+      DIST_PKG_TAR: path.join(dirB, artifactB.tarName),
+      DIST_PKG_SHA256: path.join(dirB, `${artifactB.tarName}.sha256`),
+      DEPLOY_LOCK_FILE: path.join(notADir, 'blog-deploy.lock'),
+    },
+  });
+  assert.notEqual(noLock.status, 0, '锁文件打不开时仍返回成功（无锁继续部署）');
+  assert.match(`${noLock.stdout}${noLock.stderr}`, /lock|锁/i);
+  assert.doesNotMatch(noLock.stderr, /WARN: 无法打开发布锁/, '锁打不开必须失败关闭，不得 WARN 后继续');
+  assert.deepEqual(snapshotTree(h.prodCurrent), before, '锁打不开却改动了生产目录');
+  assert.ok(!fs.existsSync(dirB), '锁打不开失败后未清理本次专属目录');
+
+  // 用例 C：既没有 DIST_PKG_SHA256，也不存在制品旁的同名 .sha256 —— 不允许无校验部署。
+  const idC = '333333333333-9-3';
+  const artifactC = packArtifact({ releaseId: idC, outDir: runnerTemp });
+  const dirC = placeArtifact(h.remoteRoot, idC, artifactC);
+  fs.rmSync(path.join(dirC, `${artifactC.tarName}.sha256`));
+  const noSha = runShell(`'${h.installedScript}'`, {
+    env: {
+      ...h.env,
+      RELEASE_ID: idC,
+      DIST_PKG_TAR: path.join(dirC, artifactC.tarName),
+    },
+  });
+  assert.notEqual(noSha.status, 0, '没有任何校验文件时仍返回成功');
+  assert.match(`${noSha.stdout}${noSha.stderr}`, /sha256|校验/i);
+  assert.doesNotMatch(noSha.stderr, /WARN: 未找到 sha256/, '缺校验文件必须失败关闭，不得 WARN 后继续');
+  assert.deepEqual(snapshotTree(h.prodCurrent), before, '缺校验文件却改动了生产目录');
+  assert.ok(!fs.existsSync(dirC), '缺校验文件失败后未清理本次专属目录');
+
+  // 正向对照：flock 可用 + 校验文件齐备时同一条远端步骤仍能部署成功。
+  // 保证上面三条失败来自「缺失条件」而不是测试环境整体坏掉。
+  const idD = '444444444444-a-4';
+  const artifactD = packArtifact({ releaseId: idD, outDir: runnerTemp });
+  placeArtifact(h.remoteRoot, idD, artifactD);
+  const ok = runShell(deployScriptText, { env: { ...h.env, RELEASE_ID: idD } });
+  assert.equal(ok.status, 0, `正向对照部署失败: ${ok.stderr}\n${ok.stdout}`);
 });
 
 test('发布过程中专属目录为 700，冒烟地址兼容 .env.ssr 的 HOST=，且远端步骤可在 POSIX shell 下执行', (t) => {
