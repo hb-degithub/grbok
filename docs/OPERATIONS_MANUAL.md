@@ -462,6 +462,8 @@ tail -f /opt/hlydwz-blog/backups/backup.log
 
 <!-- o2:canonical-swap:start -->
 ```bash
+set -euo pipefail
+
 VOL_DIR="${VOL_DIR:-/var/lib/docker/volumes/blog_pb_data}"
 STAMP="${STAMP:-$(date +%Y%m%d-%H%M%S)}"
 RESTORE_DIR="${RESTORE_DIR:?填权威手册 §4.1 解包出的独立新目录}"
@@ -484,17 +486,17 @@ rollback_swap() {
     # G3b：先删净半拷贝的新 _data；rm 失败或删后仍残留时，禁止启动并保留 cp 原码。
     #      否则 mv 会把保留目录嵌进残留的 _data（旧数据变成 _data/_data.pre-restore.*）。
     if ! rm -rf "${TARGET_DIR}" || [ -e "${TARGET_DIR}" ]; then
-        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按 §4.5 手工回滚" >&2
+        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按权威手册 §4.5 手工回滚" >&2
         exit "${cp_rc}"
     fi
     if mv -T "${PRESERVED_DIR}" "${TARGET_DIR}"; then
         if docker start "${CONTAINER}"; then
-            echo "[WARN] 已回滚旧 _data 并重启容器；按 §8 排查后重试（未发生任何数据替换）" >&2
+            echo "[WARN] 已回滚旧 _data 并重启容器；按权威手册 §8 排查后重试（未发生任何数据替换）" >&2
         else
-            echo "[ERROR] 自动回滚完成但 docker start 失败，立即按 §4.5/§8 手工处理" >&2
+            echo "[ERROR] 自动回滚完成但 docker start 失败，立即按权威手册 §4.5/§8 手工处理" >&2
         fi
     else
-        echo "[ERROR] 自动回滚失败：旧数据仍在 ${PRESERVED_DIR}，不要直接启动容器，按 §4.5 手工回滚" >&2
+        echo "[ERROR] 自动回滚失败：旧数据仍在 ${PRESERVED_DIR}，不要直接启动容器，按权威手册 §4.5 手工回滚" >&2
     fi
     exit "${cp_rc}"
 }
@@ -509,8 +511,14 @@ docker start "${CONTAINER}"
 ```
 <!-- o2:canonical-swap:end -->
 
-恢复后验收见权威手册 §4.3，启动失败回滚见 §4.5。交换前必须确认独立恢复目录**无
+恢复后验收见权威手册 §4.3，启动失败回滚见权威手册 §4.5。交换前必须确认独立恢复目录**无
 `data.db-wal` / `data.db-shm`**，且 `PRAGMA integrity_check` 返回 `ok`。
+
+> **整段脚本执行**：上面的交换块是一个完整脚本（首行 `set -euo pipefail`，内含 `rollback_swap()`），
+> 必须整体保存为 `chmod 700` 的脚本再 `bash` 它；逐行粘贴会丢掉「失败即停」与回滚函数语义，
+> 失败后继续往下敲会把服务留在交换中间态。中断（Ctrl-C / SSH 断连）时退出码为 `130` / `143`，
+> 明文暂存与恢复目录的清理规则、以及中断后的检查清单见权威手册 §4.1.1。
+
 交换块与权威手册 §4.1 逐字同步，并已内置异常路径加固：**保留目录存在检查在 `docker stop` 之前**（G1）、
 **`cp` 失败自动回滚旧 `_data` 并尝试 `docker start`，退出码保留 cp 原码**（G3）、
 **半拷贝的新 `_data` 删不净（`rm` 失败或删后仍残留）时禁止启动、旧数据留在保留目录**（G3b），
