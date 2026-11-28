@@ -74,6 +74,14 @@ jobs:
           find tests -name '*.pb.js' -print0 | xargs -0 -n1 node --check
           node --test tests/security-rate/hook_log_safety.test.js tests/mail-local/account_retention_integration_contract.js tests/frontend-backend/analytics_contract_test.cjs tests/frontend-backend/analytics_query_test.cjs tests/frontend-backend/analytics_migration_refinalize_test.cjs
 
+      # 发布制品路径对齐回归（O1：计划 2026-11-28-reader-experience-and-release 第 60-75 行）。
+      # 用 node --test 在假远端根目录 + 假 systemctl/curl/docker 下真实执行 deploy job 的
+      # shell 片段与 scripts/deploy-ssr.sh，断言唯一制品路径、上传/解包同一路径、
+      # sha256 损坏在触碰生产前失败、trap 只清理自身目录、flock 串行化与 700 权限。
+      # 无 continue-on-error：任何回归都必须让流水线变红。
+      - name: Release artifact path alignment tests
+        run: node --test scripts/tests/o1-release-path-alignment.test.mjs
+
       # 前端代码规范检查（eslint，项目级扁平配置 astro/eslint.config.mjs）
       - name: Lint
         run: cd astro && npm run lint
@@ -154,6 +162,11 @@ jobs:
     needs: [test-and-build, security-regression]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    # 串行化生产发布：同一时刻只允许一次发布写生产机，且不取消进行中的发布
+    # （取消会留下半成品临时目录与不确定的线上状态）。
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     steps:
       - name: Download build artifact
         uses: actions/download-artifact@v8
@@ -161,62 +174,93 @@ jobs:
           name: astro-dist
           path: astro/dist/
 
+      # 每次运行唯一发布标识：12 位提交 SHA + run id + attempt。
+      # 后续打包、上传、远端目录、清理都用它，消除并发发布互相覆盖的可能。
+      - name: Resolve release id
+        run: |
+          set -euo pipefail
+          echo "RELEASE_ID=${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
       - name: Package SSR dist
-        run: cd astro/dist && tar -czf "$RUNNER_TEMP/dist_pkg.tar.gz" client server
+        run: |
+          set -euo pipefail
+          PKG="dist_pkg-${RELEASE_ID}.tar.gz"
+          cd astro/dist
+          tar -czf "${RUNNER_TEMP}/${PKG}" client server
+          cd "${RUNNER_TEMP}"
+          sha256sum "${PKG}" > "${PKG}.sha256"
 
-      - name: Upload package to server
-        uses: appleboy/scp-action@v1.0.0
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: "${{ runner.temp }}/dist_pkg.tar.gz"
-          target: /tmp/
+      # 上传：先建好远端专属目录并压到 700，再用 scp 明确指定文件名，
+      # 保证 runner 侧 .tar.gz/.sha256 与远端校验、解包用的是同一个绝对路径。
+      # 不用 scp-action 的路径推断（源为绝对路径时落点依赖 strip_components），
+      # 也不再使用共享的 /tmp/dist_pkg（并发发布会互相覆盖）。
+      - name: Upload package to isolated remote directory
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT || 22 }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          REMOTE_TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"
+          REMOTE_DIR="${REMOTE_TMP_ROOT}/blog-deploy-${RELEASE_ID}"
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          # 注意：ssh 的端口旗标是小写 -p，scp 是大写 -P，共用同一数组会让
+          # scp 把端口号当成源文件而失败，所以两者分开传。
+          SSH_OPTS=(-i "$KEY_FILE" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+            -o UserKnownHostsFile="${RUNNER_TEMP}/deploy-known-hosts")
+          ssh -p "$SSH_PORT" "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" \
+            "mkdir -p '${REMOTE_DIR}' && chmod 700 '${REMOTE_DIR}'"
+          scp -P "$SSH_PORT" "${SSH_OPTS[@]}" \
+            "${RUNNER_TEMP}/dist_pkg-${RELEASE_ID}.tar.gz" \
+            "${RUNNER_TEMP}/dist_pkg-${RELEASE_ID}.tar.gz.sha256" \
+            "${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/"
 
-      - name: Atomic sync & restart on server
+      # 远端：解包前先校验 sha256（失败立即中止、不碰生产目录），通过后调用生产机
+      # 上已安装的 scripts/deploy-ssr.sh，复用其原地 rsync（保 Caddy bind mount
+      # inode）、root:astro 权限收敛、.env.ssr 监听地址读取与 ESA 缓存清理。
+      # 该脚本的 EXIT trap 只清理本次 /tmp/blog-deploy-${RELEASE_ID}。
+      - name: Verify checksum and deploy on server
         uses: appleboy/ssh-action@v1.2.5
         env:
-          PKG: ${{ runner.temp }}/dist_pkg.tar.gz
+          RELEASE_ID: ${{ env.RELEASE_ID }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: ${{ secrets.SSH_PORT || 22 }}
-          envs: PKG
+          envs: RELEASE_ID
           script: |
-            set -e
-            CUR=/opt/hlydwz-blog/current
-            rm -rf /tmp/dist_pkg && mkdir -p /tmp/dist_pkg
-            tar xzf "$PKG" -C /tmp/dist_pkg
-            # 与 scripts/deploy-ssr.sh 同一套原地同步逻辑:404.html 与 pagefind 不属于构建产物
-            rsync -a --delete --exclude='404.html' --exclude='404.html.bak*' --exclude='pagefind/' /tmp/dist_pkg/client/ $CUR/astro/dist/
-            rsync -a --delete /tmp/dist_pkg/client/ $CUR/dist/client/
-            rsync -a --delete /tmp/dist_pkg/server/ $CUR/dist/server/
-            rsync -a /tmp/dist_pkg/client/ $CUR/dist/
-            systemctl restart blog-astro-ssr
-            sleep 4
-            # SSR smoke 地址不能硬编码 loopback:生产 unit 的 Environment 是
-            # HOST=10.255.0.1 PORT=4321(systemd 绑定非 loopback),此时 127.0.0.1 会
-            # connection refused,让「已同步并重启成功」的部署在最后一步假红。
-            # 从 unit 读取真实监听地址,缺省(或通配绑定)退回 127.0.0.1。
-            # 前面是 set -e,systemctl show 失败用 || true 兜住,不允许它中断清理步骤。
-            SSR_ENV=$(systemctl show -p Environment blog-astro-ssr 2>/dev/null || true)
-            # Environment=HOST=10.255.0.1 PORT=4321 ... → 先去引号(引号会粘在 token 上,
-            # 使 ^HOST= 失配),再去行首 Environment= 前缀(否则与第一个赋值粘成同一 token),
-            # 最后拆词取 HOST= 的值
-            SSR_HOST=$(printf '%s\n' "$SSR_ENV" | tr -d "\"'" | sed -n 's/^Environment=//p' \
-              | tr ' ' '\n' | sed -n 's/^HOST=//p' | tail -1)
-            case "$SSR_HOST" in ''|0.0.0.0|::|'*') SSR_HOST=127.0.0.1 ;; esac
-            echo "SSR smoke target: http://${SSR_HOST}:4321/"
-            curl -fsS -o /dev/null -w 'SSR smoke: %{http_code}\n' "http://${SSR_HOST}:4321/"
+            # ssh-action 由生产机的登录 shell 执行脚本，可能是 dash：只开 set -eu，
+            # 不用 bash 专属的 pipefail（超时/失败仍是 fail-closed）。
+            set -eu
+            REMOTE_TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"
+            REMOTE_DIR="${REMOTE_TMP_ROOT}/blog-deploy-${RELEASE_ID}"
+            PKG="${REMOTE_DIR}/dist_pkg-${RELEASE_ID}.tar.gz"
+            SHA="${REMOTE_DIR}/dist_pkg-${RELEASE_ID}.tar.gz.sha256"
+            DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/hlydwz-blog/current}"
+            DEPLOY_SCRIPT="${DEPLOY_ROOT}/scripts/deploy-ssr.sh"
+            # 失败时也只清理本次目录，绝不动其他并发运行的临时目录
+            cleanup_remote() {
+              case "${REMOTE_DIR:-}" in
+                "${REMOTE_TMP_ROOT}"/blog-deploy-*) rm -rf "$REMOTE_DIR" 2>/dev/null || true ;;
+              esac
+            }
+            trap cleanup_remote EXIT
+            for f in "$PKG" "$SHA"; do
+              [ -f "$f" ] || { echo "ERROR: 远端缺少制品文件：$f" >&2; exit 1; }
+            done
+            echo "校验制品：$PKG"
+            ( cd "$REMOTE_DIR" && sha256sum -c "$(basename "$SHA")" )
+            [ -x "$DEPLOY_SCRIPT" ] || {
+              echo "ERROR: 生产机缺少可执行部署脚本：$DEPLOY_SCRIPT（需先安装 scripts/deploy-ssr.sh）" >&2
+              exit 1
+            }
+            DIST_PKG_TAR="$PKG" DIST_PKG_SHA256="$SHA" RELEASE_ID="$RELEASE_ID" "$DEPLOY_SCRIPT"
+            # 部署脚本内的冒烟只打印状态码；公网入口在这里做硬门禁（旧流水线行为），
+            # 首页不可用时本次发布必须变红。
             curl -fsS -o /dev/null -w 'Web smoke: %{http_code}\n' https://hlydwz.com/
-            # 源站换新后边缘仍可能返回旧 HTML（旧 _astro 资源在源站已 404），
-            # 所以部署后必须清 ESA 缓存。清理失败只告警：服务已起来，回滚反而更糟。
-            # 脚本随首次部署安装到 $CUR/scripts/；缺失时明确提示，而不是静默跳过。
-            if [ -x "$CUR/scripts/purge-esa-cache.sh" ]; then
-              "$CUR/scripts/purge-esa-cache.sh" || echo "WARN: ESA cache purge failed; verify edge freshness manually" >&2
-            else
-              echo "WARN: $CUR/scripts/purge-esa-cache.sh missing; edge cache was NOT purged" >&2
-            fi
-            rm -rf /tmp/dist_pkg "$PKG"
+            echo "DEPLOY OK release=${RELEASE_ID}"

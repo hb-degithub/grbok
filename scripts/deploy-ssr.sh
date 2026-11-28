@@ -1,33 +1,117 @@
 #!/bin/bash
 # SSR 前端部署：静态资产 → Caddy /srv + Astro SSR（client+server）→ 重启 ssr 服务
 # 严禁 rm -rf 重建目录（bind mount inode 悬空事故教训），一律 rsync 原地更新
+#
+# 制品来源（O1 自动发布对齐）：
+#   - RELEASE_ID：本次发布的唯一标识（CI 为 ${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}），
+#     决定本次专属临时目录 ${DEPLOY_TMP_ROOT}/blog-deploy-${RELEASE_ID}
+#   - DIST_PKG_TAR：待部署的 dist 压缩包（client/ + server/）
+#   - DIST_PKG_SHA256：对应 sha256 文件；不传时尝试 ${DIST_PKG_TAR}.sha256
+# 解包/rsync 前先校验制品，校验失败立即非零退出，生产目录一个字节都不动；
+# 退出时 trap 只清理本次发布自己的临时目录，绝不碰其他并发发布的目录；
+# 并用 flock 与同机其他发布串行化，避免两次发布交叉写生产目录。
 set -euo pipefail
-CUR=/opt/hlydwz-blog/current
-PKG_TAR="${DIST_PKG_TAR:-/tmp/dist_pkg.tar.gz}"
-DIST_TMP="$(mktemp -d /tmp/dist_pkg.XXXXXX)"
-chmod 700 "$DIST_TMP"
+CUR="${DEPLOY_ROOT:-/opt/hlydwz-blog/current}"
+RELEASE_ID="${RELEASE_ID:-}"
+TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"
+LOCK_FILE="${DEPLOY_LOCK_FILE:-/var/lock/blog-deploy.lock}"
+LOCK_WAIT="${DEPLOY_LOCK_WAIT:-300}"
+
+# RELEASE_ID 会被拼进路径并参与 rm -rf 清理，先拒绝任何可疑字符。
+# 只允许字母数字与 . _ -（CI 生成值是 12 位十六进制 + run id + attempt）。
+if [ -n "$RELEASE_ID" ]; then
+  case "$RELEASE_ID" in
+    *[!A-Za-z0-9._-]*)
+      echo "ERROR: RELEASE_ID 只允许字母数字与 . _ -，实际收到：$RELEASE_ID" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+# 每次发布独立的临时目录：有 RELEASE_ID 时与上传目录同名（CI 已 mkdir 700），
+# 否则退回 mktemp，仍保证不与其他运行共享路径。
+if [ -n "$RELEASE_ID" ]; then
+  STAGING_DIR="${TMP_ROOT}/blog-deploy-${RELEASE_ID}"
+  mkdir -p "$STAGING_DIR"
+else
+  STAGING_DIR="$(mktemp -d "${TMP_ROOT}/dist_pkg.XXXXXX")"
+fi
+chmod 700 "$STAGING_DIR"
+PKG_TAR="${DIST_PKG_TAR:-${STAGING_DIR}/dist_pkg.tar.gz}"
+
+# 退出清理：只删除本次发布自己的临时目录。
+# 不使用共享的 /tmp/dist_pkg，也就不可能误删其他运行的半成品。
 cleanup_deploy() {
-  rm -rf "$DIST_TMP" "$PKG_TAR" 2>/dev/null || true
+  case "${STAGING_DIR:-}" in
+    "$TMP_ROOT"/blog-deploy-*|"$TMP_ROOT"/dist_pkg.*)
+      rm -rf "$STAGING_DIR" 2>/dev/null || true
+      ;;
+  esac
 }
 trap cleanup_deploy EXIT
 
-echo "=== 1. 解压构建产物 ==="
-tar xzf "$PKG_TAR" -C "$DIST_TMP"
-ls "$DIST_TMP/client" | head -3
-ls "$DIST_TMP/server" | head -3
+# 发布锁：同一台生产机同一时刻只允许一个发布改写 $CUR。
+# 用持有文件描述符的方式加锁，而不是 exec 重启自身：
+# 本脚本也可能以 `ssh ... 'bash -s' < deploy-ssr.sh` 执行，此时 $0 不是脚本路径。
+acquire_deploy_lock() {
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "WARN: 未安装 flock，跳过发布串行锁（并发发布存在互相覆盖风险）" >&2
+    return 0
+  fi
+  if ! { exec 9>"$LOCK_FILE"; } 2>/dev/null; then
+    echo "WARN: 无法打开发布锁 $LOCK_FILE（目录不存在或无权限），跳过串行锁" >&2
+    return 0
+  fi
+  if ! flock -w "$LOCK_WAIT" 9; then
+    echo "ERROR: 等待发布锁 $LOCK_FILE 超过 ${LOCK_WAIT}s，放弃本次发布（生产目录未改动）" >&2
+    exit 1
+  fi
+  echo "已获取发布锁：$LOCK_FILE"
+}
+
+echo "=== 0. 校验制品完整性（校验失败不触碰生产） ==="
+if [ ! -f "$PKG_TAR" ]; then
+  echo "ERROR: 制品不存在：$PKG_TAR" >&2
+  exit 1
+fi
+SHA_FILE="${DIST_PKG_SHA256:-}"
+if [ -z "$SHA_FILE" ] && [ -f "${PKG_TAR}.sha256" ]; then
+  SHA_FILE="${PKG_TAR}.sha256"
+fi
+if [ -n "$SHA_FILE" ]; then
+  if [ ! -f "$SHA_FILE" ]; then
+    echo "ERROR: 声明的校验文件不存在：$SHA_FILE" >&2
+    exit 1
+  fi
+  if ! ( cd "$(dirname "$PKG_TAR")" && sha256sum -c "$SHA_FILE" ); then
+    echo "ERROR: 制品 sha256 校验失败，已中止（生产目录未做任何改动）" >&2
+    exit 1
+  fi
+  echo "sha256 校验通过：$(basename "$PKG_TAR")"
+else
+  echo "WARN: 未找到 sha256 校验文件（${PKG_TAR}.sha256），跳过制品校验" >&2
+fi
+
+acquire_deploy_lock
+
+echo ""
+echo "=== 1. 解压构建产物（${STAGING_DIR}） ==="
+tar xzf "$PKG_TAR" -C "$STAGING_DIR"
+ls "$STAGING_DIR/client" | head -3
+ls "$STAGING_DIR/server" | head -3
 
 echo ""
 echo "=== 2. 同步 Caddy 静态目录（/srv bind mount 源）==="
 # 排除 404.html（Caddy handle_errors 依赖，构建不产出）与 pagefind（独立生成的搜索索引）
-rsync -a --delete --exclude='404.html' --exclude='404.html.bak*' --exclude='pagefind/' "$DIST_TMP/client/" "$CUR/astro/dist/"
+rsync -a --delete --exclude='404.html' --exclude='404.html.bak*' --exclude='pagefind/' "$STAGING_DIR/client/" "$CUR/astro/dist/"
 echo "astro/dist OK"
 
 echo ""
 echo "=== 3. 同步 SSR 应用目录 ==="
-rsync -a --delete "$DIST_TMP/client/" "$CUR/dist/client/"
-rsync -a --delete "$DIST_TMP/server/" "$CUR/dist/server/"
+rsync -a --delete "$STAGING_DIR/client/" "$CUR/dist/client/"
+rsync -a --delete "$STAGING_DIR/server/" "$CUR/dist/server/"
 # 顶层静态文件副本（现状结构）：只增不删，保护 node_modules/package.json/client/server
-rsync -a "$DIST_TMP/client/" "$CUR/dist/"
+rsync -a "$STAGING_DIR/client/" "$CUR/dist/"
 # 2026-11-27 R3/R6 加固：确保生产环境密钥文件权限收敛，且非 root astro 用户可读 dist
 if id -u astro >/dev/null 2>&1; then
   chown -R root:astro "$CUR/dist" 2>/dev/null || true
@@ -123,5 +207,5 @@ fi
 
 
 echo ""
-echo "=== 清理（由 EXIT trap 自动执行） ==="
+echo "=== 清理（由 EXIT trap 只清理本次目录 ${STAGING_DIR}） ==="
 echo "ALL DONE"
