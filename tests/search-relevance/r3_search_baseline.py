@@ -12,8 +12,14 @@ r"""R3 真实 PocketBase 搜索相关性基线（0.22.48）。
 本脚本只做两件事：
   1. 搭一个隔离实例：127.0.0.1 随机端口、临时数据目录、绝对不碰生产；
   2. 用固定夹具跑查询，逐条判定「当前行为」是否符合 R3 目标契约：
-     - RED   = 相关性/稳定性断言（当前实现预期失败，可作为实现的 RED 门禁）
-     - GUARD = `%` / `_` / `\` / 双引号 / 中文两字 / 草稿过滤等既有语义守卫（预期通过）
+     - RED   = 相关性/稳定性断言（R3 修复前 4 条失败，作为实现的 RED 门禁）
+     - GUARD = `%` / `_` / `\` / 双引号 / 中文两字 / 草稿过滤 / 摘要分级 /
+               标签槽位 / total 语义等守卫（R3 修复前 12 条通过）
+  3. R3 修复后本脚本是 GREEN 门禁（退出码 0），同时锁定实现阶段的契约细节：
+     - 分级顺序：标题精确 > 标题包含 > 摘要包含 > 正文包含；
+     - 标签固定排在全部匹配文章之后，且只占剩余 limit 名额（limit=10 时无标签）；
+     - total 是完整匹配数，不随 limit 截断（limit=10 时 total=16、results=10）；
+     - 同一请求重复执行顺序稳定，同 published_at 同分按 id DESC。
 
 复用
 ----
@@ -54,8 +60,9 @@ DEFAULT_SQLITE = "/tmp/o2-verify-tools/sqlite3"
 #   OLD_EXACT        2024-01-01  标题 == "缓存"（标题精确命中，最旧）
 #   TITLE_CONTAINS   2026-09-01  标题包含"缓存"（标题包含，比 12 篇正文命中更旧）
 #   BODY_01..BODY_12 2026-11-01..12  仅正文命中（12 篇，均比上面两篇新）
-#   结果：默认 limit=10 时按 -published_at 取到的 10 条全是正文命中，
-#         OLD_EXACT / TITLE_CONTAINS 都被提前截掉。
+#   EXCERPT_ONLY     2026-11-15  仅摘要命中（最新，用于验证「摘要包含 > 正文包含」）
+#   结果：R3 修复前默认 limit=10 时按 -published_at 取到的 10 条全是正文命中，
+#         OLD_EXACT / TITLE_CONTAINS 都被提前截掉；修复后必须先分级再截取。
 #
 # 其它分组：
 #   TIE_A / TIE_B    同一 published_at、同分（仅正文命中"并发"），用于稳定排序
@@ -72,6 +79,9 @@ OLD_DATE = "2024-01-01 00:00:00.000Z"
 
 TITLE_CONTAINS_SLUG = "r3-title-contains-cache"
 TITLE_CONTAINS_DATE = "2026-09-01 00:00:00.000Z"
+
+EXCERPT_SLUG = "r3-excerpt-only-cache"
+EXCERPT_DATE = "2026-11-15 00:00:00.000Z"
 
 BODY_COUNT = 12
 BODY_BASE_DATE = "2026-11-01"
@@ -213,6 +223,13 @@ class Harness:
                     excerpt=f"正文命中样例第 {i} 篇")
                 ids["BODY"].append(pid["id"])
 
+            # 3b) 仅摘要命中（最新，用于验证「摘要包含 > 正文包含」不受发布时间影响）
+            ids["EXCERPT_ONLY"] = mkpost(
+                EXCERPT_SLUG, "R3 摘要命中样例",
+                "<p>摘要命中样例正文，刻意不含查询词。</p>",
+                "published", EXCERPT_DATE,
+                excerpt=f"摘要里提到{TERM}这个概念的样例文章")["id"]
+
             # 4) 同分同发布时间的一对（用于稳定排序）
             ids["TIE"] = []
             attempt = 0
@@ -348,9 +365,11 @@ def main():
         print(f"[r3] PB 版本: {h.pb_version}")
         print(f"[r3] 迁移: 核心 {h.core_collections} -> 应用后 {h.collections} 个 collection")
         ids = h.seed()
-        print(f"[r3] 夹具: {1 + 1 + BODY_COUNT + 2 + 1 + 4} 篇 posts（{BODY_COUNT} 篇正文命中"
-              f" + 1 标题精确 + 1 标题包含 + 2 同分 + 1 草稿 + 4 字面量守卫）+ 1 tag + 1 post_tag")
-        print(f"[r3] OLD_EXACT id={ids['OLD_EXACT']}  TITLE_CONTAINS id={ids['TITLE_CONTAINS']}")
+        print(f"[r3] 夹具: {1 + 1 + BODY_COUNT + 1 + 2 + 1 + 4} 篇 posts（{BODY_COUNT} 篇正文命中"
+              f" + 1 标题精确 + 1 标题包含 + 1 摘要命中 + 2 同分 + 1 草稿 + 4 字面量守卫）"
+              f" + 1 tag + 1 post_tag")
+        print(f"[r3] OLD_EXACT id={ids['OLD_EXACT']}  TITLE_CONTAINS id={ids['TITLE_CONTAINS']}"
+              f"  EXCERPT_ONLY id={ids['EXCERPT_ONLY']}")
         print(f"[r3] TIE ids={ids['TIE']}  DRAFT id={ids['DRAFT']}")
 
         # 预热（首次请求会触发 goja 编译 hook）
@@ -359,14 +378,17 @@ def main():
         out = {"checks": [], "queries": {}, "fixture": {
             "term": TERM, "tie_term": TIE_TERM,
             "old_exact": ids["OLD_EXACT"], "title_contains": ids["TITLE_CONTAINS"],
+            "excerpt_only": ids["EXCERPT_ONLY"],
             "body_ids": ids["BODY"],
             "tie_ids": ids["TIE"],
             "draft_id": ids["DRAFT"], "tag_id": ids["TAG"],
             "counts": {
-                "old_exact": 1, "title_contains": 1, "body": BODY_COUNT,
+                "old_exact": 1, "title_contains": 1, "excerpt_only": 1, "body": BODY_COUNT,
                 "tie": 2, "draft": 1, "literal_guards": 4,
                 "tags": 1, "post_tags": 1,
-                "total_posts": 1 + 1 + BODY_COUNT + 2 + 1 + 4,
+                "total_posts": 1 + 1 + 1 + BODY_COUNT + 2 + 1 + 4,
+                "matching_published_for_term": 1 + 1 + BODY_COUNT + 1,
+                "expected_total_for_term": 1 + 1 + BODY_COUNT + 1 + 1,
             },
         }}
 
@@ -380,7 +402,7 @@ def main():
         out["queries"]["cache_limit10"] = q10
         rows10 = rows_of(q10["body"])
         ids10 = [r["id"] for r in rows10]
-        print("\n[r3] === q=缓存 limit=10 结果（当前实现）===")
+        print("\n[r3] === q=缓存 limit=10 结果（R3 实现）===")
         for i, r in enumerate(rows10, 1):
             print(f"  {i:2d}. score={r['score']} {r['type']:4s} {r['published_at']} {r['title']}")
         print(f"  响应字段: {sorted(q10['body'].keys())}")
@@ -402,7 +424,7 @@ def main():
         out["queries"]["cache_limit50"] = q50
         rows50 = rows_of(q50["body"])
         ids50 = [r["id"] for r in rows50]
-        print("\n[r3] === q=缓存 limit=50 结果（当前实现）===")
+        print("\n[r3] === q=缓存 limit=50 结果（R3 实现）===")
         for i, r in enumerate(rows50, 1):
             print(f"  {i:2d}. score={r['score']} {r['type']:4s} {r['published_at']} {r['title']}")
 
@@ -413,6 +435,16 @@ def main():
               idx_old != -1 and (idx_contains == -1 or idx_old < idx_contains),
               f"old_index={idx_old} contains_index={idx_contains}")
 
+        # 摘要级必须高于正文级：EXCERPT_ONLY 比全部 12 篇正文命中都新，
+        # 若实现按发布时间先截取/排序，它会被混进正文级。
+        idx_excerpt = ids50.index(ids["EXCERPT_ONLY"]) if ids["EXCERPT_ONLY"] in ids50 else -1
+        idx_body_ids = [ids50.index(bid) for bid in ids["BODY"] if bid in ids50]
+        idx_first_body = min(idx_body_ids) if idx_body_ids else -1
+        check("G-excerpt-before-body", "GUARD",
+              "摘要命中（最新）必须排在所有正文命中之前（摘要包含 > 正文包含）",
+              idx_excerpt != -1 and idx_first_body != -1 and idx_excerpt < idx_first_body,
+              f"excerpt_index={idx_excerpt} first_body_index={idx_first_body}")
+
         check("G-draft-absent", "GUARD",
               "status=draft 的文章在任何查询中都不出现", ids["DRAFT"] not in ids50,
               f"draft_present={ids['DRAFT'] in ids50}")
@@ -422,15 +454,42 @@ def main():
               "匹配标签在 limit=50 中出现（槽位规则由实现定义）", tag_in50,
               f"tag_present={tag_in50}")
 
+        tag_pos50 = next((i + 1 for i, r in enumerate(rows50) if r["id"] == ids["TAG"]), None)
         tag_pos10 = next((i + 1 for i, r in enumerate(rows10) if r["id"] == ids["TAG"]), None)
+
+        # 标签槽位契约：全部匹配文章之后；文章已占满 limit 时不占名额。
+        last_post_index50 = max((i for i, r in enumerate(rows50) if r["type"] == "post"), default=-1)
+        tag_index50 = next((i for i, r in enumerate(rows50) if r["id"] == ids["TAG"]), None)
+        check("G-tag-after-all-posts", "GUARD",
+              "匹配标签必须排在全部匹配文章之后（槽位规则可测）",
+              tag_index50 is not None and tag_index50 > last_post_index50,
+              f"tag_index={tag_index50} last_post_index={last_post_index50}")
+
+        check("G-tag-absent-when-posts-fill-limit", "GUARD",
+              "limit=10 且匹配文章 ≥10 时标签不占文章名额（标签只在剩余名额出现）",
+              tag_pos10 is None,
+              f"tag_position_limit10={tag_pos10} posts_matched={out['fixture']['counts']['matching_published_for_term']}")
+
+        expected_total = out["fixture"]["counts"]["expected_total_for_term"]
+        check("G-total-full-match", "GUARD",
+              "total 必须是完整匹配数（发布态文章 + 标签），不随 limit 截断",
+              q10["body"].get("total") == expected_total
+              and q50["body"].get("total") == expected_total,
+              f"total10={q10['body'].get('total')} total50={q50['body'].get('total')} expected={expected_total}")
+
+        check("G-total-not-results-length", "GUARD",
+              "limit 截断时 total 不得退化为 results 长度",
+              q10["body"].get("total") != len(rows10),
+              f"total={q10['body'].get('total')} results_len={len(rows10)}")
+
         out["observations"] = {
             "tag_position_limit10": tag_pos10,
-            "tag_position_limit50": next(
-                (i + 1 for i, r in enumerate(rows50) if r["id"] == ids["TAG"]), None),
+            "tag_position_limit50": tag_pos50,
             "total_limit10": q10["body"].get("total"),
             "results_len_limit10": len(rows10),
             "total_limit50": q50["body"].get("total"),
-            "matched_posts_published": 1 + 1 + BODY_COUNT,
+            "matched_posts_published": 1 + 1 + BODY_COUNT + 1,
+            "expected_total": expected_total,
             "tie_insertion_order": ids["TIE"],
             "response_keys": sorted(q10["body"].keys()),
             "short_query_response_keys": sorted(h.search("缓", 10)["body"].keys()),
@@ -498,11 +557,25 @@ def main():
               len(r["body"].get("results") or []) > 0,
               f"results={len(r['body'].get('results') or [])}")
 
-        r = h.search("zzzzzz", 10)
+        r = h.search("zzzzzz", 10, repeats=20)
         out["queries"]["no_hit"] = r
         check("G-no-hit", "GUARD", "未命中词返回空结果且 total=0",
               len(r["body"].get("results") or []) == 0 and r["body"].get("total") == 0,
               f"body={json.dumps(r['body'], ensure_ascii=False)[:120]}")
+
+        # ---- 性能样本：常见词 / 稀有词 / 未命中词（小夹具，仅作实现回归基线）----
+        rare_perf = h.search("snake_case", 10, repeats=20)
+        out["queries"]["perf_rare_limit10"] = rare_perf
+        out["observations"]["perf"] = {
+            "samples_per_query": 20,
+            "common_term_limit10_p95_ms": q10["elapsed_ms_p95"],
+            "common_term_limit10_min_ms": q10["elapsed_ms_min"],
+            "rare_term_limit10_p95_ms": rare_perf["elapsed_ms_p95"],
+            "miss_term_limit10_p95_ms": r["elapsed_ms_p95"],
+            "miss_term_limit10_min_ms": r["elapsed_ms_min"],
+            "fixture_posts": out["fixture"]["counts"]["total_posts"],
+            "note": "夹具规模小，仅用于实现前后同机对比；生产数据量 P95 需另测",
+        }
 
         # ---- 汇总 ----
         red = [c for c in out["checks"] if c["kind"] == "RED" and not c["ok"]]
@@ -526,9 +599,11 @@ def main():
               f"/{out['observations']['results_len_limit10']} "
               f"limit50={out['observations']['total_limit50']}"
               f"/{len(rows50)}；发布态命中文章应为 "
-              f"{out['observations']['matched_posts_published']} 篇")
+              f"{out['observations']['matched_posts_published']} 篇；total 期望 "
+              f"{out['observations']['expected_total']}")
         print(f"  p95: q=缓存 limit10 {q10['elapsed_ms_p95']}ms；"
-              f"no-hit {out['queries']['no_hit']['elapsed_ms_p95']}ms")
+              f"稀有词 {out['observations']['perf']['rare_term_limit10_p95_ms']}ms；"
+              f"未命中 {out['observations']['perf']['miss_term_limit10_p95_ms']}ms")
         print(f"  JSON 结果: {report_path}")
         print(f"  隔离实例数据目录: {work}/pb_data（已停止，可删除）")
 
