@@ -477,12 +477,17 @@ docker stop "${CONTAINER}"
 mv "${TARGET_DIR}" "${PRESERVED_DIR}"
 mkdir -p "${TARGET_DIR}"
 # G3：cp 失败 → 自动回滚旧 _data 并尝试 docker start（退出码保留 cp 原码，不吞错误）
-#      注意：回滚失败时绝不 start，避免 PB 在空目录重建空库。
+#      注意：回滚失败时绝不 start，避免 PB 在空目录重建空库；新 _data 删不净时同样不 start。
 rollback_swap() {
     local cp_rc="$1"
     echo "[ERROR] 拷贝恢复数据失败（cp rc=${cp_rc}），自动回滚旧 _data" >&2
-    rm -rf "${TARGET_DIR}" || true
-    if mv "${PRESERVED_DIR}" "${TARGET_DIR}"; then
+    # G3b：先删净半拷贝的新 _data；rm 失败或删后仍残留时，禁止启动并保留 cp 原码。
+    #      否则 mv 会把保留目录嵌进残留的 _data（旧数据变成 _data/_data.pre-restore.*）。
+    if ! rm -rf "${TARGET_DIR}" || [ -e "${TARGET_DIR}" ]; then
+        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按 §4.5 手工回滚" >&2
+        exit "${cp_rc}"
+    fi
+    if mv -T "${PRESERVED_DIR}" "${TARGET_DIR}"; then
         if docker start "${CONTAINER}"; then
             echo "[WARN] 已回滚旧 _data 并重启容器；按 §8 排查后重试（未发生任何数据替换）" >&2
         else
@@ -507,7 +512,9 @@ docker start "${CONTAINER}"
 恢复后验收见权威手册 §4.3，启动失败回滚见 §4.5。交换前必须确认独立恢复目录**无
 `data.db-wal` / `data.db-shm`**，且 `PRAGMA integrity_check` 返回 `ok`。
 交换块与权威手册 §4.1 逐字同步，并已内置异常路径加固：**保留目录存在检查在 `docker stop` 之前**（G1）、
-**`cp` 失败自动回滚旧 `_data` 并尝试 `docker start`，退出码保留 cp 原码**（G3）。
+**`cp` 失败自动回滚旧 `_data` 并尝试 `docker start`，退出码保留 cp 原码**（G3）、
+**半拷贝的新 `_data` 删不净（`rm` 失败或删后仍残留）时禁止启动、旧数据留在保留目录**（G3b），
+回位统一用 `mv -T`（目标存在即失败，不会把旧数据嵌进新目录）。
 `chown`/`chmod`/`docker start` 失败不自动回滚，按权威手册 §4.5 手工处置；**回滚前不要直接 `docker start`**。
 **禁止**再使用 `mv _data _data.old` 后直接 `tar -xzf ... -C .../_data/` 的旧写法（目录已不存在，且未解密）。
 

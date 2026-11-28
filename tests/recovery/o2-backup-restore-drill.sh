@@ -367,6 +367,42 @@ if grep -q '\[docker-stub\] docker stop' "${WORK}/mal.log"; then bad "G4 预检�
 [ "${MAL_BEFORE}" = "$(SNAPSHOT "${MAL_VOL}")" ] && ok "G4 目标卷零改动" || bad "G4 目标卷被改动"
 [ -z "$(find "${WORK}" -name 'G4_ESCAPE.txt' 2>/dev/null)" ] && ok "G4 未写出越界文件（无路径逃逸）" || bad "G4 越界文件被写出"
 
+# G4b（O2-1）：真实 LNKTYPE（硬链接）成员 → 白名单只接受 -/d，必须在解包/停库前拒绝
+python3 - "${WORK}/mal-hardlink.tar" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w") as tf:
+    data = b"HARDLINK-ORIGIN"
+    origin = tarfile.TarInfo("hardlink-origin.txt")
+    origin.size = len(data)
+    tf.addfile(origin, io.BytesIO(data))
+    alias = tarfile.TarInfo("hardlink-alias.txt")
+    alias.type = tarfile.LNKTYPE
+    alias.linkname = "hardlink-origin.txt"
+    tf.addfile(alias)
+PY
+gzip -c "${WORK}/mal-hardlink.tar" > "${WORK}/mal-hardlink.tar.gz"
+if tar -tvzf "${WORK}/mal-hardlink.tar.gz" | grep -E '^h' >/dev/null; then
+    ok "硬链接样本有效：tar -tvzf 含 h 类型成员（真实 LNKTYPE）"
+else
+    bad "硬链接样本无效：tar -tvzf 不含 h 类型成员"
+fi
+encrypt_tar_gz "${WORK}/mal-hardlink.tar.gz" "${WORK}/mal-hardlink.tar.gz.age"
+HL_VOL="${WORK}/vol-hardlink"
+mkdir -p "${HL_VOL}/_data"
+cp -a "${SRC_DIR}/." "${HL_VOL}/_data/"
+printf 'hardlink-live-only' > "${HL_VOL}/_data/LIVE_ONLY.txt"
+HL_BEFORE="$(SNAPSHOT "${HL_VOL}")"
+set +e
+( cd "${WORK}" && VOL_DIR="${HL_VOL}" BACKUP_PKG="${WORK}/mal-hardlink.tar.gz.age" AGE_KEY_FILE="${KEY_FILE}" \
+    STAMP="DRILL-HL" RESTORE_ROOT="${WORK}/restore-hardlink" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/hardlink.log" 2>&1
+HL_RC=$?
+set -e
+[ "${HL_RC}" -ne 0 ] && ok "硬链接（LNKTYPE）包被拒绝（rc=${HL_RC}）" || bad "硬链接包竟然被接受"
+grep -q '拒绝解包' "${WORK}/hardlink.log" && ok "硬链接包命中成员预检拒绝" || bad "硬链接包未命中成员预检"
+if grep -q '\[docker-stub\] docker stop' "${WORK}/hardlink.log"; then bad "硬链接预检失败前已停止容器"; else ok "硬链接拒绝发生在 docker stop 之前"; fi
+[ "${HL_BEFORE}" = "$(SNAPSHOT "${HL_VOL}")" ] && ok "硬链接负样本：目标卷零改动" || bad "硬链接负样本改动了目标卷"
+[ -z "$(find "${WORK}" -name 'hardlink-alias.txt' 2>/dev/null)" ] && ok "硬链接成员未被解包" || bad "硬链接成员被解包"
+
 # ------------------------------------------------------------------ 汇总 ----
 section "演练汇总"
 printf 'checks: %d passed, %d failed\n' "${PASS}" "${FAIL}"

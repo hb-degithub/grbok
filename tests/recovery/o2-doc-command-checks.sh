@@ -116,6 +116,21 @@ else
     bad "canonical-restore 标记缺失"
 fi
 assert_doc_absent "${DOC_BACKUP}" "无「清空生产卷再解包」命令" 'rm +-rf +[^ ]*blog_pb_data/_data/\*'
+# O2-1：成员类型必须是白名单（只接受普通文件 / 目录），不能漏掉硬链接 h 等类型
+assert_doc "${DOC_BACKUP}" "类型白名单仅 - 与 d" "'^[-d]\$'"
+if grep -qF "awk '/^[-dlbcp]/" "${DOC_BACKUP}"; then
+    bad "类型预检仍是 awk 黑名单前缀 /^[-dlbcp]/（会漏掉硬链接 h / 套接字 s）"
+else
+    ok "类型预检已改为白名单（无 awk /^[-dlbcp]/ 黑名单前缀）"
+fi
+# O2-2：自动回滚不得吞掉 rm 失败；清理失败或残留必须禁止 start 且保留 cp 原码
+assert_doc "${DOC_BACKUP}" "回滚清理失败禁止启动" '禁止启动容器'
+assert_doc "${DOC_BACKUP}" "回滚回位改用 mv -T" 'mv -T "${PRESERVED_DIR}" "${TARGET_DIR}"'
+if grep -qF 'rm -rf "${TARGET_DIR}" || true' "${DOC_BACKUP}"; then
+    bad "自动回滚仍用 \`rm -rf \"\${TARGET_DIR}\" || true\` 吞错"
+else
+    ok "自动回滚不再用 \`|| true\` 吞掉 rm 失败"
+fi
 
 # ------------------------------------------- 2. 运维手册契约与同步 ----
 section "2. docs/OPERATIONS_MANUAL.md 契约与两份手册同步"
@@ -139,6 +154,9 @@ SYNC_LINES=(
     '# G3：cp 失败 → 自动回滚旧 _data 并尝试 docker start（退出码保留 cp 原码，不吞错误）'
     'rollback_swap() {'
     '    echo "[ERROR] 拷贝恢复数据失败（cp rc=${cp_rc}），自动回滚旧 _data" >&2'
+    '    if ! rm -rf "${TARGET_DIR}" || [ -e "${TARGET_DIR}" ]; then'
+    '        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按 §4.5 手工回滚" >&2'
+    '    if mv -T "${PRESERVED_DIR}" "${TARGET_DIR}"; then'
     'chown -R "${PB_UID}:${PB_GID}" "${TARGET_DIR}"'
     'chmod --reference="${PRESERVED_DIR}" "${TARGET_DIR}"'
     'docker start "${CONTAINER}"'
@@ -354,6 +372,60 @@ grep -q '\[docker-stub\] docker start' "${WORK}/g3.log" && ok "G3 自动回滚�
 [ "$(find "${WORK}/restore-g3" -name '*.tar' 2>/dev/null | wc -l)" -eq 0 ] \
     && ok "G3 失败路径同样无明文暂存 tar" || bad "G3 失败路径残留明文暂存 tar"
 
+# ---- G3c/G3d：新 _data 删不净（rm 失败 / rm 假成功但目录残留）→ 禁止 start，保留 cp 原码 ----
+# 用不可删路径桩证明：旧数据不会被 mv 嵌进半拷贝的 _data，也不会在残缺卷上启动容器。
+REAL_RM="$(command -v rm)"
+PREP_G3_REFUSE() { # <case>：准备卷 + cp 桩（rm 桩由调用方写入）
+    local case_name="$1"
+    REF_VOL="${WORK}/vol-${case_name}"
+    REF_BIN="${WORK}/failbin-${case_name}"
+    REF_TARGET="${REF_VOL}/_data"
+    mkdir -p "${REF_VOL}/_data" "${REF_BIN}"
+    cp -a "${SRC}/." "${REF_VOL}/_data/"
+    printf '%s-live-only' "${case_name}" > "${REF_TARGET}/LIVE_ONLY.txt"
+    REF_DB_SHA="$(sha256sum "${REF_TARGET}/data.db" | cut -d' ' -f1)"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo "[fake-cp] simulated ENOSPC" >&2' 'exit 28' > "${REF_BIN}/cp"
+    chmod +x "${REF_BIN}/cp"
+}
+ASSERT_ROLLBACK_REFUSED() { # <label> <vol> <log> <rc> <db_sha> <stamp>
+    local label="$1" vol="$2" log="$3" rc="$4" db_sha="$5" stamp="$6"
+    local target="${vol}/_data" preserved="${vol}/_data.pre-restore.${stamp}"
+    [ "${rc}" -eq 28 ] && ok "${label}：保留 cp 原错误码（rc=28）" || bad "${label}：退出码 ${rc}，未保留 28"
+    grep -q '禁止启动容器' "${log}" && ok "${label}：日志明确取消启动" || bad "${label}：日志未说明取消启动"
+    if grep -q '\[docker-stub\] docker start' "${log}"; then
+        bad "${label}：在残缺 _data 上启动了容器"
+    else
+        ok "${label}：未调用 docker start（未在残缺卷上启动）"
+    fi
+    [ -f "${preserved}/data.db" ] && ok "${label}：旧 _data 仍完整保留在保留目录" || bad "${label}：保留目录丢失旧 data.db"
+    [ "$(sha256sum "${preserved}/data.db" 2>/dev/null | cut -d' ' -f1)" = "${db_sha}" ] \
+        && ok "${label}：保留目录 data.db 与交换前逐字节一致" || bad "${label}：保留目录 data.db 被改动"
+    [ ! -e "${target}/_data.pre-restore.${stamp}" ] \
+        && ok "${label}：未把保留目录嵌进新 _data（无嵌套）" || bad "${label}：旧数据被 mv 嵌进新 _data"
+}
+
+# G3c：rm 对目标返回非零（模拟 EPERM/EBUSY）→ 必须放弃 start
+PREP_G3_REFUSE g3c G3C
+printf '%s\n' '#!/usr/bin/env bash' \
+    "for a in \"\$@\"; do if [ \"\$a\" = \"${REF_TARGET}\" ]; then echo '[fake-rm] EPERM: 不可删路径（桩）' >&2; exit 1; fi; done" \
+    "exec \"${REAL_RM}\" \"\$@\"" > "${REF_BIN}/rm"
+chmod +x "${REF_BIN}/rm"
+( cd "${WORK}" && PATH="${REF_BIN}:${PATH}" VOL_DIR="${REF_VOL}" BACKUP_PKG="${AGE_PKG}" AGE_KEY_FILE="${WORK}/age.key" \
+    STAMP="G3C" RESTORE_ROOT="${WORK}/restore-g3c" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/g3c.log" 2>&1
+G3C_RC=$?
+ASSERT_ROLLBACK_REFUSED "G3c rm 失败" "${REF_VOL}" "${WORK}/g3c.log" "${G3C_RC}" "${REF_DB_SHA}" "G3C"
+
+# G3d：rm 假成功（返回 0 但目录仍在）→ 残留本身也必须阻断 start
+PREP_G3_REFUSE g3d G3D
+printf '%s\n' '#!/usr/bin/env bash' \
+    "for a in \"\$@\"; do if [ \"\$a\" = \"${REF_TARGET}\" ]; then exit 0; fi; done" \
+    "exec \"${REAL_RM}\" \"\$@\"" > "${REF_BIN}/rm"
+chmod +x "${REF_BIN}/rm"
+( cd "${WORK}" && PATH="${REF_BIN}:${PATH}" VOL_DIR="${REF_VOL}" BACKUP_PKG="${AGE_PKG}" AGE_KEY_FILE="${WORK}/age.key" \
+    STAMP="G3D" RESTORE_ROOT="${WORK}/restore-g3d" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/g3d.log" 2>&1
+G3D_RC=$?
+ASSERT_ROLLBACK_REFUSED "G3d rm 后残留" "${REF_VOL}" "${WORK}/g3d.log" "${G3D_RC}" "${REF_DB_SHA}" "G3D"
+
 # ---- G3b：逐字执行 §4.5 canonical-rollback 块，旧数据必须回位 ----
 RB="${WORK}/canonical-rollback.sh"
 if o2_extract_doc_block "${DOC_BACKUP}" "o2:canonical-rollback" "${RB}"; then
@@ -403,6 +475,10 @@ def write_tar(path, members):
                 ti.type = tarfile.SYMTYPE
                 ti.linkname = linkname
                 tf.addfile(ti)
+            elif kind == "hardlink":
+                ti.type = tarfile.LNKTYPE
+                ti.linkname = linkname
+                tf.addfile(ti)
 
 write_tar(os.path.join(work, "mal-traversal.tar"), [
     ("../G4_TRAVERSAL_ESCAPE.txt", "file", "TRAVERSAL-ESCAPED", None),
@@ -410,14 +486,26 @@ write_tar(os.path.join(work, "mal-traversal.tar"), [
 write_tar(os.path.join(work, "mal-absolute.tar"), [
     (os.path.join(work, "G4_ABS_ESCAPE.txt"), "file", "ABSOLUTE-ESCAPED", None),
 ])
+# 真实 LNKTYPE（硬链接）样本：GNU tar -tvzf 首列是 `h`，旧黑名单 /^[-dlbcp]/ 会漏判
+write_tar(os.path.join(work, "mal-hardlink.tar"), [
+    ("hardlink-origin.txt", "file", "HARDLINK-ORIGIN", None),
+    ("hardlink-alias.txt", "hardlink", None, "hardlink-origin.txt"),
+])
 write_tar(os.path.join(work, "mal-symlink.tar"), [
     ("evil-link", "symlink", None, os.path.join(work, "G4_SYMLINK_TARGET")),
     ("evil-link/PWNED.txt", "file", "SYMLINK-ESCAPED", None),
 ])
 PY
 
-for case_name in traversal absolute symlink; do
+for case_name in traversal absolute hardlink symlink; do
     gzip -c "${WORK}/mal-${case_name}.tar" > "${WORK}/mal-${case_name}.tar.gz"
+    if [ "${case_name}" = "hardlink" ]; then
+        if tar -tvzf "${WORK}/mal-${case_name}.tar.gz" | grep -E '^h' >/dev/null; then
+            ok "G4 hardlink 样本有效：tar -tvzf 含 h 类型成员（真实 LNKTYPE）"
+        else
+            bad "G4 hardlink 样本无效：tar -tvzf 不含 h 类型成员"
+        fi
+    fi
     encrypt_tar_gz "${WORK}/mal-${case_name}.tar.gz" "${WORK}/mal-${case_name}.tar.gz.age"
     G4_VOL="${WORK}/vol-g4-${case_name}"
     mkdir -p "${G4_VOL}/_data"
@@ -440,6 +528,9 @@ done
 [ -z "$(find "${WORK}" -name 'G4_TRAVERSAL_ESCAPE.txt' 2>/dev/null)" ] && ok "G4 traversal：未写出越界文件" || bad "G4 traversal：越界文件被写出"
 [ ! -e "${WORK}/G4_ABS_ESCAPE.txt" ] && ok "G4 absolute：绝对路径成员未落到真实位置" || bad "G4 absolute：绝对路径成员被写出"
 [ ! -e "${WORK}/G4_SYMLINK_TARGET/PWNED.txt" ] && ok "G4 symlink：链接目标未被写入" || bad "G4 symlink：链接目标被写入"
+# 硬链接（LNKTYPE）同样属于「非常规成员」：白名单只接受 -/d，必须在解包前拒绝
+[ -z "$(find "${WORK}" -name 'hardlink-alias.txt' 2>/dev/null)" ] \
+    && ok "G4 hardlink：LNKTYPE 成员未被解包" || bad "G4 hardlink：硬链接成员被解包"
 
 # --------------------------------- 5. 历史缺陷回归（废弃命令必须仍失败） ----
 section "5. 历史缺陷回归：废弃命令必须仍然失败"
