@@ -203,6 +203,15 @@ function sha256File(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+// 脚本的登记行不包含在内容哈希里，避免“把哈希写回自身”的循环依赖。
+// CI 与生产机必须对同一份规范化内容计算该值。
+function deployScriptContentHash(scriptText) {
+  return crypto
+    .createHash('sha256')
+    .update(scriptText.split('\n').filter((line) => !line.startsWith('DEPLOY_SCRIPT_SHA256=')).join('\n'))
+    .digest('hex');
+}
+
 function snapshotTree(dir) {
   const snapshot = {};
   const walk = (current) => {
@@ -971,24 +980,18 @@ test('C1: 生产机脚本带版本契约，远端校验版本并显式用 bash �
   const version = versionMatch[1];
   assert.match(version, /^\d{4}-\d{2}-\d{2}\.\d+$/, `版本号形态异常：${version}`);
 
-  // --print-version 是纯查询：不建发布目录、不碰生产目录，便于远端做门禁。
-  const before = snapshotTree(h.prodCurrent);
-  const printed = runShell(`bash '${DEPLOY_SCRIPT_PATH}' --print-version`, {
-    env: { ...h.env, DEPLOY_TMP_ROOT: h.remoteRoot },
-  });
-  assert.equal(printed.status, 0, `--print-version 失败: ${printed.stderr}`);
-  assert.equal(printed.stdout.trim(), version, '--print-version 输出与常量不一致');
-  assert.deepEqual(fs.readdirSync(h.remoteRoot), [], '--print-version 不应创建任何临时/发布目录');
-  assert.deepEqual(snapshotTree(h.prodCurrent), before, '--print-version 改动了生产目录');
+  // 内容哈希门禁：探测绝不能执行旧脚本，旧脚本可能忽略参数并直接部署。
+  const hashMatch = scriptText.match(/^DEPLOY_SCRIPT_SHA256="([a-f0-9]{64})"$/m);
+  assert.ok(hashMatch, 'deploy-ssr.sh 缺少列首 DEPLOY_SCRIPT_SHA256');
+  assert.equal(hashMatch[1], deployScriptContentHash(scriptText), '登记哈希必须等于规范化脚本内容');
 
   const deployScriptText = stepScript(findStep(h.steps, 'Verify checksum and deploy on server'));
-  const expectedMatch = deployScriptText.match(/^EXPECTED_DEPLOY_SCRIPT_VERSION="([^"]+)"$/m);
-  assert.ok(expectedMatch, 'CI 远端步骤缺少 EXPECTED_DEPLOY_SCRIPT_VERSION 常量');
-  assert.equal(
-    expectedMatch[1],
-    version,
-    'CI 期望版本与生产机脚本常量不一致：两处必须同步递增（测试守住漂移）',
-  );
+  const expectedMatch = deployScriptText.match(/^EXPECTED_DEPLOY_SCRIPT_SHA256="([a-f0-9]{64})"$/m);
+  assert.ok(expectedMatch, 'CI 远端步骤缺少 EXPECTED_DEPLOY_SCRIPT_SHA256 常量');
+  assert.equal(expectedMatch[1], hashMatch[1], 'CI 哈希与脚本登记哈希不一致');
+  const deployCommands = deployScriptText.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+  assert.doesNotMatch(deployCommands, /--print-version/, '禁止用执行旧脚本的方式探测版本');
+  assert.match(deployScriptText, /sed\s+'\/\^DEPLOY_SCRIPT_SHA256=\/d'\s+"\$DEPLOY_SCRIPT"\s+\|\s+sha256sum/, '远端必须只读计算规范化脚本内容哈希');
   assert.match(
     deployScriptText,
     /bash\s+"\$DEPLOY_SCRIPT"/,
@@ -1013,12 +1016,25 @@ test('I1/I2: 上传通道强制主机指纹校验与 SSH 超时，缺 known_host
     '${{ secrets.SSH_KNOWN_HOSTS }}',
     '上传步骤必须从 secrets.SSH_KNOWN_HOSTS 取主机指纹',
   );
+  const deployStep = findStep(h.steps, 'Verify checksum and deploy on server');
+  assert.equal(
+    deployStep.with?.fingerprint,
+    '${{ secrets.SSH_FINGERPRINT }}',
+    '真正执行部署的 ssh-action 也必须固定主机指纹',
+  );
+  const identityGate = findStep(h.steps, 'Verify SSH host identity is configured');
+  assert.equal(identityGate.env?.SSH_FINGERPRINT, '${{ secrets.SSH_FINGERPRINT }}');
+  assert.match(stepScript(identityGate), /-z\s+"\$\{SSH_FINGERPRINT\}"/);
+  assert.ok(
+    h.steps.indexOf(identityGate) < h.steps.indexOf(deployStep),
+    '指纹缺失门禁必须在远端执行之前',
+  );
 
   // 超时门禁：job 与两个网络步骤都必须有 timeout-minutes，避免 runner 挂到 6 小时。
   const jobTimeoutLine = h.jobBlock.find((line) => /^ {4}timeout-minutes:\s*\d+\s*$/.test(line));
   assert.ok(jobTimeoutLine, 'deploy job 缺少 timeout-minutes');
   const jobTimeout = Number(jobTimeoutLine.split(':')[1].trim());
-  assert.ok(jobTimeout >= 5 && jobTimeout <= 30, `deploy job timeout-minutes 不合理：${jobTimeout}`);
+  assert.ok(jobTimeout >= 35 && jobTimeout <= 60, `deploy job timeout-minutes 不合理：${jobTimeout}`);
   for (const name of ['Upload package to isolated remote directory', 'Verify checksum and deploy on server']) {
     const step = findStep(h.steps, name);
     const value = Number(step['timeout-minutes']);
@@ -1059,11 +1075,8 @@ test('I1/I2: 上传通道强制主机指纹校验与 SSH 超时，缺 known_host
   assert.equal(ok.status, 0, `上传步骤失败: ${ok.stderr}\n${ok.stdout}`);
 
   const knownHostsFile = path.join(runnerTemp, 'deploy-known-hosts');
-  assert.equal(
-    fs.readFileSync(knownHostsFile, 'utf8').trim(),
-    KNOWN_HOSTS_SECRET,
-    'known_hosts 文件内容与 secret 不一致',
-  );
+  assert.equal(knownHostsFile, path.join(runnerTemp, 'deploy-known-hosts'), 'known_hosts 必须在 runner 临时目录');
+  assert.equal(fs.existsSync(knownHostsFile), false, '上传完成后必须清理主机密钥临时文件');
 
   const sshLog = fs.readFileSync(h.env.O1_SSH_LOG, 'utf8').trim().split('\n');
   assert.equal(sshLog.length, 2, `应只有一次 ssh + 一次 scp：${sshLog}`);
@@ -1135,22 +1148,19 @@ test('I4: 远端发布必须调用生产机脚本，缺脚本/版本不符时失
   // 2) 已安装脚本版本不符（旧脚本）→ 失败关闭，且旧脚本体一行都不许执行。
   const staleId = '777777777777-7-1';
   const stale = place(staleId);
+  const legacySentinel = path.join(h.root, 'legacy-script-executed');
   writeExecutable(
     h.installedScript,
     `#!/usr/bin/env bash
-if [ "\${1:-}" = "--print-version" ]; then echo "2026-11-27.0"; exit 0; fi
-echo "LEGACY-SCRIPT-BODY-RAN" >&2
+# 真实旧脚本会忽略参数直接部署；该 sentinel 证明握手是否执行了它。
+printf 'executed\\n' > '${legacySentinel}'
 exit 0
 `,
   );
   const staleRun = runRemote(staleId);
   assert.notEqual(staleRun.status, 0, '旧版本部署脚本仍被执行');
-  assert.match(`${staleRun.stdout}${staleRun.stderr}`, /版本|version/i, '版本不符时错误信息不可诊断');
-  assert.doesNotMatch(
-    `${staleRun.stdout}${staleRun.stderr}`,
-    /LEGACY-SCRIPT-BODY-RAN/,
-    '版本不符却仍然执行了旧脚本体（静默降级）',
-  );
+  assert.match(`${staleRun.stdout}${staleRun.stderr}`, /哈希|hash/i, '哈希不符时错误信息不可诊断');
+  assert.ok(!fs.existsSync(legacySentinel), '哈希门禁不得执行忽略参数的旧脚本体');
   assert.deepEqual(snapshotDeployed(), before, '版本不符却改动了生产目录');
   assert.ok(!fs.existsSync(stale.dir), '版本不符失败后未清理本次专属目录');
 

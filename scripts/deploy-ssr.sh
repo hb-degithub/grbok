@@ -17,9 +17,10 @@ set -euo pipefail
 # 脚本契约版本（生产机 ↔ CI 的唯一握手依据）。
 # 任何影响“CI 远端步骤如何调用本脚本”的改动（新的门禁、变量、串行语义）都必须递增此值，
 # 并同步 .github/workflows/test.yml 的 EXPECTED_DEPLOY_SCRIPT_VERSION（有回归测试守住漂移）。
-# 远端在调用前会执行 `bash <已安装脚本> --print-version`，不一致即失败关闭：
-# 生产机还是旧脚本时绝不会“看起来部署成功”地静默降级。
+# 远端在调用前只做内容哈希比对；不得为探测版本执行旧脚本。
+# 内容变化时必须同步更新 CI 的 EXPECTED_DEPLOY_SCRIPT_SHA256（测试守住漂移）。
 DEPLOY_SCRIPT_VERSION="2026-11-28.1"
+DEPLOY_SCRIPT_SHA256="21f018c337f94488865e78210e9397b2a0c7b5a703419e00258a1d68cdaa5b81"
 
 case "${1:-}" in
   --print-version)
