@@ -78,9 +78,15 @@ jobs:
       # 用 node --test 在假远端根目录 + 假 systemctl/curl/docker 下真实执行 deploy job 的
       # shell 片段与 scripts/deploy-ssr.sh，断言唯一制品路径、上传/解包同一路径、
       # sha256 损坏在触碰生产前失败、trap 只清理自身目录、flock 串行化与 700 权限。
+      # 失败关闭门禁：缺 flock / 锁文件打不开 / 缺 sha256 清单时，CI 远端步骤与生产机上
+      # 直接执行 deploy-ssr.sh 两条路径都必须非零退出且不改生产目录。
+      # 先做 shell 语法门禁（被测试真实执行的脚本不允许带语法错误进 CI），
       # 无 continue-on-error：任何回归都必须让流水线变红。
       - name: Release artifact path alignment tests
-        run: node --test scripts/tests/o1-release-path-alignment.test.mjs
+        run: |
+          set -euo pipefail
+          bash -n scripts/deploy-ssr.sh
+          node --test scripts/tests/o1-release-path-alignment.test.mjs
 
       # 前端代码规范检查（eslint，项目级扁平配置 astro/eslint.config.mjs）
       - name: Lint

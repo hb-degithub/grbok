@@ -795,6 +795,72 @@ test('fail-closed：缺 flock / 锁文件打不开 / 缺 sha256 都必须非零�
   assert.equal(ok.status, 0, `正向对照部署失败: ${ok.stderr}\n${ok.stdout}`);
 });
 
+test('fail-closed 在 CI 远端步骤与直接执行 deploy-ssr.sh 两条路径上行为一致', (t) => {
+  const h = createHarness(t);
+  const runnerTemp = path.join(h.root, 'runner-temp');
+  const deployScriptText = stepScript(findStep(h.steps, 'Verify checksum and deploy on server'));
+  const flocklessPath = buildFlocklessPath(path.join(h.root, 'no-flock'), h.binDir);
+  const notADir = path.join(h.root, 'lock-parent-is-a-file');
+  fs.writeFileSync(notADir, 'not a directory');
+
+  // 「CI 与脚本路径一致」：每一条失败关闭条件都必须同时覆盖
+  //   ① CI 远端步骤实际执行的脚本片段；② 生产机上直接执行的 deploy-ssr.sh。
+  // 两者都要非零退出、给出可诊断错误、生产目录逐字节不变、并清理本次专属目录。
+  const gates = [
+    { name: '缺 flock', env: { PATH: flocklessPath }, expect: /flock/i },
+    {
+      name: '锁文件无法打开',
+      env: { DEPLOY_LOCK_FILE: path.join(notADir, 'blog-deploy.lock') },
+      expect: /lock|锁/i,
+    },
+    { name: '缺 sha256 校验文件', env: {}, dropSha: true, expect: /sha256|校验/i },
+  ];
+
+  const makeRelease = (releaseId) => {
+    const artifact = packArtifact({ releaseId, outDir: runnerTemp });
+    return { artifact, dir: placeArtifact(h.remoteRoot, releaseId, artifact) };
+  };
+
+  for (const [index, gate] of gates.entries()) {
+    const before = snapshotTree(h.prodCurrent);
+
+    // 路径一：CI 远端步骤（生产机登录 shell 实际执行的那段脚本）
+    const ciId = `c1c1c1c1c1c1-${index}-1`;
+    const ciRelease = makeRelease(ciId);
+    if (gate.dropSha) fs.rmSync(path.join(ciRelease.dir, `${ciRelease.artifact.tarName}.sha256`));
+    const ci = runShell(deployScriptText, {
+      env: { ...h.env, ...gate.env, RELEASE_ID: ciId },
+    });
+    assert.notEqual(ci.status, 0, `[CI] ${gate.name} 时仍返回成功`);
+    assert.match(`${ci.stdout}${ci.stderr}`, gate.expect, `[CI] ${gate.name} 缺少可诊断错误`);
+    assert.deepEqual(snapshotTree(h.prodCurrent), before, `[CI] ${gate.name} 却改动了生产目录`);
+    assert.ok(!fs.existsSync(ciRelease.dir), `[CI] ${gate.name} 失败后未清理本次专属目录`);
+
+    // 路径二：生产机上直接执行 deploy-ssr.sh（手工/运维路径必须同一闸门）
+    const directId = `d2d2d2d2d2d2-${index}-1`;
+    const directRelease = makeRelease(directId);
+    if (gate.dropSha) {
+      fs.rmSync(path.join(directRelease.dir, `${directRelease.artifact.tarName}.sha256`));
+    }
+    const directParts = [
+      `RELEASE_ID='${directId}'`,
+      `DIST_PKG_TAR='${path.join(directRelease.dir, directRelease.artifact.tarName)}'`,
+    ];
+    if (!gate.dropSha) {
+      directParts.push(
+        `DIST_PKG_SHA256='${path.join(directRelease.dir, `${directRelease.artifact.tarName}.sha256`)}'`,
+      );
+    }
+    const direct = runShell(`${directParts.join(' ')} '${h.installedScript}'`, {
+      env: { ...h.env, ...gate.env },
+    });
+    assert.notEqual(direct.status, 0, `[direct] ${gate.name} 时仍返回成功`);
+    assert.match(`${direct.stdout}${direct.stderr}`, gate.expect, `[direct] ${gate.name} 缺少可诊断错误`);
+    assert.deepEqual(snapshotTree(h.prodCurrent), before, `[direct] ${gate.name} 却改动了生产目录`);
+    assert.ok(!fs.existsSync(directRelease.dir), `[direct] ${gate.name} 失败后未清理本次专属目录`);
+  }
+});
+
 test('发布过程中专属目录为 700，冒烟地址兼容 .env.ssr 的 HOST=，且远端步骤可在 POSIX shell 下执行', (t) => {
   const h = createHarness(t);
   const releaseId = 'ffffffffffff-6-6';
