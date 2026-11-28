@@ -1,6 +1,5 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import ScrollReveal from '../../components/ui/ScrollReveal';
 import ShareButton from '../../components/ui/ShareButton';
 import CommentSection from '../../components/comments/CommentSection';
 import TableOfContents from '../../components/posts/TableOfContents';
@@ -200,16 +199,15 @@ safeContent = safeContent.replace(/<(h[23])>(.*?)<\/\1>/gi, (_, tag, text) => {
 
       {hasMermaid && <MermaidRenderer client:idle />}
 
-      {/* 交互条（点赞/收藏）不是阅读内容：无 JS 时 PostActions 本就不可用，
-          保留水合后的入场动效不会损害可读性；ScrollReveal 现已 SSR 可见（R1）。 */}
-      <ScrollReveal delay={0.2} client:visible>
-        <div class="mb-10 border-y border-[var(--sf-line)] py-4">
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <p class="font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">React / 03</p>
-            <PostActions postId={post.id} initialLikes={post.likes ?? 0} client:visible />
-          </div>
+      {/* 互动条（点赞/收藏）不是阅读内容，但它是**交互**岛：必须自己独立水合。
+          旧实现把 PostActions 放进 <ScrollReveal client:visible> 里形成嵌套岛，
+          点赞/收藏要等外层装饰岛先水合，装饰壳对首帧可见性已无作用（R1 复审）。 */}
+      <div class="mb-10 border-y border-[var(--sf-line)] py-4">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <p class="font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">React / 03</p>
+          <PostActions postId={post.id} initialLikes={post.likes ?? 0} client:visible />
         </div>
-      </ScrollReveal>
+      </div>
 
       {/* 评论区标题与文末导航是阅读路径的一部分：不包 ScrollReveal，无 JS 也可见（R1）。 */}
       <footer>

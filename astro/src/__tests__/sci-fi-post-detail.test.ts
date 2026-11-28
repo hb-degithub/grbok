@@ -25,6 +25,80 @@ function readSource(relPath: string): string {
 const page = readSource('pages/posts/[slug].astro');
 const actions = readSource('components/posts/PostActions.tsx');
 
+/* ------------------------------------------------------------------ */
+/* 源码级岛屿结构解析（R1 复审：交互岛不能嵌套在装饰岛里）             */
+/* ------------------------------------------------------------------ */
+
+/** 一个 `client:*` 岛在源码中的区间（含配对标签的全部子内容）。 */
+interface IslandRange {
+  name: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * 扫描 Astro 模板，返回所有 `client:*` 岛的区间。
+ *
+ * 为什么必须做结构解析而不是字符串包含：`<ScrollReveal client:visible>` 里再放
+ * `<PostActions client:visible>` 在 Astro 里是**嵌套岛** —— 内层交互岛要等外层
+ * 装饰岛水合后才可用，点赞/收藏因此被装饰动画拖住。原测试只断言「源码里有
+ * PostActions」，对这种错误结构完全无感。
+ *
+ * 解析只需要覆盖本仓库的写法：大写组件名 + `client:*` 指令 + 自闭合或配对。
+ * 属主是 `<astro-island>` 的真实 DOM 结构由 E2E 再验一遍。
+ */
+function findIslandRanges(source: string): IslandRange[] {
+  const ranges: IslandRange[] = [];
+  const stack: Array<{ name: string; start: number; isIsland: boolean }> = [];
+  const tag = /<(\/?)([A-Z][A-Za-z0-9]*)\b([^>]*)>/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = tag.exec(source)) !== null) {
+    const [raw, closing, name, attrs] = match;
+    const end = match.index + raw.length;
+
+    if (closing === '/') {
+      let openIndex = -1;
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i]!.name === name) {
+          openIndex = i;
+          break;
+        }
+      }
+      if (openIndex >= 0) {
+        const [open] = stack.splice(openIndex);
+        if (open!.isIsland) ranges.push({ name: open!.name, start: open!.start, end });
+      }
+      continue;
+    }
+
+    const isIsland = /\bclient:/.test(attrs);
+    // 自闭合：属性区以 `/` 结尾（`<PostActions … client:visible />`）。
+    if (/\/\s*$/.test(attrs)) {
+      if (isIsland) ranges.push({ name, start: match.index, end });
+      continue;
+    }
+    stack.push({ name, start: match.index, isIsland });
+  }
+
+  return ranges;
+}
+
+/** 找出被另一个岛完整包住的岛（内层岛在源码区间上落在外层岛区间内）。 */
+function findNestedIslands(source: string): Array<{ outer: string; inner: string }> {
+  const ranges = findIslandRanges(source);
+  const nested: Array<{ outer: string; inner: string }> = [];
+  for (const outer of ranges) {
+    for (const inner of ranges) {
+      if (outer === inner) continue;
+      if (inner.start > outer.start && inner.end <= outer.end) {
+        nested.push({ outer: outer.name, inner: inner.name });
+      }
+    }
+  }
+  return nested;
+}
+
 /** 改造前的冷暖撞色调色板：改造后只允许石墨 + 冷灰 + 单一青色令牌。 */
 const LEGACY_PALETTE =
   /\b(?:bg|text|border|from|via|to|ring|outline|divide|placeholder|fill|stroke|shadow)-(?:zinc|neutral|stone|slate|gray|grey|teal|cyan|indigo|violet|purple|emerald|sky|blue)-\d{2,3}/;
@@ -112,9 +186,36 @@ describe('文章详情页 · 结构与会话组件', () => {
     expect(page).toMatch(/hidden[^"]*lg:block/);
   });
 
-  it('保留滚动 reveal 接口（ScrollReveal 仍以 client:visible 使用）', () => {
-    expect(page).toContain("import ScrollReveal from '../../components/ui/ScrollReveal'");
-    expect(page).toMatch(/<ScrollReveal\b[^>]*client:visible/);
+  it('交互岛不嵌套：PostActions 必须独立水合，不能被装饰岛包住', () => {
+    // 不要求页面保留 ScrollReveal —— 「有 ScrollReveal」不是契约；
+    // 契约是任何 client:* 岛都不能嵌套在另一个 client:* 岛里。
+    expect(
+      findNestedIslands(page),
+      '存在嵌套客户端岛：内层交互岛（点赞/收藏）要等外层装饰岛水合后才可用',
+    ).toEqual([]);
+    expect(page, 'PostActions 必须以 client:* 指令独立渲染').toMatch(
+      /<PostActions\b[^>]*\bclient:/,
+    );
+  });
+
+  it('标题/顶部返回/正文/文末导航不在任何客户端岛内（无 JS 与慢网首帧可读）', () => {
+    const ranges = findIslandRanges(page);
+    const targets: Array<[string, string]> = [
+      ['顶部返回链接', 'class="mb-8 inline-flex'],
+      ['文章标题与元信息', 'class="post-hero'],
+      ['正文容器', 'class="prose reveal-content'],
+      ['文末导航', 'aria-label="文章导航"'],
+    ];
+
+    for (const [label, needle] of targets) {
+      const index = page.indexOf(needle);
+      expect(index, `${label} 的标记不存在：${needle}`).toBeGreaterThan(-1);
+      const container = ranges.find((range) => index >= range.start && index < range.end);
+      expect(
+        container,
+        `${label} 被包在客户端岛 ${container?.name ?? ''} 内：无 JS / 慢网首帧会被隐藏`,
+      ).toBeUndefined();
+    }
   });
 
   it('正文仍挂在 .prose 上，真实内容通过 set:html 注入', () => {
