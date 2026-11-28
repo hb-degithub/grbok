@@ -6,10 +6,12 @@
 #   - RELEASE_ID：本次发布的唯一标识（CI 为 ${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}），
 #     决定本次专属临时目录 ${DEPLOY_TMP_ROOT}/blog-deploy-${RELEASE_ID}
 #   - DIST_PKG_TAR：待部署的 dist 压缩包（client/ + server/）
-#   - DIST_PKG_SHA256：对应 sha256 文件；不传时尝试 ${DIST_PKG_TAR}.sha256
+#   - DIST_PKG_SHA256：对应 sha256 文件；不传时要求存在 ${DIST_PKG_TAR}.sha256
 # 解包/rsync 前先校验制品，校验失败立即非零退出，生产目录一个字节都不动；
 # 退出时 trap 只清理本次发布自己的临时目录，绝不碰其他并发发布的目录；
 # 并用 flock 与同机其他发布串行化，避免两次发布交叉写生产目录。
+# 失败关闭（fail-closed）：校验文件缺失、flock 不可用、锁文件打不开，都直接非零退出，
+# 不降级为“无校验/无锁继续”。生产机上宁可发布失败，也不允许并发或未校验的制品写生产目录。
 set -euo pipefail
 CUR="${DEPLOY_ROOT:-/opt/hlydwz-blog/current}"
 RELEASE_ID="${RELEASE_ID:-}"
@@ -53,14 +55,16 @@ trap cleanup_deploy EXIT
 # 发布锁：同一台生产机同一时刻只允许一个发布改写 $CUR。
 # 用持有文件描述符的方式加锁，而不是 exec 重启自身：
 # 本脚本也可能以 `ssh ... 'bash -s' < deploy-ssr.sh` 执行，此时 $0 不是脚本路径。
+# 缺 flock / 锁文件打不开都视为失败关闭：没有串行锁就不允许写生产目录，
+# 否则两次并发发布会交叉覆盖同一批文件。两种情况都在触碰生产目录之前退出。
 acquire_deploy_lock() {
   if ! command -v flock >/dev/null 2>&1; then
-    echo "WARN: 未安装 flock，跳过发布串行锁（并发发布存在互相覆盖风险）" >&2
-    return 0
+    echo "ERROR: 未安装 flock，无法串行化发布；生产目录未改动，本次发布中止" >&2
+    exit 1
   fi
   if ! { exec 9>"$LOCK_FILE"; } 2>/dev/null; then
-    echo "WARN: 无法打开发布锁 $LOCK_FILE（目录不存在或无权限），跳过串行锁" >&2
-    return 0
+    echo "ERROR: 无法打开发布锁 $LOCK_FILE（目录不存在或无权限）；生产目录未改动，本次发布中止" >&2
+    exit 1
   fi
   if ! flock -w "$LOCK_WAIT" 9; then
     echo "ERROR: 等待发布锁 $LOCK_FILE 超过 ${LOCK_WAIT}s，放弃本次发布（生产目录未改动）" >&2
@@ -78,19 +82,21 @@ SHA_FILE="${DIST_PKG_SHA256:-}"
 if [ -z "$SHA_FILE" ] && [ -f "${PKG_TAR}.sha256" ]; then
   SHA_FILE="${PKG_TAR}.sha256"
 fi
-if [ -n "$SHA_FILE" ]; then
-  if [ ! -f "$SHA_FILE" ]; then
-    echo "ERROR: 声明的校验文件不存在：$SHA_FILE" >&2
-    exit 1
-  fi
-  if ! ( cd "$(dirname "$PKG_TAR")" && sha256sum -c "$SHA_FILE" ); then
-    echo "ERROR: 制品 sha256 校验失败，已中止（生产目录未做任何改动）" >&2
-    exit 1
-  fi
-  echo "sha256 校验通过：$(basename "$PKG_TAR")"
-else
-  echo "WARN: 未找到 sha256 校验文件（${PKG_TAR}.sha256），跳过制品校验" >&2
+# 失败关闭：没有校验文件不等于“可以跳过校验”，而是制品不可信。
+# 任何部署都必须带 sha256 闸门；缺失时在触碰生产目录之前中止。
+if [ -z "$SHA_FILE" ]; then
+  echo "ERROR: 未提供制品校验文件（DIST_PKG_SHA256 或 ${PKG_TAR}.sha256 均不存在），拒绝无校验部署，生产目录未改动" >&2
+  exit 1
 fi
+if [ ! -f "$SHA_FILE" ]; then
+  echo "ERROR: 声明的校验文件不存在：$SHA_FILE" >&2
+  exit 1
+fi
+if ! ( cd "$(dirname "$PKG_TAR")" && sha256sum -c "$SHA_FILE" ); then
+  echo "ERROR: 制品 sha256 校验失败，已中止（生产目录未做任何改动）" >&2
+  exit 1
+fi
+echo "sha256 校验通过：$(basename "$PKG_TAR")"
 
 acquire_deploy_lock
 
