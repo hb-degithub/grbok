@@ -363,17 +363,7 @@ tar -czf /tmp/blog-backup-$(date +%Y%m%d).tar.gz /opt/hlydwz-blog/current/
 
 ### 10.3 恢复数据
 
-```bash
-# 停止服务
-docker stop blog-pocketbase
-
-# 恢复备份
-cd /opt/hlydwz-blog/backups/pb_data/
-tar -xzf pb_data-20260814-0330.tar.gz -C /var/lib/docker/volumes/blog_pb_data/_data/
-
-# 启动服务
-docker start blog-pocketbase
-```
+本节旧版明文 `tar` 直接恢复命令已废弃。请使用 [pb_data 备份与恢复权威手册](./pb-data-backup-restore.md) §4：`.tar.gz.age` 先在独立目录解密、校验和检查，再停库交换；不要直接解包到运行中的 Docker 卷。
 
 ---
 
