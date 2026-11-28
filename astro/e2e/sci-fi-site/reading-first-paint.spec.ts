@@ -12,6 +12,13 @@
  * 数据：复用 reading-populated 的 SSR PocketBase 夹具（posts / public authors），
  * 由本文件专属的 playwright.reading-first-paint.config.ts 拉起，避免改动其它
  * 任务的 spec/config。浏览器侧只 mock 集合接口，保证有水合的场景稳定。
+ *
+ * 水合判据（R1 复审修正）：
+ * - `astro-island` 在 SSR HTML 中就已经存在（带 `ssr` 属性），所以“数量 > 0”
+ *   是纯 SSR 就能满足的假阳性，不能当作“已水合”；
+ * - Astro 在 island 水合**完成后**才移除 `ssr` 属性并派发 `astro:hydrate`。
+ *   因此本文件注入 hydration 探针，并等待 `article astro-island:not([ssr])`
+ *   出现后才做水合后断言；“脚本阻断”场景同时反向验证这两个判据不会被 SSR 满足。
  */
 import { test, expect, type Locator, type Page, type Route } from '@playwright/test';
 import { readFileSync } from 'node:fs';
@@ -139,6 +146,74 @@ async function expectArticleReadable(page: Page) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 水合证据：注入探针 + Astro 的 ssr 属性移除（两者都只有客户端 JS 能触发） */
+/* ------------------------------------------------------------------ */
+
+interface HydrationProbeWindow extends Window {
+  __r1HydrationProbe?: { hydratedIslands: number };
+}
+
+/**
+ * 在页面脚本之前注入水合探针。
+ *
+ * Astro 的 `<astro-island>` 在水合完成后派发非冒泡的 `astro:hydrate` 事件，
+ * 这里用捕获阶段监听 document 即可收到；没有客户端 JS（或脚本被阻断）时，
+ * 探针计数永远为 0。该探针不向产品暴露任何 API，只存在于测试页面上下文。
+ */
+async function installHydrationProbe(page: Page) {
+  await page.addInitScript(() => {
+    const probe = { hydratedIslands: 0 };
+    (window as unknown as { __r1HydrationProbe: typeof probe }).__r1HydrationProbe = probe;
+    document.addEventListener(
+      'astro:hydrate',
+      () => {
+        probe.hydratedIslands += 1;
+      },
+      { capture: true },
+    );
+  });
+}
+
+const HYDRATION_TIMEOUT = 20_000;
+
+/**
+ * 等到客户端水合真的发生后再做“水合后”断言。
+ *
+ * 三个判据缺一不可：
+ *   1. SSR 响应确实包含未水合的 `astro-island[ssr]` —— 证明第 3 条不是 SSR 自带的；
+ *   2. 注入探针（`astro:hydrate` 捕获）计数 > 0 —— 证明客户端 JS 执行并完成了水合；
+ *   3. 文章区域出现 `astro-island:not([ssr])` —— Astro 水合完成的官方标志。
+ */
+async function expectHydrated(page: Page, ssrHtml: string) {
+  expect(
+    ssrHtml,
+    'SSR HTML 中必须存在带 ssr 属性的 astro-island，否则无法证明后续判据不是 SSR 假阳性',
+  ).toMatch(/<astro-island[^>]*\bssr\b/);
+
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            (window as unknown as HydrationProbeWindow).__r1HydrationProbe?.hydratedIslands ?? 0,
+        ),
+      {
+        timeout: HYDRATION_TIMEOUT,
+        message:
+          '客户端水合未发生：注入的 astro:hydrate 探针始终为 0（SSR 自身的 astro-island 不计入）',
+      },
+    )
+    .toBeGreaterThan(0);
+
+  await expect
+    .poll(() => page.locator('article astro-island:not([ssr])').count(), {
+      timeout: HYDRATION_TIMEOUT,
+      message: '文章区域始终没有完成水合的 astro-island（ssr 属性未被移除）',
+    })
+    .toBeGreaterThan(0);
+}
+
+/* ------------------------------------------------------------------ */
 /* 浏览器侧集合接口 mock（仅“有水合”场景需要；不拦 SSR 取数）           */
 /* ------------------------------------------------------------------ */
 
@@ -207,6 +282,19 @@ test.describe('@reading-first-paint R1 客户端脚本未就绪', () => {
     const response = await page.goto(POST_URL, { waitUntil: 'domcontentloaded' });
     expect(response?.status()).toBe(200);
     await expectArticleReadable(page);
+
+    // 反向对照：SSR HTML 里的 astro-island[ssr] 本身就让“数量 > 0”成立，
+    // 因此旧判据无法证明水合；水合完成才会移除 ssr 属性。
+    await page.waitForLoadState('load');
+    await expect(page.locator('astro-island').first()).toBeAttached();
+    expect(
+      await page.locator('astro-island').count(),
+      'SSR HTML 本身就包含 astro-island，不能用水合探针之外的存在性判定水合',
+    ).toBeGreaterThan(0);
+    expect(
+      await page.locator('astro-island:not([ssr])').count(),
+      '客户端脚本被阻断时不得有任何 astro-island 完成水合（ssr 属性应保留）',
+    ).toBe(0);
   });
 });
 
@@ -218,22 +306,23 @@ test.describe('@reading-first-paint R1 正常水合', () => {
   test.use({ javaScriptEnabled: true });
 
   test('R1 有水合：首帧可读，水合前后标题可见且位置不跳动', async ({ page }) => {
+    await installHydrationProbe(page);
     await mockBrowserCollections(page);
     await installStorage(page, 'light');
 
     const response = await page.goto(POST_URL, { waitUntil: 'domcontentloaded' });
     expect(response?.status()).toBe(200);
+    const ssrHtml = await response!.text();
 
     const title = page.locator('header.post-hero h1.post-title');
     // 首帧（水合可能尚未完成）：标题必须已经可读。
     await expectReadable(title, '文章标题（首帧）');
     const firstPaint = await title.boundingBox();
 
-    // 等水合并完成一轮布局后再测一次：绝不允许水合把标题重新藏起来或整段跳位。
+    // 真正等到水合完成（而非 SSR 就有的 astro-island 元素数量）再测一次：
+    // 绝不允许水合把标题重新藏起来或整段跳位。
     await page.waitForLoadState('load');
-    await expect
-      .poll(async () => page.locator('astro-island').count(), { timeout: 20_000 })
-      .toBeGreaterThan(0);
+    await expectHydrated(page, ssrHtml);
     await page.waitForTimeout(1200);
 
     await expectArticleReadable(page);

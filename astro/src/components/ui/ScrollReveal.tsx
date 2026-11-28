@@ -1,75 +1,40 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { motion } from 'framer-motion';
-import { useScrollReveal } from '../../hooks/useScrollReveal';
 
 interface ScrollRevealProps {
   children: React.ReactNode;
+  /** 仅保留页面调用签名（`posts/[slug].astro` 传了 delay）；当前实现没有入场动画。 */
   delay?: number;
+  /** 仅保留页面调用签名；当前实现没有入场动画。 */
   direction?: 'up' | 'down' | 'left' | 'right';
   className?: string;
 }
 
-const DIRECTION_OFFSET = {
-  up: { y: 40 },
-  down: { y: -40 },
-  left: { x: 40 },
-  right: { x: -40 },
-} as const;
-
 /**
- * 滚动触发动画组件（渐进增强，SSR 安全）。
+ * 阅读内容的安全包裹层（R1）。
  *
- * 关键约束：**SSR 首帧与无 JS 环境下永不输出 opacity:0**。
- * 旧实现把 `initial={{ opacity: 0 }}` 直接交给 framer-motion，服务端渲染出的
- * HTML 就是 `<div style="opacity:0">`；脚本被禁用/尚未水合时，被包住的标题、
- * 元信息、返回链接会一直透明，读者看到的是空白（R1 缺陷）。
+ * 缺陷背景：旧实现把 `initial={{ opacity: 0, y: 40 }}` 交给 framer-motion，
+ * 服务端渲染出的 HTML 就是 `style="opacity:0;transform:translateY(40px)"`；
+ * 无 JS、脚本加载失败或水合延迟时，被包住的标题、返回链接、文末导航完全透明。
  *
- * 现在的策略：
- * 1. `initial={false}` + `animate` 目标为可见态 —— 服务端与首次客户端渲染都输出
- *    `opacity: 1`，不产生任何隐藏样式，水合也无样式跳变；
- * 2. 仅在挂载后、且元素整体仍在首屏之下、且用户未要求 reduced-motion 时，
- *    才「补挂」入场动效：此时元素在视口外，隐藏不会被读者看到，滚入后再揭示；
- * 3. 减少动效偏好、老浏览器无 IntersectionObserver 等情况下永不隐藏，
- *    内容保持默认可见。
+ * 为什么不做“水合后再补动画”：
+ * 全站用法都是 `client:visible`（`posts/[slug]` 交互条、`404`、`offline`），
+ * 只有元素进入视口才水合，因此“挂载时元素仍在首屏之下”的分支永远不会成立；
+ * 而旧注释承诺的“无 IntersectionObserver 时降级为可见”也没有实现 —— 构造器
+ * 缺失时 hook 会直接抛错。保留不可达分支只会制造假象。
  *
- * 因此它只适合非关键装饰块；文章标题、正文、返回链接等首屏阅读内容不要包在里面。
+ * 现在的实现只有一个可验证的保证：**服务端、首帧、水合后都输出 opacity:1**，
+ * 不隐藏、不位移，也不依赖任何浏览器观察者或动效偏好检测。它不再提供滚动
+ * 入场动画，阅读内容不应依赖这种动效保持可见。
  */
-export default function ScrollReveal({
-  children,
-  delay = 0,
-  direction = 'up',
-  className = '',
-}: ScrollRevealProps) {
-  const { ref, isVisible } = useScrollReveal({ threshold: 0.1 });
-  const [armed, setArmed] = useState(false);
+const VISIBLE = { opacity: 1, x: 0, y: 0 } as const;
 
-  useEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    if (typeof window.matchMedia !== 'function') return;
-    // reduced-motion：不做任何入场动画，内容保持直接可见。
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    // 只对首屏之下的块补动画：首屏内容若先隐藏再揭示会闪烁，也会造成 CLS。
-    if (element.getBoundingClientRect().top >= window.innerHeight) {
-      setArmed(true);
-    }
-  }, [ref]);
-
-  const hidden = { opacity: 0, ...DIRECTION_OFFSET[direction] };
-  const shown = { opacity: 1, x: 0, y: 0 };
-
+export default function ScrollReveal({ children, className = '' }: ScrollRevealProps) {
   return (
     <motion.div
-      ref={ref}
-      // false = 跳过 enter 动画、直接渲染 animate 目标：SSR 输出 opacity:1，
-      // 不给无 JS / 水合前的页面留下任何不可见祖先。
+      // false = 跳过 enter 动画，直接渲染 animate 目标；SSR 与首次客户端渲染一致。
       initial={false}
-      animate={armed && !isVisible ? hidden : shown}
-      transition={{
-        duration: 0.7,
-        delay,
-        ease: [0.16, 1, 0.3, 1],
-      }}
+      animate={VISIBLE}
       className={className}
     >
       {children}
