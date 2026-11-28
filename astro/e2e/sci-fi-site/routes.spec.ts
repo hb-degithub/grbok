@@ -6,6 +6,7 @@ import { test, expect } from '@playwright/test';
 import {
   collectErrors,
   expectCleanErrors,
+  expectCleanErrorsAllowingDocument503,
   installStorage,
   mockPocketBase,
   openRoute,
@@ -44,16 +45,31 @@ test('@route B1 首页：品牌/Hero/主 CTA/最新文章三态/统计整数', a
   expectCleanErrors(errors, 'B1 首页');
 });
 
-test('@route B2 /posts：所有文章 + 空态', async ({ page }, testInfo) => {
+test('@route B2 /posts：SSR 503 错误契约（可见 + 可重试）→ 客户端重试收敛为空态', async ({
+  page,
+}, testInfo) => {
   const errors = collectErrors(page);
   await mockPocketBase(page);
-  await openRoute(page, themeOf(testInfo.project.name), '/posts');
+  const response = await openRoute(page, themeOf(testInfo.project.name), '/posts');
 
+  // 主配置的 SSR PB 不可达：按 R2 契约直接 503，而不是 200 骨架/空列表。
+  expect(response?.status(), 'SSR 列表取数故障必须是 503，不是被伪装成 200 的「暂无文章」').toBe(503);
   await expect(page.locator('h1:visible')).toHaveText('所有文章');
-  await scrollThrough(page);
-  await expect(page.locator('main')).toContainText('暂无文章', { timeout: 15_000 });
 
-  expectCleanErrors(errors, 'B2 /posts');
+  const alert = page.getByRole('alert').first();
+  await expect(alert, '503 必须给出可见错误区').toBeVisible();
+  await expect(alert).toContainText(/503|不可用|失败/);
+  await expect(alert.getByRole('link', { name: '重新加载列表' })).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('暂无文章');
+
+  // 真实重试路径：点「重试」走客户端取数（PB 已被 mock 成真实空列表），
+  // 成功后从错误态收敛为空态——而不是整页 reload、也不是永远停在失败态。
+  await alert.getByRole('button', { name: '重试' }).click();
+  await expect(page.locator('main')).toContainText('暂无文章', { timeout: 15_000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // 文档本身返回 503 会被 Chromium 记一条网络错误：这是 503 契约的自然后果。
+  expectCleanErrorsAllowingDocument503(errors, 'B2 /posts');
 });
 
 test('@route B3 /tags：标签分类 + 空态', async ({ page }, testInfo) => {

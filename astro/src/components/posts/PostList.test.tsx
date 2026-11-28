@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import React from 'react';
 
 import type { Post } from '../../types/pocketbase';
@@ -112,6 +113,24 @@ function mockState(state: {
 function lastUsePostsOptions() {
   const lastCall = usePostsMock.mock.calls.at(-1);
   return (lastCall?.[3] ?? {}) as { enabled?: boolean };
+}
+
+/**
+ * 从 SSR 标记里取出所有「显式写死」的 opacity 值。
+ *
+ * R2 审查阻塞项 C1：framer-motion 在服务端把 `initial` 值直接写进 style，
+ * 于是 `initial={{ opacity: 0 }}` 会渲成 `style="opacity:0;..."`。关闭 JS（或水合
+ * 之前）整块内容就真的不可见——`toBeVisible()` 不检查 opacity，测不出来。
+ * 这里用真实 SSR 输出锁定「首份 HTML 不能自己把内容藏起来」。
+ */
+function hiddenOpacityValues(markup: string): number[] {
+  const styles = [...markup.matchAll(/style="([^"]*)"/g)].map((match) => match[1] ?? '');
+  const values: number[] = [];
+  for (const style of styles) {
+    const match = style.match(/opacity:\s*([0-9.]+)/);
+    if (match) values.push(Number(match[1]));
+  }
+  return values.filter((value) => !(value > 0));
 }
 
 describe('PostList（编号行列表）', () => {
@@ -330,5 +349,133 @@ describe('PostList（编号行列表）', () => {
     render(<PostList perPage={12} />);
 
     expect(screen.queryByRole('navigation', { name: '文章分页' })).toBeNull();
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* R2 审查阻塞项 C1：首份 HTML 不能被 initial 动效藏起来（无 JS 也要可见） */
+  /* ------------------------------------------------------------------ */
+
+  it('SSR 首份 HTML：文章行 / 列表包裹层 / 分页导航都不写死 opacity:0', () => {
+    mockState({});
+    const feed = feedFor({ page: 2, totalPages: 3 });
+
+    const html = renderToStaticMarkup(
+      <PostList perPage={12} initialPage={2} syncPageQuery initialFeed={feed} />,
+    );
+
+    expect(html, 'SSR 必须直出文章标题与真实链接').toContain('第 2 页第 1 篇');
+    expect(html).toContain('href="/posts/post-2-0"');
+    expect(hiddenOpacityValues(html), 'SSR 首份 HTML 不得出现 opacity:0（无 JS 会看不见）').toEqual(
+      [],
+    );
+  });
+
+  it('SSR 首份 HTML：错误态 / 越界态 / 空态同样不写死 opacity:0', () => {
+    mockState({});
+    const errorHtml = renderToStaticMarkup(
+      <PostList perPage={12} initialPage={2} syncPageQuery initialFeed={feedFor({ page: 2, count: 0, error: 'HTTP 503' })} />,
+    );
+    expect(errorHtml).toContain('加载失败，请稍后重试');
+    expect(hiddenOpacityValues(errorHtml), 'SSR 错误态必须无 JS 可见').toEqual([]);
+
+    const outOfRangeHtml = renderToStaticMarkup(
+      <PostList perPage={12} initialPage={99} syncPageQuery initialFeed={feedFor({ page: 99, count: 0, totalPages: 3 })} />,
+    );
+    expect(outOfRangeHtml).toMatch(/越界|超出/);
+    expect(hiddenOpacityValues(outOfRangeHtml), 'SSR 越界态必须无 JS 可见').toEqual([]);
+
+    const emptyHtml = renderToStaticMarkup(
+      <PostList perPage={12} initialFeed={feedFor({ page: 1, count: 0, totalPages: 0 })} />,
+    );
+    expect(emptyHtml).toContain('暂无文章');
+    expect(hiddenOpacityValues(emptyHtml), 'SSR 空态必须无 JS 可见').toEqual([]);
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* R2 审查阻塞项 I1：切客户端取数时，越界提示不能在加载态之前闪现        */
+  /* ------------------------------------------------------------------ */
+
+  it('切到客户端取数时，越界提示不能在加载态之前闪现', () => {
+    // 水合首帧复用的 usePosts 状态：还在取数，totalPages 仍是旧值 1。
+    mockState({ loading: true, posts: [], totalPages: 1 });
+    const feed = feedFor({ page: 1, totalPages: 3 });
+
+    render(<PostList perPage={12} syncPageQuery initialFeed={feed} />);
+
+    // 用户点第 3 页 → clientMode；此时 totalPages=1、currentPage=3。
+    fireEvent.click(screen.getByRole('link', { name: '第 3 页' }));
+
+    expect(
+      screen.queryByText(/越界|超出/),
+      '加载尚未完成时，旧 totalPages 不能把新页码误判成越界',
+    ).toBeNull();
+    expect(
+      screen.getByRole('status').getAttribute('aria-label'),
+      '这一帧应该是加载态，而不是越界提示',
+    ).toBe('加载中');
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 分页小项：真实上一页/下一页链接 + 修饰键点击交给浏览器               */
+  /* ------------------------------------------------------------------ */
+
+  it('独立列表页：上一页 / 下一页是真实 <a href>（无 JS 可整页翻页）', () => {
+    mockState({});
+    const feed = feedFor({ page: 2, totalPages: 3 });
+
+    render(<PostList perPage={12} initialPage={2} syncPageQuery initialFeed={feed} />);
+
+    expect(screen.getByRole('link', { name: '上一页' }).getAttribute('href')).toBe('?page=1');
+    expect(screen.getByRole('link', { name: '下一页' }).getAttribute('href')).toBe('?page=3');
+  });
+
+  it('第 1 页没有上一页链接、末页没有下一页链接（不生成 ?page=0 / 越界 href）', () => {
+    mockState({});
+    const first = feedFor({ page: 1, totalPages: 3 });
+    render(<PostList perPage={12} initialPage={1} syncPageQuery initialFeed={first} />);
+
+    expect(screen.queryByRole('link', { name: '上一页' })).toBeNull();
+    expect(screen.getByRole('link', { name: '下一页' }).getAttribute('href')).toBe('?page=2');
+    cleanup();
+
+    const last = feedFor({ page: 3, totalPages: 3 });
+    render(<PostList perPage={12} initialPage={3} syncPageQuery initialFeed={last} />);
+
+    expect(screen.queryByRole('link', { name: '下一页' })).toBeNull();
+    expect(screen.getByRole('link', { name: '上一页' }).getAttribute('href')).toBe('?page=2');
+  });
+
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Cmd/Meta', { metaKey: true }],
+    ['Shift', { shiftKey: true }],
+  ] as const)('%s 点击分页：交给浏览器打开新标签，不 preventDefault、不接管取数', (_label, init) => {
+    mockState({});
+    const replaceState = vi.spyOn(window.history, 'replaceState').mockImplementation(() => {});
+    const feed = feedFor({ page: 2, totalPages: 3 });
+
+    render(<PostList perPage={12} initialPage={2} syncPageQuery initialFeed={feed} />);
+    const next = screen.getByRole('link', { name: '下一页' });
+
+    const notPrevented = fireEvent.click(next, init);
+
+    expect(notPrevented, '修饰键点击不能 preventDefault，否则新标签页打不开').toBe(true);
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(lastUsePostsOptions(), '修饰键点击不应触发岛内取数').toEqual({ enabled: false });
+  });
+
+  it('中键点击分页：不 preventDefault、不接管取数', () => {
+    mockState({});
+    const replaceState = vi.spyOn(window.history, 'replaceState').mockImplementation(() => {});
+    const feed = feedFor({ page: 2, totalPages: 3 });
+
+    render(<PostList perPage={12} initialPage={2} syncPageQuery initialFeed={feed} />);
+    const next = screen.getByRole('link', { name: '下一页' });
+
+    const notPrevented = fireEvent.click(next, { button: 1 });
+
+    expect(notPrevented, '中键点击不能 preventDefault，否则「在新标签打开」失效').toBe(true);
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(lastUsePostsOptions()).toEqual({ enabled: false });
   });
 });

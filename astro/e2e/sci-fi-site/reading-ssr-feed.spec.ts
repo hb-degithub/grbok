@@ -36,7 +36,7 @@
  *   cd astro
  *   npx playwright test --config e2e/sci-fi-site/playwright.reading-ssr-feed.config.ts
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { installStorage } from './fixtures';
@@ -193,6 +193,45 @@ function describeRequests(requests: ListRequest[]): string {
   return JSON.stringify(requests.map((request) => request.url));
 }
 
+/**
+ * 断言「元素 + 它的整条祖先链」在真实浏览器里的 computed `opacity` 都 > 0。
+ *
+ * 为什么不能只用 `toBeVisible()`：Playwright 的可见性判定**不包含 opacity**。
+ * 而 framer-motion 在服务端会把 `initial={{ opacity: 0 }}` 直接写成
+ * `style="opacity:0;..."`，于是首份 HTML 里文章/分页/错误区全都「存在但不可见」，
+ * 关闭 JS 或水合前读者看不到任何内容（R2 审查阻塞项 C1）。这里读计算样式逐级校验。
+ */
+async function expectOpaqueAncestorChain(locator: Locator, label: string): Promise<void> {
+  await expect(locator, `${label} 应可见`).toBeVisible();
+  const chain = await locator.evaluate((element) => {
+    const values: Array<{ node: string; opacity: number; inline: string }> = [];
+    let current: Element | null = element;
+    while (current) {
+      const style = window.getComputedStyle(current);
+      values.push({
+        node: current.tagName.toLowerCase(),
+        opacity: Number(style.opacity),
+        inline: current.getAttribute('style') ?? '',
+      });
+      if (current === document.documentElement) break;
+      current = current.parentElement;
+    }
+    return values;
+  });
+
+  expect(chain.length, `${label} 的祖先链至少包含自身`).toBeGreaterThan(0);
+  for (const entry of chain) {
+    expect(
+      Number.isFinite(entry.opacity),
+      `${label} 的 <${entry.node}> computed opacity 必须是数字`,
+    ).toBe(true);
+    expect(
+      entry.opacity,
+      `${label} 的祖先链 <${entry.node}> computed opacity 必须 > 0（首份 HTML 不能靠 JS 才显形），inline="${entry.inline}"`,
+    ).toBeGreaterThan(0);
+  }
+}
+
 test.beforeAll(() => {
   expect(FEED.length, '夹具至少需要 13 篇已发布文章（R2 brief 下限）').toBeGreaterThanOrEqual(13);
   expect(TOTAL_PAGES, '夹具每页 12 篇时应至少 2 页').toBeGreaterThanOrEqual(2);
@@ -234,6 +273,14 @@ test.describe('无 JS · SSR 首份 HTML', () => {
     expect(await renderedFeedSlugs(page), '第 2 页应渲染出且只渲染出第 2 页的 12 篇文章').toEqual(
       slugsOf(PAGE_2),
     );
+
+    // 5) 无 JS 也不能「存在但隐身」：每一行及其整条祖先链 computed opacity 必须 > 0。
+    for (const post of PAGE_2) {
+      await expectOpaqueAncestorChain(
+        page.locator(`main a[href="/posts/${post.slug}"]`).first(),
+        `第 2 页文章行 /posts/${post.slug}`,
+      );
+    }
   });
 
   test('@reading-ssr-feed A2 翻页是真实 <a href>：第 2 页可回第 1 页、也可去第 3 页', async ({ page }) => {
@@ -244,6 +291,13 @@ test.describe('无 JS · SSR 首份 HTML', () => {
     expect(pages, '第 2 页的翻页链接里必须有去第 3 页的 href').toContain(TOTAL_PAGES);
     // 越界的页码不能被渲染成可点击链接。
     expect(pages, '翻页链接不应指向不存在的页码').not.toContain(99);
+
+    // 分页导航与上一页/下一页同样不能在 SSR 首份 HTML 里被 opacity:0 藏起来。
+    const nav = page.getByRole('navigation', { name: '文章分页' });
+    await expectOpaqueAncestorChain(nav, '分页导航');
+    await expectOpaqueAncestorChain(nav.locator('a[href]').first(), '分页导航内的真实链接');
+    await expectOpaqueAncestorChain(page.getByRole('link', { name: '上一页' }), '上一页链接');
+    await expectOpaqueAncestorChain(page.getByRole('link', { name: '下一页' }), '下一页链接');
   });
 
   test('@reading-ssr-feed A3 第 1 页（不带 page 参数）直出 12 篇，并有去第 2 页的真实链接', async ({
@@ -277,10 +331,8 @@ test.describe('无 JS · SSR 首份 HTML', () => {
       .locator('main [role="alert"], main [role="status"]')
       .filter({ hasText: OUT_OF_RANGE_NOTICE })
       .first();
-    await expect(
-      notice,
-      '越界页必须在 main 内给出区别于「正常列表 / 故障」的提示（role=alert 或 role=status）',
-    ).toBeVisible();
+    // 越界提示在无 JS 时也必须真的可见（祖先链 computed opacity > 0）。
+    await expectOpaqueAncestorChain(notice, '越界提示');
 
     const hrefs = await notice
       .locator('a[href]')
@@ -298,6 +350,14 @@ test.describe('无 JS · SSR 首份 HTML', () => {
     // 首页的口径是每页 6 篇：首份 HTML/DOM 里的夹具文章恰好是前 6 篇，
     // 第 7 篇不能因为「顺手取了默认 12 篇」而出现。
     expect(await renderedFeedSlugs(page), '首页应只直出最新 6 篇').toEqual(slugsOf(FEED.slice(0, 6)));
+
+    // 首页 6 篇同样必须无 JS 可见（不是 opacity:0 的「幽灵行」）。
+    for (const post of FEED.slice(0, 6)) {
+      await expectOpaqueAncestorChain(
+        page.locator(`main a[href="/posts/${post.slug}"]`).first(),
+        `首页文章行 /posts/${post.slug}`,
+      );
+    }
 
     // 证据链：SSR 真的按 perPage=6 取数，而不是复用了列表页的 12 口径。
     const log = (await (await request.get(`${PB_BASE}/__requests`)).json()) as {
@@ -424,7 +484,7 @@ test.describe('PB 故障', () => {
       expect(html, '503 页面不应渲染任何文章链接').not.toContain(`/posts/${PAGE_1[0]!.slug}`);
 
       const alert = page.locator('main [role="alert"]').first();
-      await expect(alert, '503 需要用 role=alert 给出可见错误区').toBeVisible();
+      await expectOpaqueAncestorChain(alert, '503 错误区');
       await expect(alert, '错误区需要说明是取数故障').toContainText(FAILURE_NOTICE);
       expect(
         await alert.locator('a[href], button').count(),

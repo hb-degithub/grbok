@@ -198,7 +198,16 @@ export function usePosts(
             setError(null);
             return;
           }
-          filter += pb.filter(' && id in {:postIds}', { postIds: postIds.join(',') });
+          // PocketBase 0.22.48 的 filter 没有 `in` 运算符（`id in "a,b"` 会被
+          // 服务端拒绝为 400），必须展开成括号 OR：`(id="a" || id="b" || …)`。
+          // 与 posts-feed.ts 的 SSR 口径保持一致；标签关联文章极多时仍可能拼出
+          // 较长的 URL（SSR 首屏已用分批规避，客户端翻页沿用单次请求）。
+          const ids = postIds
+            .map((id) => (typeof id === 'string' ? id.trim() : ''))
+            .filter(Boolean);
+          const idTerms = ids.map((_, index) => `id={:id${index}}`).join(' || ');
+          const idParams = Object.fromEntries(ids.map((id, index) => [`id${index}`, id]));
+          filter += pb.filter(` && (${idTerms})`, idParams);
         }
 
         const result = await pb.collection('posts').getList<Post>(page, perPage, {

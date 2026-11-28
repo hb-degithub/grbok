@@ -66,7 +66,13 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
   return (
     // reducedMotion="user"：保留入场动效接口，但跟随系统「减少动态效果」设置降级。
     <MotionConfig reducedMotion="user">
-      <motion.article variants={rowVariants} initial="hidden" animate="visible" className="group">
+      {/*
+        initial={false}：**不要在 SSR 首份 HTML 里写 opacity:0**。
+        `initial="hidden"` 会被 framer-motion 渲成 style="opacity:0;transform:…"，
+        关闭 JS（或水合前）整行文章就真的不可见——列表页会变成一片空白。
+        直接以可见状态渲染，动效只保留 hover / reduced-motion 等不需要隐藏内容的部分。
+      */}
+      <motion.article variants={rowVariants} initial={false} animate="visible" className="group">
         <a
           href={`/posts/${post.slug}`}
           aria-label={`阅读文章：${post.title}`}

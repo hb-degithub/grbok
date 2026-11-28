@@ -6,6 +6,7 @@ import { test, expect, type Page } from '@playwright/test';
 import {
   collectErrors,
   expectCleanErrors,
+  expectCleanErrorsAllowingDocument503,
   expectNoHorizontalOverflow,
   freezeTransitions,
   isMobileProject,
@@ -470,10 +471,16 @@ test('@interaction C11 轨道装饰层：aria-hidden / pointer-events:none / 不
   expect(hit, '装饰层不应遮住主 CTA').toBe('self');
 
   // 真的可以点进去，而不是只靠 elementFromPoint 的静态判断。
+  // 主配置把 SSR 的 PB 指向不监听端口，因此 /posts 按 R2 契约返回 503：
+  // 这次真实导航会带一条「文档 503」网络错误（预期），错误区必须可见可重试。
   await cta.click();
   await page.waitForURL('**/posts', { timeout: 15_000 });
+  await expect(
+    page.locator('main [role="alert"]').first(),
+    '/posts 的 503 契约应在导航后给出可见错误与重试入口',
+  ).toBeVisible();
 
-  expectCleanErrors(errors, 'C11 轨道装饰层');
+  expectCleanErrorsAllowingDocument503(errors, 'C11 轨道装饰层');
 });
 
 test.describe('@interaction C12 320px 首页', () => {

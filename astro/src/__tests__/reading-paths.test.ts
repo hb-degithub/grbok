@@ -92,11 +92,17 @@ describe('文章列表页 · ?page= 页码状态', () => {
   });
 });
 
-describe('标签详情页 · 标签不存在返回真 404', () => {
+describe('标签详情页 · 标签不存在返回真 404 / 取数故障返回 503', () => {
   const src = readSource('pages/tags/[slug].astro');
 
-  it('取不到标签时把响应状态码设为 404（不是 200 + 软 404 文案）', () => {
-    expect(src).toMatch(/if \(!tag\) \{\s*Astro\.response\.status = 404;?\s*\}/);
+  it('标签不存在时把响应状态码设为 404（不是 200 + 软 404 文案）', () => {
+    expect(src).toMatch(/if \(tagResult\.status === 'missing'\) \{\s*Astro\.response\.status = 404;?\s*\}/);
+  });
+
+  it('标签查找的取数故障必须是 503，不能伪装成 404', () => {
+    expect(src).toMatch(/else if \(tagResult\.status === 'error'\) \{\s*Astro\.response\.status = 503;?/);
+    expect(src).toMatch(/<div role="alert"/);
+    expect(src).toContain('标签信息加载失败，请稍后重试');
   });
 
   it('404 分支给出返回标签列表的入口，不渲染文章列表', () => {
@@ -106,9 +112,10 @@ describe('标签详情页 · 标签不存在返回真 404', () => {
   });
 
   it('保留 SSR 取数、标签筛选与 URL 页码', () => {
-    expect(src).toContain('cachedFetchJson');
-    expect(src).toContain('/api/collections/tags/records');
+    // 取数已收敛到 lib/posts-feed.ts（fetchTag / fetchPostFeed），页面不再直接拼 URL。
+    expect(src).toMatch(/import \{[\s\S]*fetchTag[\s\S]*\} from '\.\.\/\.\.\/lib\/posts-feed'/);
     expect(src).toContain('tagSlug={slug}');
+    expect(src).toContain('initialFeed={initialFeed}');
     expect(src).toMatch(/<PostList[\s\S]*initialPage=\{initialPage\}/);
     expect(src).toMatch(/<PostList[\s\S]*syncPageQuery/);
   });
