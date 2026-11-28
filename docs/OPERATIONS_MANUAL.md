@@ -1,7 +1,7 @@
 # 胡巴博客运维手册
 
-**版本**: v1.1  
-**更新日期**: 2026年11月27日  
+**版本**: v1.2  
+**更新日期**: 2026年11月28日  
 **适用环境**: 生产服务器 (47.115.134.238)
 
 ---
@@ -60,12 +60,16 @@ journalctl --vacuum-time=30d
 
 #### 检查备份状态
 ```bash
-# 检查备份文件
+# 检查备份文件（默认产物是 .tar.gz.age，age 加密）
 ls -lh /opt/hlydwz-blog/backups/pb_data/
 
-# 验证备份完整性
-cd /opt/hlydwz-blog/backups/pb_data/
-tar -tzf pb_data-$(date +%Y%m%d)-0330.tar.gz
+# 验证最新加密包：文件名、权限、体积、age 头部
+PKG="$(ls -t /opt/hlydwz-blog/backups/pb_data/pb_data-*.tar.gz.age | head -1)"
+stat -c '%n mode=%a size=%s bytes' "$PKG"
+head -c 22 "$PKG" | grep -q 'age-encryption.org/v1' && echo AGE_HEADER_OK
+
+# 只读可解密性抽查（私钥仅以文件路径传入，密钥内容绝不出现在命令行）
+age -d -i /root/.age/pb-backup.key "$PKG" | tar -tzf - | grep -E '(^|/)data\.db$'
 ```
 
 #### 更新系统补丁
@@ -417,47 +421,70 @@ chmod +x /opt/hlydwz-blog/current/scripts/log-monitor.sh
 
 ### 4.1 数据库备份
 
+> 备份产物默认是 **`pb_data-YYYYMMDD-HHMM.tar.gz.age`（age 加密）**，无公钥时脚本 fail-closed 拒绝明文。
+> 本节的验收与恢复细节以 [pb_data 备份与恢复手册](pb-data-backup-restore.md) 为准。
+
 #### 手动备份
 ```bash
-# 备份PocketBase数据
+# 备份PocketBase数据（默认生成 age 加密包）
 cd /opt/hlydwz-blog/current
 ./scripts/backup-pb-data.sh
+echo "exit=$?"          # 必须为 0 才继续
 
-# 验证备份
-ls -lh /opt/hlydwz-blog/backups/pb_data/
+# 验证备份：日志尾部 + 最新 .tar.gz.age 的权限/体积/age 头部
+tail -3 /opt/hlydwz-blog/backups/backup.log
+PKG="$(ls -t /opt/hlydwz-blog/backups/pb_data/pb_data-*.tar.gz.age | head -1)"
+stat -c '%n mode=%a size=%s bytes' "$PKG"
+head -c 22 "$PKG" | grep -q 'age-encryption.org/v1' && echo AGE_HEADER_OK
 ```
 
 #### 自动备份
 ```bash
-# 查看备份定时任务
+# 查看备份定时任务（root，每日 03:30）
 crontab -l | grep backup
 
 # 备份日志
-tail -f /var/log/blog-backup.log
+tail -f /opt/hlydwz-blog/backups/backup.log
 ```
 
 ---
 
 ### 4.2 数据恢复
 
-#### 恢复数据库
+> **完整步骤见 [pb_data 备份与恢复手册](pb-data-backup-restore.md) §3–§5**：先 `age -d` 解密并解包到
+> **独立新目录**，核对 age/tar 退出码、`integrity_check`、无 `-wal`/`-shm`，**最后**才停库交换。
+> 本节只保留与权威手册逐字一致的交换命令，避免两份文档漂移。
+
 ```bash
-# 停止服务
-docker stop blog-pocketbase
-
-# 备份当前数据（以防万一）
-mv /var/lib/docker/volumes/blog_pb_data/_data /var/lib/docker/volumes/blog_pb_data/_data.old
-
-# 恢复备份
-cd /opt/hlydwz-blog/backups/pb_data/
-tar -xzf pb_data-20260814-0330.tar.gz -C /var/lib/docker/volumes/blog_pb_data/_data/
-
-# 启动服务
-docker start blog-pocketbase
-
-# 验证数据
-sqlite3 /var/lib/docker/volumes/blog_pb_data/_data/data.db "SELECT COUNT(*) FROM posts;"
+# 前置（权威手册 §4.1 已完成）：age 解密 → tar 解包到独立新目录 → integrity_check=ok
+# 此时生产卷仍未改动；下面才停止容器并交换。
 ```
+
+<!-- o2:canonical-swap:start -->
+```bash
+VOL_DIR="${VOL_DIR:-/var/lib/docker/volumes/blog_pb_data}"
+STAMP="${STAMP:-$(date +%Y%m%d-%H%M%S)}"
+RESTORE_DIR="${RESTORE_DIR:?填权威手册 §4.1 解包出的独立新目录}"
+TARGET_DIR="${VOL_DIR}/_data"
+PRESERVED_DIR="${VOL_DIR}/_data.pre-restore.${STAMP}"
+CONTAINER="${CONTAINER:-blog-pocketbase}"
+
+PB_UID="$(stat -c %u "${TARGET_DIR}")"
+PB_GID="$(stat -c %g "${TARGET_DIR}")"
+docker stop "${CONTAINER}"
+if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在: ${PRESERVED_DIR}" >&2; exit 1; fi
+mv "${TARGET_DIR}" "${PRESERVED_DIR}"
+mkdir -p "${TARGET_DIR}"
+cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"
+chown -R "${PB_UID}:${PB_GID}" "${TARGET_DIR}"
+chmod --reference="${PRESERVED_DIR}" "${TARGET_DIR}"
+docker start "${CONTAINER}"
+```
+<!-- o2:canonical-swap:end -->
+
+恢复后验收见权威手册 §4.3，启动失败回滚见 §4.5。交换前必须确认独立恢复目录**无
+`data.db-wal` / `data.db-shm`**，且 `PRAGMA integrity_check` 返回 `ok`。
+**禁止**再使用 `mv _data _data.old` 后直接 `tar -xzf ... -C .../_data/` 的旧写法（目录已不存在，且未解密）。
 
 ---
 
@@ -621,22 +648,19 @@ docker restart blog-caddy
 
 ### 7.2 数据恢复
 
-#### 从备份恢复
+#### 从加密备份恢复
+加密备份的恢复步骤（解密 → 独立新目录校验 → 停库交换 → 回滚）**全部**在
+[pb_data 备份与恢复手册](pb-data-backup-restore.md) §3–§5，本节不重复命令，避免版本漂移。
+
+恢复后只需确认：
+
 ```bash
-# 停止所有服务
-systemctl stop blog-astro-ssr
-docker stop blog-pocketbase blog-caddy
+# 健康检查与日志（迁移/解密错误必须为空）
+curl -fsS https://hlydwz.com/api/health && echo HEALTH_OK
+docker logs --since 10m blog-pocketbase 2>&1 | grep -iE 'error|panic|migration|decrypt' || echo NO_ERROR_IN_LOG
 
-# 恢复数据
-cd /opt/hlydwz-blog/backups/pb_data/
-tar -xzf pb_data-20260814-0330.tar.gz -C /var/lib/docker/volumes/blog_pb_data/_data/
-
-# 启动服务
-docker start blog-pocketbase blog-caddy
-systemctl start blog-astro-ssr
-
-# 验证服务
-curl -s https://hlydwz.com/
+# SSR 仍可用（PB 恢复通常无需重启 Astro；如页面缓存了旧数据再重启）
+systemctl status blog-astro-ssr --no-pager | head -3
 ```
 
 ---
@@ -675,24 +699,38 @@ curl -s https://hlydwz.com/
 
 ### 9.2 部署前：先备份 `pb_data`，再应用迁移
 
-生产 `pb_data` 位于 Docker volume `blog_pb_data`（容器内 `/pb_data`）。**迁移前必须完成备份并验证可解包**：
+生产 `pb_data` 位于 Docker volume `blog_pb_data`（容器内 `/pb_data`）。**迁移前必须完成加密备份并验证可解密**：
 
 ```bash
 cd /opt/hlydwz-blog/current
-./scripts/backup-pb-data.sh        # 项目既有备份脚本；若不存在则用下面的手动备份
+./scripts/backup-pb-data.sh
+echo "exit=$?"          # 必须为 0
+
+# 只读可解密性验证：能列出包内 data.db 才算 BACKUP_OK
+PKG="$(ls -t /opt/hlydwz-blog/backups/pb_data/pb_data-*.tar.gz.age | head -1)"
+age -d -i /root/.age/pb-backup.key "$PKG" | tar -tzf - | grep -E '(^|/)data\.db$' && echo BACKUP_OK
 ```
 
-没有备份脚本时的等价手动备份（SQLite 在线 tar 可能拿到不一致副本，建议低峰执行并短暂停止 `blog-pocketbase`）：
+只有看到 `BACKUP_OK` 才继续发布。备份文件包含用户邮箱、评论等个人信息，按现有备份保留策略存放，不要提交到仓库。
+
+若服务器缺 `age` 或未配置公钥，脚本会 fail-closed：**先补齐工具与公钥**，不要改用明文绕过。
+仅当完全离线且已获批准时，才按下面方式临时明文备份，并**立即加密、删除明文**：
 
 ```bash
 STAMP=$(date +%Y%m%d-%H%M%S)
 mkdir -p /opt/hlydwz-blog/backups/pb_data
+docker stop blog-pocketbase
 docker run --rm -v blog_pb_data:/data -v /opt/hlydwz-blog/backups/pb_data:/backup alpine \
   tar -czf "/backup/pb_data-$STAMP.tar.gz" -C /data .
-tar -tzf "/opt/hlydwz-blog/backups/pb_data-$STAMP.tar.gz" >/dev/null && echo BACKUP_OK
-```
+docker start blog-pocketbase
 
-只有看到 `BACKUP_OK` 才继续发布。备份文件包含用户邮箱、评论等个人信息，按现有备份保留策略存放，不要提交到仓库。
+# 立即用公钥加密（recipient 从安全文件读取，不内联），再删除明文
+age -r "$(cat /root/.age/pb-backup.pub)" \
+  -o "/opt/hlydwz-blog/backups/pb_data/pb_data-$STAMP.tar.gz.age" \
+  "/opt/hlydwz-blog/backups/pb_data/pb_data-$STAMP.tar.gz"
+rm -f "/opt/hlydwz-blog/backups/pb_data/pb_data-$STAMP.tar.gz"
+chmod 600 "/opt/hlydwz-blog/backups/pb_data/pb_data-$STAMP.tar.gz.age"
+```
 
 ### 9.3 部署与迁移校验
 

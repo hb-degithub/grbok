@@ -1,106 +1,345 @@
 # pb_data 备份与恢复手册
 
-> 适用范围：生产服务器 `root@47.115.134.238`（博客容器 `blog-pocketbase`）
-> 最后更新：2026-08-05
+> 适用范围：生产服务器 `root@47.115.134.238`（PocketBase 容器 `blog-pocketbase`，数据卷 `blog_pb_data`）
+> 最后更新：2026-11-28
+> 权威性：**本文是 pb_data 备份 / 恢复的唯一权威步骤**；`docs/OPERATIONS_MANUAL.md` §4 只保留摘要并指向本文。
+> 演练证据：`.superpowers/sdd/reports/O2-report.md`（真实加密备份 → 隔离恢复 → PB 0.22.48 API 验收 → 负向用例）
 
 ## 1. 备份概览
 
 | 项 | 说明 |
 |---|---|
-| 备份脚本 | `/opt/hlydwz-blog/scripts/backup-pb-data.sh`（仓库 `scripts/backup-pb-data.sh`） |
-| 备份目录 | `/opt/hlydwz-blog/backups/pb_data/` |
-| 备份文件 | `pb_data-YYYYMMDD-HHMM.tar.gz` |
+| 备份脚本 | `/opt/hlydwz-blog/scripts/backup-pb-data.sh`（仓库 `scripts/backup-pb-data.sh`，部署时 `chmod 700`） |
+| 备份目录 | `/opt/hlydwz-blog/backups/pb_data/`（`700`） |
+| 备份文件（主流程） | **`pb_data-YYYYMMDD-HHMM.tar.gz.age`（age 加密，默认产物）** |
+| 明文兜底 | `pb_data-YYYYMMDD-HHMM.tar.gz`，**只有显式 `BACKUP_ALLOW_UNENCRYPTED=1` 才会生成**，仅供本地排障 |
 | 调度 | root crontab 每日 `03:30` |
-| 保留策略 | 最近 **14 天** 滚动删除 |
+| 保留策略 | 最近 **14 天** 滚动删除（同时覆盖 `.tar.gz` 与 `.tar.gz.age`） |
 | 日志 | `/opt/hlydwz-blog/backups/backup.log`（上限 5000 行自动裁剪） |
+| 加解密工具 | `age`（服务器上必须可用，否则脚本 fail-closed 拒绝备份） |
+| 在线快照工具 | 宿主机 `sqlite3`（`.backup`，SQLite Online Backup API） |
 
-### 备份内容
-- `data.db`：PocketBase 主数据库（SQLite，**一致性快照**，由宿主机 `sqlite3 .backup` 在线备份生成，正确处理 WAL）
-- `storage/`：PocketBase 文件上传目录（原样复制）
+### 1.1 备份内容
 
-### 备份方式说明（为何采用此方案）
-- 宿主机已有 `sqlite3`，其 `.backup` 命令使用 SQLite Online Backup API，对 WAL 模式数据库可安全在线备份，**无需停止 PocketBase**，一致性有保证。
-- PB 0.22 容器（Alpine）内**无 sqlite3**，故不采用容器内备份。
-- 备选方案（PB Admin API `POST /api/backups`）需要 super admin 凭证，存在明文凭证落脚本的风险，未采用。
+- `data.db`：PocketBase 主数据库（SQLite，由 `sqlite3 .backup` 生成的**一致性快照**，WAL 已合并，无需停服）。
+- `storage/`：PocketBase 文件上传目录（附件原样复制）。
+- 不包含 `pb_migrations/` 与 `pb_hooks/`（容器内是只读挂载，来自代码仓库，用代码版本还原）。
 
-## 2. 手动执行备份
+### 1.2 备份方式说明
+
+- 宿主机已有 `sqlite3`，`.backup` 使用 SQLite Online Backup API，WAL 模式下可安全在线备份，**无需停止 PocketBase**。
+- PB 0.22 容器（Alpine）内**无 sqlite3**，故不在容器内备份。
+- `POST /api/backups` 需要 super admin 凭证，存在明文凭证落脚本的风险，未采用。
+- **R4 安全加固后默认加密**：包内包含 TOTP 密钥、SMTP 密码、用户邮箱等敏感数据，`age` 加密 + 文件 `600` + 目录 `700`。未配置公钥（`BACKUP_AGE_RECIPIENT`）或未安装 `age` 时，脚本**退出非零并拒绝生成明文备份**——这是预期行为，不是故障。
+
+## 2. 手动执行备份与校验
 
 ```bash
-# 服务器上手动执行（root）
+# 1) 执行备份（服务器 root）
 /opt/hlydwz-blog/scripts/backup-pb-data.sh
-# 校验：退出码 0 且 backup.log 出现 "备份完成"
+echo "exit=$?"
+
+# 2) 退出码必须为 0，日志出现「备份完成」
 tail -5 /opt/hlydwz-blog/backups/backup.log
+
+# 3) 确认产物是 .tar.gz.age（不会出现明文 .tar.gz）
+ls -l --time-style=+%F_%T /opt/hlydwz-blog/backups/pb_data/
+
+# 4) 文件名、权限、age 头部、体积、SHA-256
+PKG="$(ls -t /opt/hlydwz-blog/backups/pb_data/pb_data-*.tar.gz.age | head -1)"
+stat -c '%n mode=%a size=%s bytes' "$PKG"
+head -c 22 "$PKG" | grep -q 'age-encryption.org/v1' && echo "AGE_HEADER_OK"
+sha256sum "$PKG"
 ```
 
-## 3. 恢复步骤
+可解密性抽查（**只读**，不解包到磁盘）：
 
-> **重要**：恢复前请先确认目标 PB 版本与备份来源版本一致（`docker exec blog-pocketbase pocketbase --version`），避免迁移不兼容。
-
-### 3.1 恢复到容器内（常规恢复）
+前置：私钥文件放在服务器 `/root/.age/pb-backup.key`（`600`、`root:root`，**不要放在仓库或备份目录**）；
+公钥以 `BACKUP_AGE_RECIPIENT=age1...` 形式提供给备份脚本（root crontab 顶部设置，或 `/etc/cron.d` 中显式写出）。
+私钥只以文件路径出现在 `age -d -i` 中，绝不内联到命令行、日志或脚本。
 
 ```bash
-# 1) 找到要恢复的备份文件
-ls -lt /opt/hlydwz-blog/backups/pb_data/pb_data-*.tar.gz
-
-# 2) 【必须】停止 PocketBase 容器（SQLite 库被占用时恢复会产生损坏）
-docker stop blog-pocketbase
-
-# 3) 备份当前坏数据（保险）
-mkdir -p /opt/hlydwz-blog/backups/pre-restore-$(date +%Y%m%d-%H%M)
-cp -a /var/lib/docker/volumes/blog_pb_data/_data/. /opt/hlydwz-blog/backups/pre-restore-$(date +%Y%m%d-%H%M)/
-
-# 4) 清空数据卷目录（只清 data，保留目录本身）
-rm -rf /var/lib/docker/volumes/blog_pb_data/_data/*
-#    注：此目录是容器 mount 点，删除内容不影响卷定义
-
-# 5) 解压备份到数据卷
-tar xzf /opt/hlydwz-blog/backups/pb_data/pb_data-20260726-030000.tar.gz \
-  -C /var/lib/docker/volumes/blog_pb_data/_data/
-
-# 6) 权限校正（PocketBase 以非 root 运行，文件归属需一致）
-chown -R 1000:1000 /var/lib/docker/volumes/blog_pb_data/_data 2>/dev/null || true
-
-# 7) 启动容器
-docker start blog-pocketbase
-
-# 8) 验证恢复结果（见第 4 节）
+# 私钥文件必须已 root 放置且权限 600；-i 只传文件路径，密钥内容绝不进入命令行/日志
+ls -l /root/.age/pb-backup.key          # 期望 -rw------- root root
+age -d -i /root/.age/pb-backup.key "$PKG" | tar -tzf - | grep -E '(^|/)data\.db$'
+echo "pipe_status=${PIPESTATUS[*]}"     # 期望 "0 0"
 ```
 
-### 3.2 恢复到本地开发环境（测试/演练）
+### 2.1 明文兜底（仅本地排障，禁止用于生产保留）
 
 ```bash
-# 本机拉取备份（PowerShell，Windows）
-scp -i C:\tmp\blog-ssh\blog_deploy_ed25519 -o IdentitiesOnly=yes \
-  root@47.115.134.238:/opt/hlydwz-blog/backups/pb_data/pb_data-20260726-030000.tar.gz .
-
-# 解压到本地 pb_local 数据目录后启动本地 PB（参照仓库 start-local.bat / docker-compose.local.yml）
-tar xzf pb_data-20260726-030000.tar.gz -C ./pb_local/pb_data/
+BACKUP_ALLOW_UNENCRYPTED=1 /opt/hlydwz-blog/scripts/backup-pb-data.sh
+# 用完后立刻删除明文包，并重新生成加密包
 ```
 
-## 4. 恢复后验证清单
+生产 crontab **不得**设置 `BACKUP_ALLOW_UNENCRYPTED=1`；明文包会让 TOTP 密钥、SMTP 密码裸奔。
 
-- [ ] `docker ps` 显示 `blog-pocketbase` 为 `healthy`
+### 2.2 脚本的可测路径覆盖（不改脚本副本）
+
+脚本的源/目标路径支持同名环境变量覆盖，默认值不变，仅供演练/测试使用：
+
+```bash
+PB_VOLUME_SRC=/path/to/fake/_data BACKUP_ROOT=/path/to/fake/backups \
+  BACKUP_AGE_RECIPIENT="age1..." bash scripts/backup-pb-data.sh
+```
+
+脚本同时有 fail-closed 路径守卫：只接受绝对路径，拒绝 `/`，拒绝备份源位于备份根目录内。
+
+## 3. 恢复原则（先读，再动手）
+
+1. **先解密解包 + 校验，后停库**：解密、解包、`integrity_check` 全部在**独立新目录**完成，全程容器仍在运行、生产卷分毫未动。
+2. **绝不先清空生产卷再解密**：旧文档的 `mv _data _data.old` 后直接 `tar -C _data/`（目录已不存在）会解包失败；若此时启动容器，PB 会在空目录重建库，现场表现为「数据全丢」。
+3. **保留可回滚副本**：旧 `_data` 整体改名为 `_data.pre-restore.<时间戳>`，与加密备份包一起构成两级回滚点；验收通过前不得删除。
+4. **WAL/SHM 不残留**：恢复目录不得出现 `data.db-wal` / `data.db-shm`，否则 SQLite 可能复用旧 WAL 造成数据混乱。
+5. **属主/权限按现网实测**：不硬编码 `1000:1000`。自建镜像 `pocketbase:0.22.48-hlydwz` 的 Dockerfile 没有 `USER` 指令，实际运行用户以现网 `stat` 结果为准，恢复时沿用旧 `_data` 的 uid/gid 与目录 mode。
+6. **私钥只以文件路径传入**：`age -d -i <文件>`，权限 `600`；不要在命令行内联密钥内容，不要 `echo`/`cat` 私钥，不要写进脚本或 crontab。
+7. **`PB_ENCRYPTION_KEY` 必须与备份时一致**：加密的 settings（SMTP 密码、TOTP 等）依赖该 key 解密；key 不一致时数据库完整性正常，但设置类密文不可读。
+8. **版本对齐**：恢复目标必须是 PocketBase **0.22.48**（`docker run` 使用的 `pocketbase:0.22.48-hlydwz`），低版本打开高版本 schema 可能触发迁移或失败。
+
+## 4. 恢复主流程（生产，权威命令）
+
+### 4.1 一键执行块（解密 → 解包到独立目录 → 校验 → 停库交换 → 启动）
+
+> 该代码块由 `tests/recovery/o2-backup-restore-drill.sh` 与 `o2-doc-command-checks.sh` **逐字抽取执行**，
+> 演练已用同一份命令跑通；不要只改文档不改测试（改了两边一起跑）。
+
+<!-- o2:canonical-restore:start -->
+```bash
+set -euo pipefail
+
+# ---- 变量（生产默认值；演练用同名环境变量覆盖，不要改脚本文本）----
+VOL_DIR="${VOL_DIR:-/var/lib/docker/volumes/blog_pb_data}"
+BACKUP_PKG="${BACKUP_PKG:?请先设置 BACKUP_PKG=<备份包>.tar.gz.age}"
+AGE_KEY_FILE="${AGE_KEY_FILE:?请先设置 AGE_KEY_FILE=<age 私钥文件>}"
+STAMP="${STAMP:-$(date +%Y%m%d-%H%M%S)}"
+RESTORE_ROOT="${RESTORE_ROOT:-/opt/hlydwz-blog/restore}"
+RESTORE_DIR="${RESTORE_DIR:-${RESTORE_ROOT}/pb_data-${STAMP}}"
+TARGET_DIR="${VOL_DIR}/_data"
+PRESERVED_DIR="${VOL_DIR}/_data.pre-restore.${STAMP}"
+CONTAINER="${CONTAINER:-blog-pocketbase}"
+READY_WAIT="${READY_WAIT:-5}"
+
+# ---- 0. 预检：只读检查，不碰生产卷 ----
+[ -f "${BACKUP_PKG}" ] || { echo "[ERROR] 备份包不存在: ${BACKUP_PKG}" >&2; exit 1; }
+[ -f "${AGE_KEY_FILE}" ] || { echo "[ERROR] 私钥文件不存在: ${AGE_KEY_FILE}" >&2; exit 1; }
+[ "$(stat -c %a "${AGE_KEY_FILE}")" = "600" ] || { echo "[ERROR] 私钥权限必须为 600" >&2; exit 1; }
+command -v age >/dev/null && command -v sqlite3 >/dev/null || { echo "[ERROR] 缺少 age 或 sqlite3" >&2; exit 1; }
+head -c 22 "${BACKUP_PKG}" | grep -q 'age-encryption.org/v1' || { echo "[ERROR] ${BACKUP_PKG} 不是 age 密文" >&2; exit 1; }
+[ -d "${TARGET_DIR}" ] || { echo "[ERROR] 生产卷目录不存在: ${TARGET_DIR}" >&2; exit 1; }
+
+# ---- 1. 解密到暂存 tar（单独核对 age 退出码；此时容器仍在运行、生产卷未动）----
+umask 077
+mkdir -p "${RESTORE_DIR}"
+STAGE_TAR="${RESTORE_DIR}/pb_data-${STAMP}.tar"
+age -d -i "${AGE_KEY_FILE}" "${BACKUP_PKG}" > "${STAGE_TAR}"
+echo "[OK] age 解密 exit=0（$(stat -c%s "${STAGE_TAR}") bytes）"
+
+# ---- 2. 解包到独立新目录（单独核对 tar 退出码；仍不碰生产卷）----
+tar -xzf "${STAGE_TAR}" -C "${RESTORE_DIR}"
+echo "[OK] tar 解包 exit=0"
+rm -f "${STAGE_TAR}"   # 明文 tar 只做暂存，解包后立即删除
+
+# ---- 3. 校验恢复目录：完整性、无 WAL/SHM、关键文件存在 ----
+RESTORED_DB="${RESTORE_DIR}/data.db"
+[ -s "${RESTORED_DB}" ] || { echo "[ERROR] 恢复目录缺少 data.db" >&2; exit 1; }
+if find "${RESTORE_DIR}" -maxdepth 1 \( -name 'data.db-wal' -o -name 'data.db-shm' \) | grep -q .; then
+    echo "[ERROR] 恢复目录残留 data.db-wal/data.db-shm，先删除再继续" >&2; exit 1
+fi
+INTEGRITY="$(sqlite3 "${RESTORED_DB}" 'PRAGMA integrity_check;')"
+[ "${INTEGRITY}" = "ok" ] || { echo "[ERROR] integrity_check=${INTEGRITY}" >&2; exit 1; }
+[ "$(sqlite3 "${RESTORED_DB}" 'PRAGMA quick_check;')" = "ok" ] || { echo "[ERROR] quick_check 失败" >&2; exit 1; }
+echo "[OK] integrity_check=ok，无 -wal/-shm 残留"
+
+# ---- 4. 停库后安全交换：旧 _data 整体改名保留，重建空 _data 再拷入 ----
+PB_UID="$(stat -c %u "${TARGET_DIR}")"
+PB_GID="$(stat -c %g "${TARGET_DIR}")"
+docker stop "${CONTAINER}"
+if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在: ${PRESERVED_DIR}" >&2; exit 1; fi
+mv "${TARGET_DIR}" "${PRESERVED_DIR}"
+mkdir -p "${TARGET_DIR}"
+cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"
+chown -R "${PB_UID}:${PB_GID}" "${TARGET_DIR}"
+chmod --reference="${PRESERVED_DIR}" "${TARGET_DIR}"
+
+# ---- 5. 启动容器并检查日志（业务验收见 §4.3）----
+docker start "${CONTAINER}"
+sleep "${READY_WAIT}"
+docker ps --filter "name=${CONTAINER}" --format '{{.Status}}'
+docker logs --since 5m "${CONTAINER}" 2>&1 | grep -iE 'error|panic|migration' && echo "[WARN] 日志见上方，需人工确认" || true
+```
+<!-- o2:canonical-restore:end -->
+
+执行方式（生产）：
+
+```bash
+# 把 §4.1 的代码块原样保存为 700 权限脚本（勿手抄），例如：
+#   /opt/hlydwz-blog/scripts/restore-pb-data.sh
+cd /opt/hlydwz-blog
+export BACKUP_PKG=/opt/hlydwz-blog/backups/pb_data/pb_data-20261128-0300.tar.gz.age
+export AGE_KEY_FILE=/root/.age/pb-backup.key
+bash /opt/hlydwz-blog/scripts/restore-pb-data.sh
+```
+
+### 4.2 每一步在证明什么
+
+| 步骤 | 目的 | 失败时的状态 |
+|---|---|---|
+| 0 预检 | 包存在、私钥 600、工具存在、包是 age 密文、卷目录存在 | 生产卷未动，容器仍运行 |
+| 1 `age -d` | 用 `-i` 文件解密，**单独核对 age 退出码** | 生产卷未动；坏包/错私钥在此失败 |
+| 2 `tar -xzf` | **单独核对 tar 退出码**，解包到独立新目录 | 生产卷未动；只剩暂存目录，可删除重来 |
+| 3 校验 | `data.db` 非空、无 `-wal/-shm`、`integrity_check`/`quick_check` 均为 `ok` | 生产卷未动；直接停手排查包 |
+| 4 交换 | 停库 → 旧 `_data` 改名保留 → 重建 `_data` → 拷入 → 属主/权限对齐 | 旧数据在 `_data.pre-restore.<stamp>`，可秒级回滚 |
+| 5 启动 | 启动容器，`docker ps` / 日志初检 | 失败时可回滚到 `_data.pre-restore.<stamp>` |
+
+> 为什么不用 `age -d ... | tar xzf -` 一条管道？管道中 age 失败时 tar 可能已写入部分文件，且退出码要靠 `PIPESTATUS` 才能区分。本手册默认「先解密到暂存 tar，再单独解包」，两个退出码天然分离；`PIPESTATUS` 形式只用于 §2 的只读抽查。
+
+### 4.3 启动后验收（业务层，必须逐项确认）
+
+```bash
+# 1) 表/记录数（宿主机 sqlite3；PB 镜像内不含 sqlite3，不要在 docker exec 里调用）
+sqlite3 /var/lib/docker/volumes/blog_pb_data/_data/data.db 'PRAGMA integrity_check;'
+sqlite3 /var/lib/docker/volumes/blog_pb_data/_data/data.db 'SELECT count(*) FROM posts;'
+
+# 2) 健康检查
+curl -fsS https://hlydwz.com/api/health && echo " HEALTH_OK"
+
+# 3) 指定文章可读（按真实 slug 替换）
+curl -fsS "https://hlydwz.com/api/collections/posts/records?perPage=1&filter=status='published'" | head -c 400; echo
+
+# 4) 附件 SHA-256 与源样本一致（media_assets 非公开，需 super admin token；
+#    token 从文件读取，不要内联到命令行）
+TOKEN="$(cat /root/.pb-admin-token)"
+curl -fsS -H "Authorization: ${TOKEN}" \
+  "https://hlydwz.com/api/files/media_assets/<recordId>/<fileName>" -o /tmp/restored-attachment
+sha256sum /tmp/restored-attachment
+# 与备份记录中的源附件 SHA-256 比对；一致才算通过
+
+# 5) 日志无迁移失败/解密错误
+docker logs --since 10m blog-pocketbase 2>&1 | grep -iE 'error|panic|migration|decrypt' || echo "NO_ERROR_IN_LOG"
+
+# 6) 后台可登录（浏览器，走 SSH 隧道）
+#    ssh -L 18080:127.0.0.1:18080 root@47.115.134.238 → http://localhost:18080/_/
+```
+
+### 4.4 验收通过后的清理（否则保留回滚点）
+
+```bash
+# 1) 至少保留一个完整备份周期（14 天）再删旧目录；先确认新数据已被下一份备份覆盖
+ls -d /var/lib/docker/volumes/blog_pb_data/_data.pre-restore.*
+
+# 2) 确认后才删除；路径必须逐字核对，禁止通配符批量删除
+rm -rf /var/lib/docker/volumes/blog_pb_data/_data.pre-restore.20261128-031500
+
+# 3) 暂存目录同样在验收后删除
+rm -rf /opt/hlydwz-blog/restore/pb_data-20261128-031500
+```
+
+### 4.5 回滚（交换后启动失败 / 验收不通过）
+
+<!-- o2:canonical-rollback:start -->
+```bash
+set -euo pipefail
+VOL_DIR="${VOL_DIR:-/var/lib/docker/volumes/blog_pb_data}"
+STAMP="${STAMP:?填入要回滚的保留目录时间戳，例如 20261128-031500}"
+TARGET_DIR="${VOL_DIR}/_data"
+PRESERVED_DIR="${VOL_DIR}/_data.pre-restore.${STAMP}"
+CONTAINER="${CONTAINER:-blog-pocketbase}"
+
+[ -d "${PRESERVED_DIR}" ] || { echo "[ERROR] 保留目录不存在: ${PRESERVED_DIR}" >&2; exit 1; }
+docker stop "${CONTAINER}"
+rm -rf "${TARGET_DIR}"
+mv "${PRESERVED_DIR}" "${TARGET_DIR}"
+docker start "${CONTAINER}"
+sleep 5
+docker ps --filter "name=${CONTAINER}" --format '{{.Status}}'
+```
+<!-- o2:canonical-rollback:end -->
+
+回滚后按 §4.3 重新验收。**不要**在回滚分支里再叠加第二次解包。
+
+## 5. 负向演练（坏包/错私钥必须在停库前失败）
+
+以下命令不触碰生产卷、可在线执行；期望全部**非零退出**，且 `_data` 与容器状态不变（容器仍在 running）。
+先按 §4.1 导出 `BACKUP_PKG` / `AGE_KEY_FILE`。
+
+```bash
+# 5.1 错误私钥 → age 必须失败（rc=1）
+age-keygen -o /tmp/wrong.key 2>/dev/null
+age -d -i /tmp/wrong.key "$BACKUP_PKG" > /tmp/should-not-exist.tar
+# 期望 stderr: age: error: no identity matched any of the recipients
+# 期望 rc=1，且不会生成可解包内容
+
+# 5.2 截断包 → age 必须失败（rc=1）
+SZ="$(stat -c%s "$BACKUP_PKG")"; head -c $((SZ - 64)) "$BACKUP_PKG" > /tmp/truncated.tar.gz.age
+age -d -i "$AGE_KEY_FILE" /tmp/truncated.tar.gz.age > /tmp/should-not-exist-2.tar
+# 期望 stderr: age: error: failed to decrypt and authenticate payload chunk, file may be corrupted or tampered with
+
+# 5.3 旧文档的错误命令 → 必须失败（证明不能对 .age 直接 tar）
+tar xzf "$BACKUP_PKG" -C /tmp
+# 期望 rc=2: gzip: stdin: not in gzip format
+
+# 5.4 清理临时文件
+rm -f /tmp/wrong.key /tmp/truncated.tar.gz.age /tmp/should-not-exist*.tar
+```
+
+演练实测结果（2026-11-28，合成数据）：错误私钥 `age rc=1`、截断包 `age rc=1`、`tar xzf` 作用于 `.age` 为 `rc=2`；两次失败后目标目录 SHA-256 快照前后完全一致，无半解包残留。
+
+## 6. 恢复后验证清单
+
+- [ ] `_data.pre-restore.<stamp>` 存在且未删除（回滚点）
+- [ ] `docker ps` 显示 `blog-pocketbase` 为 `Up ... (healthy)`
+- [ ] `PRAGMA integrity_check` 返回 `ok`；恢复目录无 `data.db-wal`/`data.db-shm`
 - [ ] 后台可登录：`https://hlydwz.com/_/`（用备份时的 super admin 凭证）
-- [ ] 抽查文章列表、评论、统计接口返回正常（`curl https://hlydwz.com/api/health` 返回 200）
-- [ ] `storage/` 内图片可访问（备份文件上传目录）
-- [ ] 查看 PB 日志无迁移失败：`docker logs blog-pocketbase --since 10m | grep -iE 'error|migration'`
+- [ ] `/api/health` 返回 200
+- [ ] 指定已发布文章可通过 `/api/collections/posts/records` 读到，标题/正文正确
+- [ ] 至少一份 `storage/` 附件经 `/api/files/...` 下载后 SHA-256 与源样本一致
+- [ ] `docker logs` 无 migration / decrypt / panic 错误
+- [ ] `_data` 属主/权限与旧目录一致（`stat -c '%u:%g %a'` 对比）
 
-## 5. 注意事项
+## 7. 隔离恢复演练记录（2026-11-28，合成数据）
 
-1. **恢复前必须停止容器**：SQLite 在 WAL 模式下被占用时写入会失败，切勿热恢复。
-2. **版本核对**：PB 升级后 `data.db` 可能已迁移到新 schema，用旧备份恢复到新版本前先测试（本地演练），必要时先跑迁移。
-3. **凭证一致性**：备份包含 TOTP 密钥、SMTP 密码等加密数据，`PB_ENCRYPTION_KEY`（`.env`）**必须与备份时的值一致**，否则恢复后加密数据无法解密。
-4. **权限敏感**：备份文件含敏感数据，保持 `600` 权限；备份目录 `700`。
-5. **恢复前先备份坏数据**（3.1 第 3 步），恢复失败可回退。
-6. **不要同时恢复多个时间点**：只选一个备份作为权威恢复源。
+> **这不是生产演练**：数据为合成夹具，未接触生产卷、生产私钥、线上主机；数字不可外推。
 
-## 6. 故障排查
+| 项 | 实测值 |
+|---|---|
+| 演练日期 | 2026-11-28（Asia/Shanghai） |
+| 数据来源 | PocketBase **0.22.48** 隔离实例 + 仓库真实 `pb_migrations`（52 个集合），API 写入 1 篇演练文章 + 1 个附件 |
+| 源 posts 记录数 | 1 |
+| 源附件 SHA-256 | `2f178596b051d91a74100766935011fb6da271f190bafe23fad72c61c68f6483`（111 bytes） |
+| 备份包 | `pb_data-20261128-0843.tar.gz.age` |
+| 包体积 / SHA-256 | `56641 bytes` / `93f7bfb179d95162ccaae026ce2c5f30c6a46fdd55128d9e6d77acb63ded2ebb`（同一次运行；重复运行因 PB 随机 ID/时间戳会略有差异，实测 55.3–55.4 KiB / 56641–56693 bytes） |
+| 工具版本 | age **v1.3.2** / sqlite3 **3.54.1** / PocketBase **0.22.48** |
+| RTO（解密解包 + 交换 + 启动 PB + API 校验） | **605 ms**（canonical 恢复块 70 ms + 启动 PB 并 API 校验 535 ms；重复运行 605–638 ms） |
+| 校验结果 | **40/40** 检查通过（`bash tests/recovery/o2-backup-restore-drill.sh`） |
+| 负向 | 错误私钥 `age rc=1`、截断包 `age rc=1`、对 `.age` 直接 `tar xzf` 为 `rc=2`；目标卷 SHA-256 快照前后一致 |
+
+复跑命令：
+
+```bash
+# 工具自动下载到临时目录（或 O2_TOOLS_DIR 复用已有工具）
+bash tests/recovery/o2-backup-restore-drill.sh
+bash tests/recovery/o2-doc-command-checks.sh
+bash tests/recovery/o2-backup-script-contract.test.sh
+```
+
+## 8. 故障排查
 
 | 症状 | 排查 |
 |---|---|
-| 备份脚本退出非零 | 查看 `backup.log` 末尾 `[ERROR]` 行 |
-| 备份包缺 data.db | 脚本已内置检查，失败会自动删除坏包；检查卷路径是否正确 |
-| 恢复后 PB 起不来 | `docker logs blog-pocketbase --tail 50`；多半是权限或版本问题 |
-| 恢复后数据不完整 | 确认解压覆盖了 `data.db` 与 `storage/`，且未残留旧的 `data.db-wal`（恢复前应删除） |
+| 备份脚本退出非零 | `tail -5 /opt/hlydwz-blog/backups/backup.log` 找 `[ERROR]`；常见：未装 `age`、未设 `BACKUP_AGE_RECIPIENT`、卷路径不存在、磁盘满 |
+| 日志出现「拒绝生成明文备份」 | 预期 fail-closed：安装 age 并配置公钥；不要用 `BACKUP_ALLOW_UNENCRYPTED=1` 绕过生产 |
+| `age -d` 报 `no identity matched` | 私钥与备份包公钥不匹配：确认用了备份当时的私钥 |
+| `age -d` 报 `failed to decrypt and authenticate` | 包被截断/损坏：换一份备份；先 `sha256sum` 比对归档记录 |
+| `tar` 报 `not in gzip format` | 对 `.age` 直接用了 `tar`：先 `age -d` |
+| 恢复后 PB 起不来 | `docker logs blog-pocketbase --tail 50`；多为属主/权限或版本不匹配；按 §4.5 回滚 |
+| 恢复后加密设置为空/不可用 | `PB_ENCRYPTION_KEY` 与备份时不一致；用原 key 重启 |
+| 恢复后数据「少了」 | 检查是否读到了旧 `_data.pre-restore.*`（容器挂了旧卷）；`docker inspect` 确认挂载 |
 
-> 残留的 `data.db-wal`/`data.db-shm` 可能被 SQLite 复用导致数据混乱，恢复时若目标目录存在这两个文件务必一并删除。
+## 9. 本次演练未覆盖 / 不可声称已验证
+
+1. **容器 entrypoint 未验证**：演练用官方 0.22.48 release 二进制以回环进程运行，未验证 `pocketbase:0.22.48-hlydwz` 镜像的 entrypoint（`--dir=/pb_data --hooksDir=/pb_hooks`）与 `/pb_migrations` 只读挂载。
+2. **`PB_ENCRYPTION_KEY` 未验证**：合成数据不含加密 settings，未做「key 不一致导致设置不可解密」实验。
+3. **生产容量/RTO 未验证**：RTO 来自 ~55 KB 合成数据，生产 `data.db` 与 `storage/` 体积未测；按 `du -sh _data` 预留 ≥ 2 倍磁盘。
+4. **未在 Docker volume 上做真实交换**：仅验证「先解包到新目录 → 校验 → 交换」的可离线路径，未验证 `docker stop/start` 与卷挂载的真实时序。
+5. **上游制品签名未验证**：age/PocketBase release 未提供 sha256sums，仅记录下载物 SHA-256。
+6. 生产存量备份**是否已安装 age** 未核实；上线前先按 §2 手动跑一次并确认产物为 `.tar.gz.age`。
