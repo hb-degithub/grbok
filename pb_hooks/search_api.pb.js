@@ -21,6 +21,33 @@
  * 对 `\ % _ "` 逐字符前置反斜杠，既阻止 LIKE 通配，也阻止提前闭合 filter 字符串。
  * 模式尾部恒为 `%`，fexpr 的引号扫描不会把结尾引号误判为已转义。
  * 中文/英文正常搜索语义不变（`搜索` 仍按子串命中）。
+ *
+ * 2026-11-28 R3 修复：相关性分级必须在 limit 截取**之前**完成。
+ * 旧实现先按 `-published_at` 取 limit 条候选再在候选内打分，导致：
+ *   - 标题精确命中的旧文章根本进不了候选集（12 篇更新的正文命中就能占满 limit=10）；
+ *   - 标题精确与标题包含同分，排序只剩发布时间，精确反而排在包含之后；
+ *   - 同发布时间同分时顺序随 DAO 返回顺序漂移；
+ *   - `total` 统计的是被截断的候选数（limit=10 时 11，真实命中 15）。
+ *
+ * R3 契约（响应字段与 URL 不变：`{ query, results, total }`）：
+ *   1. 分级（先分级、后截取）：
+ *        标题精确命中 > 标题包含 > 摘要包含 > 正文包含
+ *      同级稳定排序：`published_at DESC, id DESC`。
+ *      实现为按级分批查询（DAO `findRecordsByFilter`，排序 `-published_at,-id`），
+ *      按 id 去重后逐级拼接，最后才按 limit 截取；每一级最多取 limit 条即可保证
+ *      前 limit 条正确（更高一级的条数已达到/超过 limit 时直接停止更低级查询）。
+ *      选择分批查而不是全表 `CASE` 排序，是为了避免在无索引的 content LIKE 上
+ *      叠加全表排序；若后续实测确有需要再评估 FTS5（不在本次范围）。
+ *   2. 草稿过滤：所有文章查询固定 `status = "published"`，draft/archived 永不出现。
+ *   3. 标签槽位（可测规则）：标签排在**全部匹配文章之后**，按 `-created,-id` 稳定排序，
+ *      最多 5 条，并且只占用剩余 limit 名额（文章已占满 limit 时结果中没有标签）。
+ *   4. `total` = 完整匹配数（匹配的发布态文章 + 匹配标签），不是截断后的候选数；
+ *      limit 只影响 `results`，不影响 `total`。计数走 `$app.dao().db()` 参数化查询
+ *      （`LIKE {:pattern} ESCAPE '\'`），模式同样来自 `escapeLikeLiteral`。
+ *   5. 摘要分级只看 `excerpt` 字段；excerpt 为空时不会因“正文前 200 字”被算作摘要命中，
+ *      命中正文就按正文分级（与查询过滤口径一致）。
+ *   6. 标题精确 = 去首尾空白后大小写不敏感相等；DB 层用 `title = {:exactTitle}` 精确匹配，
+ *      标题包含批次里若出现大小写不同的等值标题，会在 JS 层提升为精确级。
  */
 
 routerAdd('GET', '/api/search', (c) => {
@@ -28,15 +55,24 @@ routerAdd('GET', '/api/search', (c) => {
     // JSVM 的 routerAdd 回调按源码在请求级 runtime 重新 eval，文件作用域的
     // 常量/函数对回调不可见（项目已知陷阱），因此全部定义在回调内部。
     const MAX_QUERY_LENGTH = 100;
+    const MIN_QUERY_LENGTH = 2;
+    const MAX_TAG_RESULTS = 5;
     const query = c.queryParam('q') || '';
     const parsedLimit = parseInt(c.queryParam('limit') || '10', 10);
     const limit = Number.isFinite(parsedLimit) ? Math.max(1, Math.min(parsedLimit, 50)) : 10;
 
-    if (!query || query.trim().length < 2) {
-      return c.json(200, { results: [], total: 0 });
+    const trimmedQuery = query.trim();
+    if (!trimmedQuery || trimmedQuery.length < MIN_QUERY_LENGTH) {
+      // 短查询（空 / 1 字符）直接空结果；仍返回 query 字段，与正常响应结构一致。
+      return c.json(200, {
+        results: [],
+        total: 0,
+        query: trimmedQuery.slice(0, MAX_QUERY_LENGTH),
+      });
     }
 
-    const searchTerm = query.trim().slice(0, MAX_QUERY_LENGTH);
+    const searchTerm = trimmedQuery.slice(0, MAX_QUERY_LENGTH);
+    const normalizedTerm = searchTerm.toLowerCase();
 
     function escapeLikeLiteral(value) {
       let out = '';
@@ -49,79 +85,140 @@ routerAdd('GET', '/api/search', (c) => {
     }
     // 两端自带 %：fexpr 视为完整 LIKE 模式，不再自动包裹/转义。
     const termLiteral = '"%' + escapeLikeLiteral(searchTerm) + '%"';
+    // 原始计数 SQL 的参数化模式：与 termLiteral 同一转义函数，仅去掉外层引号。
+    const likePattern = '%' + escapeLikeLiteral(searchTerm) + '%';
 
-    const results = [];
+    const dao = $app.dao();
+    const POST_SORT = '-published_at,-id';
+    const TIER_SCORE = { exact: 20, title: 10, excerpt: 5, content: 1 };
 
-    // 搜索文章（标题、内容、摘要）
+    const tiers = { exact: [], title: [], excerpt: [], content: [] };
+    const seen = {};
+    let collected = 0;
+
+    function makePostItem(post, tierKey) {
+      const title = post.getString('title');
+      const content = post.getString('content');
+      const rawExcerpt = post.getString('excerpt') || content.slice(0, 200);
+      return {
+        type: 'post',
+        id: post.getString('id'),
+        title: title,
+        url: '/posts/' + post.getString('slug'),
+        excerpt: rawExcerpt.slice(0, 150) + (rawExcerpt.length > 150 ? '...' : ''),
+        score: TIER_SCORE[tierKey],
+        published_at: post.getString('published_at'),
+      };
+    }
+
+    // 按级分批取候选：每级最多取 limit 条；已凑满 limit 条时停止更低级查询。
+    // promoteExact 用于把标题包含批次里“去空白后大小写不敏感等值”的标题提升为精确级。
+    function takeTier(filter, params, tierKey, promoteExact) {
+      if (collected >= limit) return;
+      const posts = dao.findRecordsByFilter('posts', filter, POST_SORT, limit, 0, params);
+      for (let i = 0; i < posts.length; i++) {
+        const post = posts[i];
+        const id = post.getString('id');
+        if (seen[id]) continue;
+        seen[id] = true;
+        let key = tierKey;
+        if (promoteExact && post.getString('title').trim().toLowerCase() === normalizedTerm) {
+          key = 'exact';
+        }
+        tiers[key].push(makePostItem(post, key));
+        collected += 1;
+      }
+    }
+
     try {
-      const postsFilter = 'status="published" && (title~' + termLiteral +
-        ' || content~' + termLiteral + ' || excerpt~' + termLiteral + ')';
-      const posts = $app.dao().findRecordsByFilter(
-        'posts',
-        postsFilter,
-        '-published_at',
-        limit,
-        0,
-        {}
-      );
-
-      posts.forEach((post) => {
-        const title = post.getString('title');
-        const content = post.getString('content');
-        const excerpt = post.getString('excerpt') || content.slice(0, 200);
-
-        // 简单的相关性评分：标题匹配 > 摘要匹配 > 内容匹配
-        let score = 0;
-        if (title.toLowerCase().includes(searchTerm.toLowerCase())) score += 10;
-        if (excerpt.toLowerCase().includes(searchTerm.toLowerCase())) score += 5;
-        if (content.toLowerCase().includes(searchTerm.toLowerCase())) score += 1;
-
-        results.push({
-          type: 'post',
-          id: post.getString('id'),
-          title: title,
-          url: `/posts/${post.getString('slug')}`,
-          excerpt: excerpt.slice(0, 150) + (excerpt.length > 150 ? '...' : ''),
-          score: score,
-          published_at: post.getString('published_at'),
-        });
-      });
+      // 1) 标题精确（DB 层精确匹配，不受标题包含候选上限影响）
+      takeTier('status="published" && title = {:exactTitle}', { exactTitle: searchTerm }, 'exact', false);
+      // 2) 标题包含
+      takeTier('status="published" && title~' + termLiteral, {}, 'title', true);
+      // 3) 摘要包含（只认 excerpt 字段）
+      takeTier('status="published" && excerpt~' + termLiteral, {}, 'excerpt', false);
+      // 4) 正文包含
+      takeTier('status="published" && content~' + termLiteral, {}, 'content', false);
     } catch (e) {
       console.error('搜索文章失败:', e);
     }
 
-    // 搜索标签（名称、描述）
-    try {
-      const tagsFilter = 'name~' + termLiteral + ' || description~' + termLiteral;
-      const tags = $app.dao().findRecordsByFilter(
-        'tags',
-        tagsFilter,
-        '-created',
-        5,
-        0,
-        {}
-      );
+    // 同一级内再按 published_at DESC, id DESC 兜底排序（JSVM 字符串比较，不依赖 locale）。
+    function compareItems(a, b) {
+      const pa = a.published_at || '';
+      const pb = b.published_at || '';
+      if (pa !== pb) return pa < pb ? 1 : -1;
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? 1 : -1;
+    }
+    tiers.exact.sort(compareItems);
+    tiers.title.sort(compareItems);
+    tiers.excerpt.sort(compareItems);
+    tiers.content.sort(compareItems);
 
-      tags.forEach((tag) => {
-        results.push({
-          type: 'tag',
-          id: tag.getString('id'),
-          title: `标签: ${tag.getString('name')}`,
-          url: `/tags/${tag.getString('slug')}`,
-          excerpt: tag.getString('description') || '查看相关文章',
-          score: 3,
-        });
-      });
-    } catch (e) {
-      console.error('搜索标签失败:', e);
+    const results = [];
+    const tierOrder = ['exact', 'title', 'excerpt', 'content'];
+    for (let t = 0; t < tierOrder.length; t++) {
+      const list = tiers[tierOrder[t]];
+      for (let i = 0; i < list.length; i++) {
+        if (results.length >= limit) break;
+        results.push(list[i]);
+      }
     }
 
-    // 按相关性评分排序
-    results.sort((a, b) => b.score - a.score);
+    // 标签槽位：排在全部匹配文章之后，最多 5 条，只占剩余 limit 名额。
+    const remaining = limit - results.length;
+    if (remaining > 0) {
+      try {
+        const tagsFilter = 'name~' + termLiteral + ' || description~' + termLiteral;
+        const tags = dao.findRecordsByFilter(
+          'tags',
+          tagsFilter,
+          '-created,-id',
+          Math.min(MAX_TAG_RESULTS, remaining),
+          0,
+          {}
+        );
+
+        for (let i = 0; i < tags.length; i++) {
+          const tag = tags[i];
+          results.push({
+            type: 'tag',
+            id: tag.getString('id'),
+            title: '标签: ' + tag.getString('name'),
+            url: '/tags/' + tag.getString('slug'),
+            excerpt: tag.getString('description') || '查看相关文章',
+            score: 3,
+          });
+        }
+      } catch (e) {
+        console.error('搜索标签失败:', e);
+      }
+    }
+
+    // total 必须是完整匹配数，不能用被 limit 截断的候选数。
+    // 参数化 LIKE + ESCAPE：模式来自同一 escapeLikeLiteral，不做任何 SQL 拼接。
+    let total = 0;
+    try {
+      const countRows = arrayOf(new DynamicModel({ posts: 0, tags: 0 }));
+      dao.db().newQuery(
+        'SELECT'
+        + " (SELECT COUNT(*) FROM posts p WHERE p.status = 'published'"
+        + "   AND (p.title LIKE {:pattern} ESCAPE '\\'"
+        + "     OR p.excerpt LIKE {:pattern} ESCAPE '\\'"
+        + "     OR p.content LIKE {:pattern} ESCAPE '\\')) AS posts,"
+        + " (SELECT COUNT(*) FROM tags t WHERE t.name LIKE {:pattern} ESCAPE '\\'"
+        + "   OR t.description LIKE {:pattern} ESCAPE '\\') AS tags"
+      ).bind({ pattern: likePattern }).all(countRows);
+      total = Number(countRows[0].posts || 0) + Number(countRows[0].tags || 0);
+    } catch (e) {
+      console.error('搜索计数失败:', e);
+      total = results.length;
+    }
 
     return c.json(200, {
-      results: results.slice(0, limit),
-      total: results.length,
+      results: results,
+      total: total,
       query: searchTerm,
     });
   } catch (error) {

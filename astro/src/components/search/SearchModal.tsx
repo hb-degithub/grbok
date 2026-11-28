@@ -15,6 +15,8 @@ interface SearchResult {
 }
 
 const LISTBOX_ID = 'search-listbox';
+/** 与服务端 /api/search 一致：少于 2 个字符不发起请求，直接提示。 */
+const MIN_QUERY_LENGTH = 2;
 
 /** 从 URL 提取可读的路径片段作为面包屑 */
 function urlToBreadcrumb(url: string): string {
@@ -82,6 +84,10 @@ export default function SearchModal() {
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const previousActiveElement = useRef<HTMLElement | null>(null);
+  // 搜索竞态防护：请求序号 + AbortController。
+  // 关键词变更 / 清空 / 关闭弹窗时，旧请求必须失效，避免慢响应覆盖新结果。
+  const searchSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const openSearch = () => setIsOpen(true);
@@ -103,9 +109,15 @@ export default function SearchModal() {
 
   useEffect(() => {
     if (!isOpen) {
+      // 关闭时立即让在途请求失效，避免关闭后旧响应回写 state。
+      searchSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
       setQuery('');
       setResults([]);
       setSelectedIndex(0);
+      setIsLoading(false);
+      setLoadError(false);
       previousActiveElement.current?.focus({ preventScroll: true });
       return;
     }
@@ -126,37 +138,52 @@ export default function SearchModal() {
     };
   }, [isOpen]);
 
-  // 搜索竞态防护：请求序号比对，丢弃过期响应
-  const searchSeqRef = useRef(0);
-
+  // 搜索竞态防护：请求序号比对 + AbortController，丢弃过期响应
   useEffect(() => {
-    if (!query.trim()) {
+    const trimmed = query.trim();
+
+    // 与服务端 /api/search 的最小长度对齐：不足 2 字符不发请求，给出明确提示。
+    if (trimmed.length < MIN_QUERY_LENGTH) {
+      searchSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
       setResults([]);
+      setSelectedIndex(0);
+      setIsLoading(false);
+      setLoadError(false);
       return;
     }
 
     const timer = window.setTimeout(async () => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
       const seq = ++searchSeqRef.current;
       setIsLoading(true);
       setLoadError(false);
       try {
-        const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&limit=10`);
+        const response = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}&limit=10`, {
+          signal: controller.signal,
+        });
         if (!response.ok) throw new Error('Search failed');
         const data = await response.json();
-        if (seq !== searchSeqRef.current) return; // 已有更新的请求，丢弃过期结果
-        setResults(data.results || []);
+        if (controller.signal.aborted || seq !== searchSeqRef.current) return; // 已有更新的请求，丢弃过期结果
+        setResults(Array.isArray(data.results) ? data.results : []);
         setSelectedIndex(0);
       } catch (error) {
-        if (seq === searchSeqRef.current) {
-          console.error('搜索失败:', error);
-          setLoadError(true);
-        }
+        if (controller.signal.aborted || seq !== searchSeqRef.current) return;
+        console.error('搜索失败:', error);
+        setLoadError(true);
       } finally {
-        if (seq === searchSeqRef.current) setIsLoading(false);
+        if (!controller.signal.aborted && seq === searchSeqRef.current) setIsLoading(false);
       }
     }, 250);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, [query]);
 
   useEffect(() => {
@@ -170,10 +197,12 @@ export default function SearchModal() {
       switch (event.key) {
         case 'ArrowDown':
           event.preventDefault();
+          if (results.length === 0) break;
           setSelectedIndex((value) => Math.min(value + 1, results.length - 1));
           break;
         case 'ArrowUp':
           event.preventDefault();
+          if (results.length === 0) break;
           setSelectedIndex((value) => Math.max(value - 1, 0));
           break;
         case 'Enter':
@@ -189,15 +218,20 @@ export default function SearchModal() {
   );
 
   const activeOptionId = results[selectedIndex] ? `search-option-${selectedIndex}` : undefined;
+  const trimmedQuery = query.trim();
+  const isQueryTooShort = trimmedQuery.length > 0 && trimmedQuery.length < MIN_QUERY_LENGTH;
+  const hasEnoughQuery = trimmedQuery.length >= MIN_QUERY_LENGTH;
   const statusText = loadError
     ? '搜索索引暂时不可用'
-    : isLoading
-      ? '正在搜索'
-      : query && results.length === 0
-        ? '未找到相关结果'
-        : results.length > 0
-          ? `找到 ${results.length} 条结果`
-          : '';
+    : isQueryTooShort
+      ? `至少输入 ${MIN_QUERY_LENGTH} 个字符`
+      : isLoading
+        ? '正在搜索'
+        : hasEnoughQuery && results.length === 0
+          ? '未找到相关结果'
+          : results.length > 0
+            ? `找到 ${results.length} 条结果`
+            : '';
 
   return (
     <AnimatePresence>
@@ -289,21 +323,33 @@ export default function SearchModal() {
                 />
               )}
 
-              {!loadError && isLoading && query && <SearchSkeleton />}
+              {!loadError && isLoading && hasEnoughQuery && <SearchSkeleton />}
 
-              {!loadError && !isLoading && results.length === 0 && query && (
+              {!loadError && !isLoading && isQueryTooShort && (
                 <EmptyState
                   icon={
                     <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
                   }
-                  title={`没有找到与「${query}」相关的内容`}
+                  title={`至少输入 ${MIN_QUERY_LENGTH} 个字符`}
+                  hint="输入更完整的关键词后再搜索。"
+                />
+              )}
+
+              {!loadError && !isLoading && results.length === 0 && hasEnoughQuery && (
+                <EmptyState
+                  icon={
+                    <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                    </svg>
+                  }
+                  title={`没有找到与「${trimmedQuery}」相关的内容`}
                   hint="试试更短的关键词，或检查拼写。"
                 />
               )}
 
-              {!loadError && results.length === 0 && !query && (
+              {!loadError && results.length === 0 && !trimmedQuery && (
                 <EmptyState
                   icon={
                     <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
