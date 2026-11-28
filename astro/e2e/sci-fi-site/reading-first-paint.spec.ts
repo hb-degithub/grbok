@@ -18,6 +18,17 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { installStorage } from './fixtures';
 
+/**
+ * 本文件需要「真实已发布文章」的 SSR 夹具。主套件（playwright.config.ts）故意把
+ * SSR 的 PB 指向不监听端口，只覆盖 404 分支；在那里跑本文件只会拿到 404，
+ * 属于环境缺失而非产品回归。因此只有专属配置会在进程内设置 R1_FIRST_PAINT=1，
+ * 主套件下整文件跳过，不做假失败。
+ */
+test.skip(
+  process.env.R1_FIRST_PAINT !== '1',
+  'R1 首帧用例仅由 e2e/sci-fi-site/playwright.reading-first-paint.config.ts 运行（需要已发布文章夹具）',
+);
+
 interface FixtureDataset {
   author: { id: string; name: string; avatar: string };
   publishedPost: {

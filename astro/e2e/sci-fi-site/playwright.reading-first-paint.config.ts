@@ -25,6 +25,11 @@ const PB_PORT = Number(process.env.R1_FIXTURE_PORT ?? 8198);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const PB_URL = `http://127.0.0.1:${PB_PORT}`;
 
+// 告诉 reading-first-paint.spec.ts「本次由专属配置运行」。
+// 主套件不设置该变量，于是同一份 spec 在主套件下整体跳过，不会把
+// 「主套件 PB 不可达」误报成 R1 回归。
+process.env.R1_FIRST_PAINT = '1';
+
 export default defineConfig({
   testDir: SITE_DIR,
   testMatch: /reading-first-paint\.spec\.ts/,
