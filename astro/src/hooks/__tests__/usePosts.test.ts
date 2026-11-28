@@ -127,7 +127,7 @@ describe('usePosts · 失败可重试', () => {
     expect(fake.postsGetList).toHaveBeenLastCalledWith(
       3,
       12,
-      expect.objectContaining({ sort: '-published_at' }),
+      expect.objectContaining({ sort: '-published_at,-id' }),
     );
     expect(result.current.totalPages).toBe(4);
   });
@@ -158,6 +158,42 @@ describe('usePosts · 失败可重试', () => {
     expect(result.current.posts[0]?.id).toBe('page-2');
     expect(result.current.loading).toBe(false);
     expect(result.current.error).toBeNull();
+  });
+});
+
+describe('usePosts · SSR 快照复用（R2）', () => {
+  it('enabled=false 时首次 effect 不发请求，也不保持加载态', async () => {
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => usePosts(2, 12, undefined, { enabled }),
+      { initialProps: { enabled: false } },
+    );
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(fake.postsGetList).not.toHaveBeenCalled();
+    expect(result.current.error).toBeNull();
+
+    let resolveFetch: ((value: ListResult) => void) | undefined;
+    fake.postsGetList.mockImplementationOnce(
+      () => new Promise<ListResult>((resolve) => { resolveFetch = resolve; }),
+    );
+    rerender({ enabled: true });
+
+    // 翻回 enabled 的同一帧就必须是加载态：不能先闪一帧「暂无文章」再变骨架。
+    expect(result.current.loading).toBe(true);
+    expect(fake.postsGetList).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFetch?.(list([post('page-2')], 3));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(result.current.posts[0]?.id).toBe('page-2'));
+    expect(result.current.loading).toBe(false);
+    expect(fake.postsGetList).toHaveBeenLastCalledWith(
+      2,
+      12,
+      expect.objectContaining({ sort: '-published_at,-id' }),
+    );
   });
 });
 
@@ -212,7 +248,7 @@ describe('usePosts · 标签筛选仍走 post_tags 关系', () => {
     expect(perPage).toBe(12);
     expect(options.filter).toContain('status = "published"');
     expect(options.filter).toContain('p1,p2');
-    expect(options.sort).toBe('-published_at');
+    expect(options.sort).toBe('-published_at,-id');
     expect(options.expand).toBe('author');
   });
 });

@@ -3,19 +3,22 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import React from 'react';
 
 import type { Post } from '../../types/pocketbase';
+import { buildFeedQueryKey, type InitialPostFeed, type PostFeedItem } from '../../lib/posts-feed';
 
 /**
  * PostList 回归测试：阅读页的「编号行 + 细线分隔 + 可分享页码」。
  *
- * 锁定的行为契约：
+ * R2 之后锁定的行为契约：
  *   - 加载中 / 加载失败 / 空列表三态仍存在，且语义角色不变（status / alert）；
  *   - 失败态的重试按钮触发 usePosts 的真实重新取数（不再整页 reload）；
- *   - 每篇文章仍然来自 usePosts，不在本地造数据；
- *   - 序号跨分页连续（第 2 页从 perPage+1 开始），便于当索引用；
- *   - 分页按钮保留 aria-label / aria-current，点击切换页码并重新取数；
- *   - 阅读页开启 syncPageQuery 时，页码通过 history.replaceState 写回 ?page=；
- *     回到第 1 页移除参数；未开启（首页嵌入列表）时不改写 URL；
- *   - initialPage 决定首屏取数页码，非法值收敛到 1，越界页码收敛到最后一页。
+ *   - 每篇文章仍来自 SSR 快照或 usePosts，不在本地造数据；
+ *   - 有 `initialFeed` 且 queryKey 一致时首帧直接渲染文章，usePosts 以
+ *     `enabled: false` 启动（水合零重复请求）；queryKey 不一致才取数；
+ *   - 独立列表页（syncPageQuery）的分页是真实 `<a href="?page=N">`，点击由岛
+ *     接管并 replaceState 同步 URL；首页嵌入列表仍是按钮，不改 URL；
+ *   - 页码窗口有限：首尾页 + 当前页 ±2，中间省略；
+ *   - 越界页明确提示并给回第 1 页的链接，不静默夹到最后一页；
+ *   - SSR 取数失败（initialFeed.error）显示 role="alert" + 重试，且不渲染文章。
  */
 
 const { mockUsePosts } = vi.hoisted(() => ({ mockUsePosts: vi.fn() }));
@@ -24,7 +27,6 @@ vi.mock('../../hooks/usePocketBase', () => ({
   usePosts: mockUsePosts,
 }));
 
-// 列表不再按断点切换布局；仍 mock 掉，避免 jsdom 缺少 matchMedia 的噪声。
 vi.mock('../../hooks/useBreakpoint', () => ({
   default: () => ({
     isMobile: false,
@@ -60,6 +62,37 @@ function postsForPage(page: number, count = 12): Post[] {
   return Array.from({ length: count }, (_, i) => makePost(page, i));
 }
 
+function feedItem(page: number, index: number, contentLength = 300): PostFeedItem {
+  const { content: _content, ...rest } = makePost(page, index);
+  return { ...rest, contentLength };
+}
+
+function feedFor(
+  options: {
+    page?: number;
+    count?: number;
+    totalPages?: number;
+    perPage?: number;
+    tagSlug?: string;
+    error?: string;
+    contentLength?: number;
+  } = {},
+): InitialPostFeed {
+  const page = options.page ?? 1;
+  const perPage = options.perPage ?? 12;
+  const count = options.count ?? perPage;
+  return {
+    items: Array.from({ length: count }, (_, index) => feedItem(page, index, options.contentLength)),
+    page,
+    perPage,
+    totalPages: options.totalPages ?? 3,
+    totalItems: (options.totalPages ?? 3) * perPage,
+    tagSlug: options.tagSlug,
+    queryKey: buildFeedQueryKey(page, perPage, options.tagSlug),
+    error: options.error,
+  };
+}
+
 function mockState(state: {
   posts?: Post[];
   loading?: boolean;
@@ -76,10 +109,16 @@ function mockState(state: {
   } as unknown as ReturnType<typeof mockUsePosts>);
 }
 
+function lastUsePostsOptions() {
+  const lastCall = usePostsMock.mock.calls.at(-1);
+  return (lastCall?.[3] ?? {}) as { enabled?: boolean };
+}
+
 describe('PostList（编号行列表）', () => {
   beforeEach(() => {
     cleanup();
     usePostsMock.mockReset();
+    mockState({});
     window.history.replaceState(null, '', '/');
   });
 
@@ -95,6 +134,7 @@ describe('PostList（编号行列表）', () => {
     const status = screen.getByRole('status');
     expect(status.getAttribute('aria-label')).toBe('加载中');
     expect(status.textContent).toContain('正在加载文章');
+    expect(lastUsePostsOptions()).toEqual({ enabled: true });
   });
 
   it('加载失败：保留 alert 语义；重试按钮触发真实重新取数而不是整页 reload', () => {
@@ -124,11 +164,12 @@ describe('PostList（编号行列表）', () => {
     });
   });
 
-  it('空列表：保留空态文案', () => {
+  it('空列表：保留空态文案（与越界 / 故障区分）', () => {
     mockState({ posts: [] });
     render(<PostList perPage={12} />);
 
     expect(screen.getByText('暂无文章')).toBeTruthy();
+    expect(screen.queryByText(/越界/)).toBeNull();
   });
 
   it('渲染 usePosts 返回的全部文章，序号从 01 开始', () => {
@@ -141,94 +182,137 @@ describe('PostList（编号行列表）', () => {
     expect(screen.getByText('第 1 页第 12 篇')).toBeTruthy();
   });
 
-  it('分页：页码按钮可访问，当前页带 aria-current', () => {
-    mockState({ posts: postsForPage(1), totalPages: 3 });
-    render(<PostList perPage={12} />);
-
-    const nav = screen.getByRole('navigation', { name: '文章分页' });
-    expect(nav).toBeTruthy();
-
-    const pageButtons = screen.getAllByRole('button', { name: /^第 \d+ 页$/ });
-    expect(pageButtons).toHaveLength(3);
-    expect(pageButtons[0].getAttribute('aria-current')).toBe('page');
-    expect(pageButtons[1].getAttribute('aria-current')).toBeNull();
-  });
-
-  it('切换分页：重新按新页码取数，且编号跨页连续', () => {
-    usePostsMock.mockImplementation(((page: number) => ({
-      posts: postsForPage(page),
-      loading: false,
-      error: null,
-      totalPages: 3,
-      retry: vi.fn(),
-    })) as unknown as typeof mockUsePosts);
-
-    render(<PostList perPage={12} />);
-    expect(screen.getByText('01')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '第 2 页' }));
-
-    expect(usePostsMock).toHaveBeenLastCalledWith(2, 12, undefined);
-    expect(screen.getByText('13')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '第 2 页' }).getAttribute('aria-current')).toBe('page');
-  });
-
-  it('initialPage 决定首屏取数页码（?page= 由页面 SSR 传入）', () => {
-    mockState({ posts: postsForPage(3, 1), totalPages: 3 });
-    render(<PostList perPage={12} initialPage={3} />);
-
-    expect(usePostsMock).toHaveBeenCalledWith(3, 12, undefined);
-    expect(screen.getByRole('button', { name: '第 3 页' }).getAttribute('aria-current')).toBe('page');
-  });
-
-  it('initialPage 非法值（0 / NaN / 负数）收敛到第 1 页', () => {
-    mockState({ posts: postsForPage(1, 1) });
-
-    const { unmount } = render(<PostList perPage={12} initialPage={0} />);
-    expect(usePostsMock).toHaveBeenLastCalledWith(1, 12, undefined);
-    unmount();
-
-    render(<PostList perPage={12} initialPage={Number.NaN} />);
-    expect(usePostsMock).toHaveBeenLastCalledWith(1, 12, undefined);
-  });
-
-  it('syncPageQuery：翻页用 replaceState 写回 ?page=，不新增历史条目', () => {
-    mockState({ posts: postsForPage(1), totalPages: 3 });
-    const replaceState = vi.spyOn(window.history, 'replaceState').mockImplementation(() => {});
-
-    render(<PostList perPage={12} syncPageQuery />);
-    fireEvent.click(screen.getByRole('button', { name: '第 3 页' }));
-
-    expect(replaceState).toHaveBeenCalledTimes(1);
-    expect(String(replaceState.mock.calls[0]?.[2] ?? '')).toContain('page=3');
-  });
-
-  it('syncPageQuery：回到第 1 页时移除 ?page=，URL 保持干净', () => {
-    window.history.replaceState(null, '', '/posts?page=3');
-    mockState({ posts: postsForPage(1), totalPages: 3 });
-    const replaceState = vi.spyOn(window.history, 'replaceState').mockImplementation(() => {});
-
-    render(<PostList perPage={12} initialPage={3} syncPageQuery />);
-    fireEvent.click(screen.getByRole('button', { name: '第 1 页' }));
-
-    const target = String(replaceState.mock.calls[0]?.[2] ?? '');
-    expect(target).not.toContain('page=');
-    expect(target).toContain('/posts');
-  });
-
-  it('未开启 syncPageQuery 的嵌入列表（首页）不改写 URL', () => {
+  it('首页嵌入列表：分页仍是按钮，点击翻页发请求但不改写 URL', () => {
     mockState({ posts: postsForPage(1), totalPages: 3 });
     const replaceState = vi.spyOn(window.history, 'replaceState');
 
     render(<PostList perPage={6} />);
+    const nav = screen.getByRole('navigation', { name: '文章分页' });
+    expect(nav.querySelectorAll('a[href]')).toHaveLength(0);
+
     fireEvent.click(screen.getByRole('button', { name: '第 2 页' }));
 
+    expect(usePostsMock).toHaveBeenLastCalledWith(2, 6, undefined, { enabled: true });
     expect(replaceState).not.toHaveBeenCalled();
   });
 
-  it('URL 页码越界时收敛到最后一页，避免把「有数据」显示成「暂无文章」', async () => {
+  it('独立列表页：分页渲染真实 <a href="?page=N">，点击由岛接管并同步 URL', () => {
+    mockState({ posts: postsForPage(1), totalPages: 3 });
+    const replaceState = vi.spyOn(window.history, 'replaceState').mockImplementation(() => {});
+
+    render(<PostList perPage={12} syncPageQuery />);
+    const nav = screen.getByRole('navigation', { name: '文章分页' });
+    const page3 = screen.getByRole('link', { name: '第 3 页' });
+    expect(page3.getAttribute('href')).toBe('?page=3');
+    expect(nav.contains(page3)).toBe(true);
+
+    fireEvent.click(page3);
+
+    expect(usePostsMock).toHaveBeenLastCalledWith(3, 12, undefined, { enabled: true });
+    expect(replaceState).toHaveBeenCalledTimes(1);
+    expect(String(replaceState.mock.calls[0]?.[2] ?? '')).toContain('page=3');
+  });
+
+  it('initialFeed 与 queryKey 一致：首帧直接渲染文章，usePosts 首帧不发请求', () => {
+    mockState({ posts: [] });
+    const feed = feedFor({ page: 2 });
+
+    render(<PostList perPage={12} initialPage={2} initialFeed={feed} />);
+
+    expect(screen.getByText('第 2 页第 1 篇')).toBeTruthy();
+    expect(screen.getAllByRole('listitem')).toHaveLength(12);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(usePostsMock).toHaveBeenCalledWith(2, 12, undefined, { enabled: false });
+  });
+
+  it('initialFeed 的 queryKey 不匹配（标签/页码变化）时改走客户端取数', () => {
+    const feed = feedFor({ page: 2 });
+
+    render(<PostList perPage={12} initialPage={1} initialFeed={feed} />);
+
+    expect(usePostsMock).toHaveBeenCalledWith(1, 12, undefined, { enabled: true });
+  });
+
+  it('标签页 initialFeed：queryKey 带 tagSlug，标签筛选不被改造丢弃', () => {
+    const feed = feedFor({ page: 1, tagSlug: 'react' });
+
+    render(<PostList perPage={12} tagSlug="react" initialFeed={feed} />);
+
+    expect(usePostsMock).toHaveBeenCalledWith(1, 12, 'react', { enabled: false });
+    expect(screen.getByText('第 1 页第 1 篇')).toBeTruthy();
+  });
+
+  it('SSR 取数失败：role=alert + 真实重试/返回入口，且不渲染任何文章', () => {
+    const retry = vi.fn();
+    mockState({ retry });
+    const feed = feedFor({ page: 2, count: 0, error: 'HTTP 503' });
+
+    render(<PostList perPage={12} initialPage={2} syncPageQuery initialFeed={feed} />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('服务不可用');
+    expect(alert.textContent).toContain('加载失败，请稍后重试');
+    expect(screen.queryByText('第 2 页第 1 篇')).toBeNull();
+    expect(screen.getByRole('link', { name: '重新加载列表' }).getAttribute('href')).toBe('?page=2');
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(usePostsMock).toHaveBeenLastCalledWith(2, 12, undefined, { enabled: true });
+  });
+
+  it('越界页：明确提示并给回第 1 页的链接，不静默夹到最后一页', () => {
+    const feed = feedFor({ page: 99, count: 0, totalPages: 3 });
+
+    render(<PostList perPage={12} initialPage={99} syncPageQuery initialFeed={feed} />);
+
+    const notice = screen.getByRole('alert');
+    expect(notice.textContent).toMatch(/越界|超出/);
+    expect(screen.getByRole('link', { name: '回到第 1 页' }).getAttribute('href')).toBe('?page=1');
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+    // 越界不是「自动跳到最后一页」：不会悄悄改成第 3 页。
+    expect(usePostsMock).toHaveBeenLastCalledWith(99, 12, undefined, { enabled: false });
+  });
+
+  it('页码窗口有限：只渲染首尾页与当前页 ±2', () => {
+    const feed = feedFor({ page: 10, totalPages: 20 });
+
+    render(<PostList perPage={12} initialPage={10} syncPageQuery initialFeed={feed} />);
+
+    const pageLinks = screen.getAllByRole('link', { name: /^第 \d+ 页$/ });
+    const numbers = pageLinks.map((link) =>
+      Number(link.getAttribute('aria-label')?.match(/\d+/)?.[0]),
+    );
+    expect(numbers).toEqual([1, 8, 9, 10, 11, 12, 20]);
+    expect(screen.queryByRole('link', { name: '第 2 页' })).toBeNull();
+    expect(numbers.length).toBeLessThan(20);
+  });
+
+  it('initialFeed 保留阅读时长口径：contentLength 决定分钟数，但正文不进 props', () => {
+    const feed = feedFor({ page: 1, count: 1, totalPages: 1, contentLength: 600 });
+
+    render(<PostList perPage={12} initialFeed={feed} />);
+
+    expect(screen.getByText('2 分钟阅读')).toBeTruthy();
+    expect(feed.items.every((item) => !('content' in item))).toBe(true);
+  });
+
+  it('initialPage 决定首屏取数页码，非法值（0 / NaN / 负数）收敛到第 1 页', () => {
+    render(<PostList perPage={12} initialPage={3} />);
+    expect(usePostsMock).toHaveBeenLastCalledWith(3, 12, undefined, { enabled: true });
+    cleanup();
+
+    render(<PostList perPage={12} initialPage={0} />);
+    expect(usePostsMock).toHaveBeenLastCalledWith(1, 12, undefined, { enabled: true });
+    cleanup();
+
+    render(<PostList perPage={12} initialPage={Number.NaN} />);
+    expect(usePostsMock).toHaveBeenLastCalledWith(1, 12, undefined, { enabled: true });
+  });
+
+  it('URL 页码越界（无 SSR 快照）时仍明确提示，而不是显示成「暂无文章」', async () => {
     usePostsMock.mockImplementation(((page: number) => ({
-      posts: page <= 3 ? postsForPage(page, 1) : [],
+      posts: page > 3 ? [] : postsForPage(page, 1),
       loading: false,
       error: null,
       totalPages: 3,
@@ -237,14 +321,8 @@ describe('PostList（编号行列表）', () => {
 
     render(<PostList perPage={12} initialPage={99} />);
 
-    await waitFor(() => expect(usePostsMock).toHaveBeenLastCalledWith(3, 12, undefined));
-  });
-
-  it('tagSlug 透传给 usePosts（标签筛选不被改造丢弃）', () => {
-    mockState({ posts: postsForPage(1, 1) });
-    render(<PostList perPage={12} tagSlug="react" />);
-
-    expect(usePostsMock).toHaveBeenCalledWith(1, 12, 'react');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/越界|超出/));
+    expect(screen.queryByText('暂无文章')).toBeNull();
   });
 
   it('单页时不渲染分页导航', () => {

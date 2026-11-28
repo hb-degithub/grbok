@@ -106,6 +106,17 @@ export interface UsePostsResult {
   retry: () => void;
 }
 
+export interface UsePostsOptions {
+  /**
+   * 是否在挂载/查询变化时取数。
+   *
+   * R2：`/posts/`、`/tags/[slug]`、首页把当前页数据 SSR 直出后，PostList 首帧
+   * 复用 `initialFeed`，用 `enabled: false` 抑制首次 effect，做到水合后零重复
+   * 请求；只有用户主动翻页、切换标签或点击失败重试时才把它翻回 true。
+   */
+  enabled?: boolean;
+}
+
 /**
  * 已发布文章列表。
  *
@@ -117,19 +128,38 @@ export interface UsePostsResult {
  *   不会把新页码的数据覆盖回旧页；
  * - 标签不存在、标签下没有关联文章都是真实空态（posts 为空、无 error），
  *   不当成失败，也不去查文章；
- * - 数据契约不变：仍是 tags → post_tags → posts 的既有关系查询与字段。
+ * - 数据契约不变：仍是 tags → post_tags → posts 的既有关系查询与字段；
+ * - 排序与服务端列表口径一致（`-published_at,-id`），保证 SSR 首屏与水合后
+ *   翻页落在同一套稳定分页边界上。
  */
-export function usePosts(page = 1, perPage = 10, tagSlug?: string): UsePostsResult {
+export function usePosts(
+  page = 1,
+  perPage = 10,
+  tagSlug?: string,
+  options: UsePostsOptions = {},
+): UsePostsResult {
+  const { enabled = true } = options;
   const [posts, setPosts] = useState<Post[]>([]);
-  const [loading, setLoading] = useState(true);
+  // SSR 直出的首帧不取数：初始 loading 跟随 enabled，避免闪一次骨架。
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<Error | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   // retryToken 只用于触发重新取数，不参与查询参数，翻页/筛选的既有依赖保持不变。
   const [retryToken, setRetryToken] = useState(0);
   // 请求序号：同一 hook 实例内只有最新一次请求可以写状态。
   const requestSeq = useRef(0);
+  // 已完成的查询指纹：用于在「enabled 从 false 翻回 true」的这一帧就显示加载态，
+  // 而不是等 effect 跑完再 setLoading(true)——避免点击翻页后闪一帧「暂无文章」。
+  const loadedKeyRef = useRef<string | null>(null);
+  const requestKey = `${page}:${perPage}:${tagSlug ?? ''}:${retryToken}`;
 
   useEffect(() => {
+    // R2：当前页已由 SSR 直出且 queryKey 一致时，首次 effect 不发请求。
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
+
     const pb = authService.getPocketBase();
     const seq = ++requestSeq.current;
     const isCurrent = () => seq === requestSeq.current;
@@ -149,6 +179,7 @@ export function usePosts(page = 1, perPage = 10, tagSlug?: string): UsePostsResu
           const tag = tagRes.items[0];
           if (!tag) {
             // 标签不存在是真空态，不是请求失败。
+            loadedKeyRef.current = requestKey;
             setPosts([]);
             setTotalPages(1);
             setError(null);
@@ -161,6 +192,7 @@ export function usePosts(page = 1, perPage = 10, tagSlug?: string): UsePostsResu
           if (!isCurrent()) return;
           const postIds = ptRes.map((pt) => (pt as unknown as { post_id: string }).post_id);
           if (postIds.length === 0) {
+            loadedKeyRef.current = requestKey;
             setPosts([]);
             setTotalPages(1);
             setError(null);
@@ -171,11 +203,12 @@ export function usePosts(page = 1, perPage = 10, tagSlug?: string): UsePostsResu
 
         const result = await pb.collection('posts').getList<Post>(page, perPage, {
           filter,
-          sort: '-published_at',
+          sort: '-published_at,-id',
           expand: 'author',
         });
         if (!isCurrent()) return;
 
+        loadedKeyRef.current = requestKey;
         setPosts(result.items);
         setTotalPages(result.totalPages);
         setError(null);
@@ -183,6 +216,7 @@ export function usePosts(page = 1, perPage = 10, tagSlug?: string): UsePostsResu
         if (!isCurrent()) return;
         // 失败不能伪装成空数据：保留 error 供视图显示重试入口；
         // 同时清掉上一页的列表，避免把旧页码的内容当成当前页展示。
+        loadedKeyRef.current = requestKey;
         setError(err as Error);
         setPosts([]);
         setTotalPages(1);
@@ -192,9 +226,12 @@ export function usePosts(page = 1, perPage = 10, tagSlug?: string): UsePostsResu
     };
 
     fetchPosts();
-  }, [page, perPage, tagSlug, retryToken]);
+  }, [page, perPage, tagSlug, retryToken, enabled, requestKey]);
 
   const retry = useCallback(() => setRetryToken((token) => token + 1), []);
 
-  return { posts, loading, error, totalPages, retry };
+  // 查询变了但 effect 还没跑完：这一帧就该是加载态（而不是旧的空/旧页数据）。
+  const isPending = enabled && loadedKeyRef.current !== requestKey;
+
+  return { posts, loading: enabled ? loading || isPending : false, error, totalPages, retry };
 }

@@ -290,6 +290,24 @@ test.describe('无 JS · SSR 首份 HTML', () => {
       .filter((value): value is number => value !== null);
     expect(pages, `越界提示里必须带回到第 1 页的链接，实际 href: ${JSON.stringify(hrefs)}`).toContain(1);
   });
+
+  test('@reading-ssr-feed A6 首页直出最新 6 篇（perPage=6），不多渲染第 7 篇', async ({ page, request }) => {
+    const response = await page.goto('/', { waitUntil: 'domcontentloaded' });
+    expect(response?.status(), '首页应返回 200').toBe(200);
+
+    // 首页的口径是每页 6 篇：首份 HTML/DOM 里的夹具文章恰好是前 6 篇，
+    // 第 7 篇不能因为「顺手取了默认 12 篇」而出现。
+    expect(await renderedFeedSlugs(page), '首页应只直出最新 6 篇').toEqual(slugsOf(FEED.slice(0, 6)));
+
+    // 证据链：SSR 真的按 perPage=6 取数，而不是复用了列表页的 12 口径。
+    const log = (await (await request.get(`${PB_BASE}/__requests`)).json()) as {
+      requests: Array<{ url: string; ua: string }>;
+    };
+    expect(
+      log.requests.some((entry) => entry.ua === 'node' && entry.url.includes('perPage=6')),
+      `首页 SSR 未按 perPage=6 取数，实际请求：${JSON.stringify(log.requests.map((entry) => entry.url))}`,
+    ).toBe(true);
+  });
 });
 
 /* ------------------------------------------------------------------ */

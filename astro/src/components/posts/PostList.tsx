@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { motion, MotionConfig } from 'framer-motion';
 import { usePosts } from '../../hooks/usePocketBase';
+import type { InitialPostFeed, PostFeedItem } from '../../lib/posts-feed';
+import type { Post } from '../../types/pocketbase';
 import PostCard from './PostCard';
 
 interface PostListProps {
@@ -11,10 +13,19 @@ interface PostListProps {
   /**
    * 是否把当前页码同步到 URL 的 ?page=。
    *
-   * 阅读页（/posts、/tags/[slug]）开启，让刷新/分享/返回都能回到同一页；
-   * 首页等"嵌入列表"保持关闭，避免翻页改写首页 URL 却无人读取。
+   * 阅读页（/posts、/tags/[slug]）开启：分页渲染成真实 `<a href="?page=N">`，
+   * 无 JS 也能整页导航，有 JS 时由岛接管并 replaceState 同步 URL。
+   * 首页等「嵌入列表」保持关闭：分页仍是按钮，绝不改写首页 URL。
    */
   syncPageQuery?: boolean;
+  /**
+   * SSR 直出的当前页快照。
+   *
+   * 有它且 `queryKey` 与当前查询一致时，首帧直接渲染真实文章、首次 effect 不发
+   * 请求；只有用户主动翻页/切标签/点重试时才走客户端取数。取数失败时同样带
+   * `error` 传进来，由列表显示错误态，绝不伪装成「暂无文章」。
+   */
+  initialFeed?: InitialPostFeed;
 }
 
 function cn(...classes: (string | boolean | undefined)[]) {
@@ -25,6 +36,30 @@ function cn(...classes: (string | boolean | undefined)[]) {
 function normalizePage(value: number | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1;
   return Math.max(1, Math.trunc(value));
+}
+
+/**
+ * 查询条件指纹（客户端镜像）。
+ *
+ * 必须与 `astro/src/lib/posts-feed.ts` 的 `buildFeedQueryKey` 逐字一致：格式
+ * `posts:page=<n>;perPage=<n>;tag=<slug>`。两处不一致会导致水合后误判为
+ * 「查询不同」，白跑一次重复请求；契约由 posts-feed.test.ts 锁定。
+ */
+function buildFeedQueryKey(page: number, perPage: number, tagSlug?: string): string {
+  return `posts:page=${normalizePage(page)};perPage=${perPage};tag=${(tagSlug ?? '').trim()}`;
+}
+
+/**
+ * 列表投影 → PostCard 需要的 `Post`。
+ *
+ * 首份 HTML / 岛屿 props 里只带 `contentLength`（正文已投影掉，避免把整篇正文
+ * 塞进每个列表页）。PostCard 目前只读 `post.content?.length` 估算阅读时长
+ * （原计划第 14 项的派生字段交付后会改成直接读投影字段），这里用 length-only
+ * 兼容对象保持既有「N 分钟阅读」口径，不把正文写进 HTML。
+ */
+function toCardPost(item: PostFeedItem): Post {
+  const { contentLength, ...rest } = item;
+  return { ...rest, content: { length: contentLength } as unknown as string };
 }
 
 /**
@@ -44,6 +79,29 @@ function writePageQuery(page: number): void {
   } catch {
     // URL 改写失败不能影响翻页本身。
   }
+}
+
+/** 有限页码窗口：首尾页 + 当前页附近 ±2，中间用省略号占位，避免 200 页时铺满。 */
+type PageToken = number | 'gap';
+
+function buildPageWindow(current: number, total: number): PageToken[] {
+  if (total <= 0) return [];
+  const pages = new Set<number>([1, total]);
+  for (let page = current - 2; page <= current + 2; page += 1) {
+    if (page >= 1 && page <= total) pages.add(page);
+  }
+  const ordered = [...pages].sort((left, right) => left - right);
+  const tokens: PageToken[] = [];
+  ordered.forEach((page, index) => {
+    if (index > 0 && page - (ordered[index - 1] as number) > 1) tokens.push('gap');
+    tokens.push(page);
+  });
+  return tokens;
+}
+
+/** 阅读页分页链接：相对 `?page=N` 在 /posts/ 与 /tags/[slug] 下都能整页导航。 */
+function pageHref(page: number): string {
+  return `?page=${page}`;
 }
 
 /** 骨架行：与最终行的列结构一致，避免加载完成时的布局跳动。 */
@@ -69,46 +127,126 @@ function SkeletonRow({ index }: { index: number }) {
 /**
  * 文章列表 —— 编号行索引。
  *
- * 数据流与三态语义：
- *   - 数据仍来自 usePosts(currentPage, perPage, tagSlug)，不在本地造数据；
- *   - 加载中 role="status" / 失败 role="alert" + 重试 / 空列表提示都保留；
- *   - 重试调用 usePosts 的 retry()，真实重新取数并清除错误，不再整页 reload；
- *   - 分页按钮保留 aria-label / aria-current 与 44px 触控高度。
+ * 数据流（R2）：
+ *   - 页面 SSR 直出当前页 `initialFeed`；首帧直接渲染真实文章与 `<a href>` 链接，
+ *     不再先渲染骨架；
+ *   - 水合后首帧比对 `initialFeed.queryKey` 与当前查询：一致 ⇒ `usePosts`
+ *     以 `enabled: false` 启动，首次 effect 零请求；
+ *   - 只有用户主动翻页、切换标签或点击失败重试才取数；requestSeq 由 usePosts
+ *     维护，过期响应不会覆盖新页；
+ *   - 独立列表页的分页是真实 `<a href="?page=N">`（无 JS 可整页翻页），点击由
+ *     岛 preventDefault 接管并 replaceState 同步 `?page=`；首页嵌入列表仍是按钮、
+ *     不改 URL；
+ *   - 错误 / 越界 / 空数据三态彼此区分：错误 `role="alert"` + 重试，越界
+ *     `role="alert"` + 回第 1 页链接，空数据才是「暂无文章」。
  *
- * 页码状态：首屏由页面从 ?page= 读出传给 initialPage；岛内翻页用
- * history.replaceState 写回 ?page=（仅 syncPageQuery 开启时）。URL 页码越界
- * （例如收藏了 /posts?page=99 而实际只有 5 页）时收敛到最后一页，避免把
- * 「页码不存在」显示成「暂无文章」。
- *
- * 视觉：一条顶部细线 + 每行底细线，序号跨分页连续（第 2 页从 perPage + 1
- * 开始），可直接当索引用；颜色一律走共享令牌 var(--sf-*)，深浅主题自动切换。
- *
- * 动效：整棵子树包在 MotionConfig reducedMotion="user" 里，淡入 / 分页切换 /
- * 翻页按钮 whileTap 的接口保留，系统开启「减少动态效果」时统一降级。
- * 列表用 ol 承载序号语义，并显式保留 role="list"（部分浏览器会移除 ol 的列表角色）。
+ * 视觉与动效：整棵子树包在 MotionConfig reducedMotion="user" 里，跟随系统
+ * 「减少动态效果」降级；列表用 ol 承载序号语义并显式保留 role="list"。
  */
-export default function PostList({ initialPage = 1, perPage = 6, tagSlug, syncPageQuery = false }: PostListProps) {
+export default function PostList({
+  initialPage = 1,
+  perPage = 6,
+  tagSlug,
+  syncPageQuery = false,
+  initialFeed,
+}: PostListProps) {
   const [currentPage, setCurrentPage] = useState(() => normalizePage(initialPage));
-  const { posts, loading, error, totalPages, retry } = usePosts(currentPage, perPage, tagSlug);
+  // true = 用户已经主动改过查询，必须走客户端取数；SSR 快照不再复用。
+  const [clientMode, setClientMode] = useState(false);
+
+  // 首帧同步比对就够：不在 effect 里判断，避免首帧先发一次请求再发现 key 相同。
+  const reuseInitialFeed =
+    !clientMode && Boolean(initialFeed) && initialFeed!.queryKey === buildFeedQueryKey(currentPage, perPage, tagSlug);
+
+  const { posts, loading, error, totalPages, retry } = usePosts(currentPage, perPage, tagSlug, {
+    enabled: !reuseInitialFeed,
+  });
+
+  const cards = reuseInitialFeed ? initialFeed!.items.map(toCardPost) : posts;
+  const isLoading = reuseInitialFeed ? false : loading;
+  const activeError = reuseInitialFeed
+    ? initialFeed!.error
+      ? new Error(initialFeed!.error)
+      : null
+    : error;
+  const pageCount = reuseInitialFeed ? initialFeed!.totalPages : totalPages;
+
+  // 越界页与「没有文章」必须区分：越界不渲染文章，也不静默夹到最后一页。
+  const outOfRange = !activeError && pageCount > 0 && currentPage > pageCount;
 
   const requestPage = useCallback(
-    (page: number) => {
-      setCurrentPage(page);
-      if (syncPageQuery) writePageQuery(page);
+    (next: number) => {
+      const target = normalizePage(next);
+      if (target === currentPage && !activeError) return;
+      setCurrentPage(target);
+      setClientMode(true);
+      if (syncPageQuery) writePageQuery(target);
     },
-    [syncPageQuery],
+    [activeError, currentPage, syncPageQuery],
   );
 
-  // 越界页码收敛：只在一次成功取数之后判断，loading / error 期间不来回跳。
-  useEffect(() => {
-    if (loading || error) return;
-    const lastPage = Math.max(1, totalPages);
-    if (currentPage > lastPage) requestPage(lastPage);
-  }, [currentPage, error, loading, requestPage, totalPages]);
+  const handleRetry = useCallback(() => {
+    // SSR 失败时先切到客户端模式，再触发一次真实取数；不是整页 reload。
+    setClientMode(true);
+    retry();
+  }, [retry]);
+
+  const pageTokens = buildPageWindow(currentPage, pageCount);
+  // 无 JS 的兜底入口：阅读页回到当前页 URL，首页回到 `/`。
+  const retryHref = syncPageQuery ? pageHref(currentPage) : '/';
 
   let content: React.ReactNode;
 
-  if (loading) {
+  if (activeError) {
+    content = (
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        role="alert"
+        className="flex flex-col items-start gap-4 border-y border-[var(--sf-line)] px-1 py-12"
+      >
+        <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">
+          ERR / 取数失败（服务不可用）
+        </p>
+        <p className="text-sm text-[var(--sf-ink-2)]">加载失败，请稍后重试</p>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-4 font-mono text-xs uppercase tracking-[0.14em] text-[var(--sf-ink)] transition-colors duration-200 hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+          >
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            重试
+          </button>
+          {/* 无 JS 时按钮不可用：保留一个真实链接作为重试 / 返回入口。 */}
+          <a href={retryHref} className="inline-flex min-h-[44px] items-center font-mono text-xs uppercase tracking-[0.14em] text-[var(--sf-ink-2)] underline-offset-4 hover:text-[var(--sf-accent-ink)] hover:underline">
+            重新加载列表
+          </a>
+        </div>
+      </motion.div>
+    );
+  } else if (outOfRange) {
+    content = (
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        role="alert"
+        className="border-y border-[var(--sf-line)] px-1 py-16 text-center"
+      >
+        <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">
+          OUT OF RANGE / 页码越界
+        </p>
+        <p className="mt-3 text-sm text-[var(--sf-ink-2)]">
+          第 {currentPage} 页超出当前列表范围（共 {pageCount} 页），这里没有可显示的文章。
+        </p>
+        <a href={pageHref(1)} className="orbital-action mt-5 inline-flex">
+          回到第 1 页
+        </a>
+      </motion.div>
+    );
+  } else if (isLoading) {
     content = (
       <div role="status" aria-live="polite" aria-label="加载中">
         <ul className="list-none border-t border-[var(--sf-line)] p-0">
@@ -119,29 +257,7 @@ export default function PostList({ initialPage = 1, perPage = 6, tagSlug, syncPa
         <span className="sr-only">正在加载文章...</span>
       </div>
     );
-  } else if (error) {
-    content = (
-      <motion.div
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        role="alert"
-        className="flex flex-col items-start gap-4 border-y border-[var(--sf-line)] px-1 py-12"
-      >
-        <p className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">ERR / 取数失败</p>
-        <p className="text-sm text-[var(--sf-ink-2)]">加载失败，请稍后重试</p>
-        <button
-          type="button"
-          onClick={retry}
-          className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-4 font-mono text-xs uppercase tracking-[0.14em] text-[var(--sf-ink)] transition-colors duration-200 hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
-        >
-          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          重试
-        </button>
-      </motion.div>
-    );
-  } else if (posts.length === 0) {
+  } else if (cards.length === 0) {
     content = (
       <motion.div
         initial={{ opacity: 0, y: 8 }}
@@ -164,19 +280,15 @@ export default function PostList({ initialPage = 1, perPage = 6, tagSlug, syncPa
         >
           {/* role="list" 显式保留列表语义，避免 list-style:none 被部分浏览器移除角色 */}
           <ol role="list" className="list-none border-t border-[var(--sf-line)] p-0">
-            {posts.map((post, index) => (
+            {cards.map((post, index) => (
               <li key={post.id}>
-                <PostCard
-                  post={post}
-                  index={index}
-                  ordinal={(currentPage - 1) * perPage + index + 1}
-                />
+                <PostCard post={post} index={index} ordinal={(currentPage - 1) * perPage + index + 1} />
               </li>
             ))}
           </ol>
         </motion.div>
 
-        {totalPages > 1 && (
+        {pageCount > 1 && (
           <motion.nav
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -185,27 +297,57 @@ export default function PostList({ initialPage = 1, perPage = 6, tagSlug, syncPa
             className="mt-8 flex flex-wrap items-center gap-2"
           >
             <span className="mr-auto font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
-              PAGE / {currentPage} / {totalPages}
+              PAGE / {currentPage} / {pageCount}
             </span>
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
-              <motion.button
-                key={page}
-                type="button"
-                onClick={() => requestPage(page)}
-                whileTap={{ scale: 0.96 }}
-                aria-current={currentPage === page ? 'page' : undefined}
-                aria-label={`第 ${page} 页`}
-                className={cn(
-                  'flex h-11 min-w-11 items-center justify-center rounded-[3px] border px-3 font-mono text-sm transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:h-9 sm:min-w-9',
-                  currentPage === page
-                    ? // 强调色底 + 画布色字：浅色主题下对 #0b6d76、暗色主题下对 #3fa8b2 都满足正文对比度
-                      'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-canvas)]'
-                    : 'border-[var(--sf-line)] bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]',
-                )}
-              >
-                {page}
-              </motion.button>
-            ))}
+            {pageTokens.map((page, index) =>
+              page === 'gap' ? (
+                <span
+                  key={`gap-${index}`}
+                  aria-hidden="true"
+                  className="px-1 font-mono text-sm text-[var(--sf-ink-3)]"
+                >
+                  …
+                </span>
+              ) : syncPageQuery ? (
+                <motion.a
+                  key={page}
+                  href={pageHref(page)}
+                  onClick={(event) => {
+                    // 有 JS 时由岛接管：不发整页导航，只发一次客户端列表请求。
+                    event.preventDefault();
+                    requestPage(page);
+                  }}
+                  whileTap={{ scale: 0.96 }}
+                  aria-current={currentPage === page ? 'page' : undefined}
+                  aria-label={`第 ${page} 页`}
+                  className={cn(
+                    'flex h-11 min-w-11 items-center justify-center rounded-[3px] border px-3 font-mono text-sm no-underline transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:h-9 sm:min-w-9',
+                    currentPage === page
+                      ? 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-canvas)]'
+                      : 'border-[var(--sf-line)] bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]',
+                  )}
+                >
+                  {page}
+                </motion.a>
+              ) : (
+                <motion.button
+                  key={page}
+                  type="button"
+                  onClick={() => requestPage(page)}
+                  whileTap={{ scale: 0.96 }}
+                  aria-current={currentPage === page ? 'page' : undefined}
+                  aria-label={`第 ${page} 页`}
+                  className={cn(
+                    'flex h-11 min-w-11 items-center justify-center rounded-[3px] border px-3 font-mono text-sm transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:h-9 sm:min-w-9',
+                    currentPage === page
+                      ? 'border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-canvas)]'
+                      : 'border-[var(--sf-line)] bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]',
+                  )}
+                >
+                  {page}
+                </motion.button>
+              ),
+            )}
           </motion.nav>
         )}
       </div>
