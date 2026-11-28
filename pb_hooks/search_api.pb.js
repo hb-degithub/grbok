@@ -48,6 +48,12 @@
  *      命中正文就按正文分级（与查询过滤口径一致）。
  *   6. 标题精确 = 去首尾空白后大小写不敏感相等；DB 层用 `title = {:exactTitle}` 精确匹配，
  *      标题包含批次里若出现大小写不同的等值标题，会在 JS 层提升为精确级。
+ *
+ * 失败语义（2026-11-28 R3 审查修正）：DAO/计数异常一律由外层 catch 转成
+ * 500 `{ error: 'SEARCH_FAILED' }`，**不允许**局部 catch 后继续返回 200：
+ *   - 任一级文章查询或标签查询失败 -> 500（不返回空/半截 200 伪装成“无结果”）；
+ *   - total 计数 SQL 失败 -> 500（不把 total 降级为 results.length 伪装成完整匹配）。
+ *   前端据此显示“搜索服务暂时不可用”，而不是“没有找到”。
  */
 
 routerAdd('GET', '/api/search', (c) => {
@@ -93,7 +99,10 @@ routerAdd('GET', '/api/search', (c) => {
     const TIER_SCORE = { exact: 20, title: 10, excerpt: 5, content: 1 };
 
     const tiers = { exact: [], title: [], excerpt: [], content: [] };
-    const seen = {};
+    // null 原型：普通 {} 会继承 Object.prototype，id 若为 `constructor`/`__proto__`
+    // 等原型键会被 `seen[id]` 误判为“已收录”而静默丢记录。PB 正常 id 不会长这样，
+    // 但去重逻辑本身不应依赖 id 的取值域。
+    const seen = Object.create(null);
     let collected = 0;
 
     function makePostItem(post, tierKey) {
@@ -130,18 +139,25 @@ routerAdd('GET', '/api/search', (c) => {
       }
     }
 
-    try {
-      // 1) 标题精确（DB 层精确匹配，不受标题包含候选上限影响）
+    // 1) 标题精确（DB 层精确匹配，不受标题包含候选上限影响）。
+    //    但 PB 0.22.48 把 `{:param}` 用 Go strconv.Quote 内联进 filter：查询词含字面
+    //    反斜杠时（实测纯反斜杠 / 以反斜杠结尾）会生成 fexpr 无法解析的表达式并抛
+    //    "invalid or empty filter expression"。旧实现靠吞错掩盖了这一点，导致 q=a\b
+    //    的精确级从未真正执行。这里只在参数化安全的输入上走精确级；含反斜杠的
+    //    词由第 2 步标题包含批次的 promoteExact 在 JS 层提升为精确级（结果一致，
+    //    且不吞真实 DAO 故障）。
+    const canBindExactTitle = searchTerm.indexOf('\\') === -1;
+    if (canBindExactTitle) {
       takeTier('status="published" && title = {:exactTitle}', { exactTitle: searchTerm }, 'exact', false);
-      // 2) 标题包含
-      takeTier('status="published" && title~' + termLiteral, {}, 'title', true);
-      // 3) 摘要包含（只认 excerpt 字段）
-      takeTier('status="published" && excerpt~' + termLiteral, {}, 'excerpt', false);
-      // 4) 正文包含
-      takeTier('status="published" && content~' + termLiteral, {}, 'content', false);
-    } catch (e) {
-      console.error('搜索文章失败:', e);
     }
+    // 2) 标题包含
+    takeTier('status="published" && title~' + termLiteral, {}, 'title', true);
+    // 3) 摘要包含（只认 excerpt 字段）
+    takeTier('status="published" && excerpt~' + termLiteral, {}, 'excerpt', false);
+    // 4) 正文包含
+    // 注意：不在此处 catch。任一级 DAO 失败都必须冒泡到外层返回 500，
+    // 否则会退化成“空/半截 200”，前端把后端故障显示成“没有找到”。
+    takeTier('status="published" && content~' + termLiteral, {}, 'content', false);
 
     // 同一级内再按 published_at DESC, id DESC 兜底排序（JSVM 字符串比较，不依赖 locale）。
     function compareItems(a, b) {
@@ -169,52 +185,46 @@ routerAdd('GET', '/api/search', (c) => {
     // 标签槽位：排在全部匹配文章之后，最多 5 条，只占剩余 limit 名额。
     const remaining = limit - results.length;
     if (remaining > 0) {
-      try {
-        const tagsFilter = 'name~' + termLiteral + ' || description~' + termLiteral;
-        const tags = dao.findRecordsByFilter(
-          'tags',
-          tagsFilter,
-          '-created,-id',
-          Math.min(MAX_TAG_RESULTS, remaining),
-          0,
-          {}
-        );
+      // 标签查询失败同样不得静默跳过：否则 200 会缺标签但 total 仍含标签数，
+      // 前端无法区分“真的没有标签”和“标签查询坏了”。让外层返回 500。
+      const tagsFilter = 'name~' + termLiteral + ' || description~' + termLiteral;
+      const tags = dao.findRecordsByFilter(
+        'tags',
+        tagsFilter,
+        '-created,-id',
+        Math.min(MAX_TAG_RESULTS, remaining),
+        0,
+        {}
+      );
 
-        for (let i = 0; i < tags.length; i++) {
-          const tag = tags[i];
-          results.push({
-            type: 'tag',
-            id: tag.getString('id'),
-            title: '标签: ' + tag.getString('name'),
-            url: '/tags/' + tag.getString('slug'),
-            excerpt: tag.getString('description') || '查看相关文章',
-            score: 3,
-          });
-        }
-      } catch (e) {
-        console.error('搜索标签失败:', e);
+      for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        results.push({
+          type: 'tag',
+          id: tag.getString('id'),
+          title: '标签: ' + tag.getString('name'),
+          url: '/tags/' + tag.getString('slug'),
+          excerpt: tag.getString('description') || '查看相关文章',
+          score: 3,
+        });
       }
     }
 
     // total 必须是完整匹配数，不能用被 limit 截断的候选数。
     // 参数化 LIKE + ESCAPE：模式来自同一 escapeLikeLiteral，不做任何 SQL 拼接。
-    let total = 0;
-    try {
-      const countRows = arrayOf(new DynamicModel({ posts: 0, tags: 0 }));
-      dao.db().newQuery(
-        'SELECT'
-        + " (SELECT COUNT(*) FROM posts p WHERE p.status = 'published'"
-        + "   AND (p.title LIKE {:pattern} ESCAPE '\\'"
-        + "     OR p.excerpt LIKE {:pattern} ESCAPE '\\'"
-        + "     OR p.content LIKE {:pattern} ESCAPE '\\')) AS posts,"
-        + " (SELECT COUNT(*) FROM tags t WHERE t.name LIKE {:pattern} ESCAPE '\\'"
-        + "   OR t.description LIKE {:pattern} ESCAPE '\\') AS tags"
-      ).bind({ pattern: likePattern }).all(countRows);
-      total = Number(countRows[0].posts || 0) + Number(countRows[0].tags || 0);
-    } catch (e) {
-      console.error('搜索计数失败:', e);
-      total = results.length;
-    }
+    // 计数失败必须 500：`total` 是“完整匹配数”契约，降级为 results.length 等于
+    // 把被 limit 截断的展示条数伪装成完整匹配数，前端会显示一个看似正常的错误计数。
+    const countRows = arrayOf(new DynamicModel({ posts: 0, tags: 0 }));
+    dao.db().newQuery(
+      'SELECT'
+      + " (SELECT COUNT(*) FROM posts p WHERE p.status = 'published'"
+      + "   AND (p.title LIKE {:pattern} ESCAPE '\\'"
+      + "     OR p.excerpt LIKE {:pattern} ESCAPE '\\'"
+      + "     OR p.content LIKE {:pattern} ESCAPE '\\')) AS posts,"
+      + " (SELECT COUNT(*) FROM tags t WHERE t.name LIKE {:pattern} ESCAPE '\\'"
+      + "   OR t.description LIKE {:pattern} ESCAPE '\\') AS tags"
+    ).bind({ pattern: likePattern }).all(countRows);
+    const total = Number(countRows[0].posts || 0) + Number(countRows[0].tags || 0);
 
     return c.json(200, {
       results: results,

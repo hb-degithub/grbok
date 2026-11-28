@@ -53,6 +53,10 @@ O2_HELPER = REPO_ROOT / "tests" / "recovery" / "o2_pb_api.py"
 DEFAULT_PB = "/tmp/o2-verify-tools/pb/pocketbase"
 DEFAULT_SQLITE = "/tmp/o2-verify-tools/sqlite3"
 
+# 本基线锁定的真实 PocketBase 版本。pre-deploy 门禁要求精确匹配：
+# 版本不符时以退出码 2 失败，而不是“跳过”或标绿。
+REQUIRED_PB_VERSION = "0.22.48"
+
 # ---------------------------------------------------------------------------
 # 夹具（固定语料）
 #
@@ -350,6 +354,18 @@ def main():
         die(f"PocketBase 不可执行：{pb_bin}（用 R3_PB_BIN 指定）")
     if not (os.access(sqlite_bin, os.X_OK)):
         die(f"sqlite3 不可执行：{sqlite_bin}（用 R3_SQLITE3_BIN 指定）")
+
+    version_text = subprocess.run(
+        [pb_bin, "--version"], capture_output=True, text=True
+    ).stdout.strip()
+    if REQUIRED_PB_VERSION not in version_text:
+        die(
+            f"真实基线门禁需要 PocketBase {REQUIRED_PB_VERSION}"
+            f"（当前：{version_text or 'unknown'}）；此门禁不可跳过。"
+            "用 R3_PB_BIN 指向 0.22.48 二进制，或运行 "
+            "tests/recovery/o2-fetch-tools.sh 准备工具。"
+        )
+
     os.environ["O2_PB_BIN"] = pb_bin
     os.environ["O2_SQLITE3_BIN"] = sqlite_bin
 
