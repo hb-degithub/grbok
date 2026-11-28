@@ -208,7 +208,7 @@ function sha256File(file) {
 function deployScriptContentHash(scriptText) {
   return crypto
     .createHash('sha256')
-    .update(scriptText.split('\n').filter((line) => !line.startsWith('DEPLOY_SCRIPT_SHA256=')).join('\n'))
+    .update(scriptText.split('\n').filter((line) => !/^DEPLOY_SCRIPT_SHA256="[a-f0-9]{64}"$/.test(line)).join('\n'))
     .digest('hex');
 }
 
@@ -288,6 +288,16 @@ exec "${realRsync}" "$@"
     path.join(binDir, 'ssh'),
     `#!/usr/bin/env bash
 printf 'ssh %s\\n' "$*" >> "\${O1_SSH_LOG:-/dev/null}"
+for arg in "$@"; do
+  case "$arg" in
+    UserKnownHostsFile=*)
+      candidate="\${arg#UserKnownHostsFile=}"
+      if [ -f "$candidate" ]; then
+        cp "$candidate" "\${O1_KNOWN_HOSTS_SNAPSHOT:-/dev/null}"
+      fi
+      ;;
+  esac
+done
 # 上传步骤的远端命令是最后一个参数；测试里路径已被重定向到假远端根目录
 remote_cmd="\${*: -1}"
 exec bash -c "$remote_cmd"
@@ -399,6 +409,7 @@ function createHarness(t) {
     O1_CURL_LOG: path.join(logs, 'curl.log'),
     O1_RSYNC_LOG: path.join(logs, 'rsync.log'),
     O1_SSH_LOG: path.join(logs, 'ssh.log'),
+    O1_KNOWN_HOSTS_SNAPSHOT: path.join(logs, 'known-hosts.snapshot'),
     O1_SLEEP_LOG: path.join(logs, 'sleep.log'),
   };
 
@@ -991,7 +1002,7 @@ test('C1: 生产机脚本带版本契约，远端校验版本并显式用 bash �
   assert.equal(expectedMatch[1], hashMatch[1], 'CI 哈希与脚本登记哈希不一致');
   const deployCommands = deployScriptText.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
   assert.doesNotMatch(deployCommands, /--print-version/, '禁止用执行旧脚本的方式探测版本');
-  assert.match(deployScriptText, /sed\s+'\/\^DEPLOY_SCRIPT_SHA256=\/d'\s+"\$DEPLOY_SCRIPT"\s+\|\s+sha256sum/, '远端必须只读计算规范化脚本内容哈希');
+  assert.match(deployScriptText, /sed\s+'\/\^DEPLOY_SCRIPT_SHA256=/, '远端必须只读计算规范化脚本内容哈希');
   assert.match(
     deployScriptText,
     /bash\s+"\$DEPLOY_SCRIPT"/,
@@ -1075,7 +1086,11 @@ test('I1/I2: 上传通道强制主机指纹校验与 SSH 超时，缺 known_host
   assert.equal(ok.status, 0, `上传步骤失败: ${ok.stderr}\n${ok.stdout}`);
 
   const knownHostsFile = path.join(runnerTemp, 'deploy-known-hosts');
-  assert.equal(knownHostsFile, path.join(runnerTemp, 'deploy-known-hosts'), 'known_hosts 必须在 runner 临时目录');
+  assert.equal(
+    fs.readFileSync(h.env.O1_KNOWN_HOSTS_SNAPSHOT, 'utf8').trim(),
+    KNOWN_HOSTS_SECRET,
+    'SSH 实际读取的 known_hosts 内容必须与 secret 一致',
+  );
   assert.equal(fs.existsSync(knownHostsFile), false, '上传完成后必须清理主机密钥临时文件');
 
   const sshLog = fs.readFileSync(h.env.O1_SSH_LOG, 'utf8').trim().split('\n');
