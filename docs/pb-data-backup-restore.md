@@ -95,6 +95,10 @@ PB_VOLUME_SRC=/path/to/fake/_data BACKUP_ROOT=/path/to/fake/backups \
 6. **私钥只以文件路径传入**：`age -d -i <文件>`，权限 `600`；不要在命令行内联密钥内容，不要 `echo`/`cat` 私钥，不要写进脚本或 crontab。
 7. **`PB_ENCRYPTION_KEY` 必须与备份时一致**：加密的 settings（SMTP 密码、TOTP 等）依赖该 key 解密；key 不一致时数据库完整性正常，但设置类密文不可读。
 8. **版本对齐**：恢复目标必须是 PocketBase **0.22.48**（`docker run` 使用的 `pocketbase:0.22.48-hlydwz`），低版本打开高版本 schema 可能触发迁移或失败。
+9. **交换前预检保留目录不存在（G1）**：`_data.pre-restore.<stamp>` 已存在（同 STAMP 重跑或上次残留）时，必须在**解密/停库之前**失败。否则会出现「容器已停、检查才报错」的停机事故；此时**不要**直接 `docker start`，按 §4.5 处置。
+10. **失败路径不留明文（G2）**：明文暂存 tar 与本次新建的恢复目录由 `trap` 在非零退出时清理，避免完整明文 `data.db` 留在磁盘。
+11. **包成员预检，不依赖 tar 默认行为（G4）**：解包前用 `tar -tzf` / `tar -tvzf` 显式拒绝绝对路径、`..` 越界、符号/硬链接与设备等非常规成员。依赖 **GNU tar**（演练 1.35）；GNU tar 的默认保护只是兜底，不是流程保证。
+12. **交换失败自动回滚（G3）**：`cp -a` 失败时脚本自动把旧 `_data` 移回原位并尝试 `docker start`，且**保留 cp 原始退出码**；若回滚本身失败，绝不启动容器（会让 PB 在空目录重建空库），按 §4.5 手工回滚。
 
 ## 4. 恢复主流程（生产，权威命令）
 
@@ -102,6 +106,8 @@ PB_VOLUME_SRC=/path/to/fake/_data BACKUP_ROOT=/path/to/fake/backups \
 
 > 该代码块由 `tests/recovery/o2-backup-restore-drill.sh` 与 `o2-doc-command-checks.sh` **逐字抽取执行**，
 > 演练已用同一份命令跑通；不要只改文档不改测试（改了两边一起跑）。
+> 块内已内置异常路径加固：G1 保留目录预检（停库前）、包成员预检（绝对路径/`..`/链接，依赖 GNU tar）、
+> G2 `trap` 失败清理（明文暂存 tar 与部分解包目录）、G3 `cp` 失败自动回滚（保留 cp 原退出码）。
 
 <!-- o2:canonical-restore:start -->
 ```bash
@@ -126,18 +132,52 @@ READY_WAIT="${READY_WAIT:-5}"
 command -v age >/dev/null && command -v sqlite3 >/dev/null || { echo "[ERROR] 缺少 age 或 sqlite3" >&2; exit 1; }
 head -c 22 "${BACKUP_PKG}" | grep -q 'age-encryption.org/v1' || { echo "[ERROR] ${BACKUP_PKG} 不是 age 密文" >&2; exit 1; }
 [ -d "${TARGET_DIR}" ] || { echo "[ERROR] 生产卷目录不存在: ${TARGET_DIR}" >&2; exit 1; }
+# G1：保留目录必须尚不存在——在解密/停库前判定，避免「停机后才发现冲突」把服务留在停止态
+if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在（可能上次恢复残留）: ${PRESERVED_DIR}" >&2; exit 1; fi
 
 # ---- 1. 解密到暂存 tar（单独核对 age 退出码；此时容器仍在运行、生产卷未动）----
 umask 077
-mkdir -p "${RESTORE_DIR}"
+mkdir -p "${RESTORE_ROOT}"
+RESTORE_DIR_CREATED=0
+if [ ! -d "${RESTORE_DIR}" ]; then mkdir -p "${RESTORE_DIR}"; RESTORE_DIR_CREATED=1; fi
 STAGE_TAR="${RESTORE_DIR}/pb_data-${STAMP}.tar"
+MEMBER_LIST="${RESTORE_ROOT}/members-${STAMP}.txt"
+MEMBER_TYPES="${RESTORE_ROOT}/members-types-${STAMP}.txt"
+
+# G2：任何非零退出都删除明文暂存 tar；本次新建的恢复目录在失败时整体删除（不留部分解包明文）
+cleanup_stage() {
+    local rc=$?
+    rm -f "${STAGE_TAR}" "${MEMBER_LIST}" "${MEMBER_TYPES}" 2>/dev/null || true
+    if [ "${rc}" -ne 0 ] && [ "${RESTORE_DIR_CREATED}" = "1" ]; then rm -rf "${RESTORE_DIR}" 2>/dev/null || true; fi
+    exit "${rc}"
+}
+trap cleanup_stage EXIT
+
 age -d -i "${AGE_KEY_FILE}" "${BACKUP_PKG}" > "${STAGE_TAR}"
 echo "[OK] age 解密 exit=0（$(stat -c%s "${STAGE_TAR}") bytes）"
 
+# ---- 1b. 包成员预检：显式拒绝绝对路径 / .. 越界 / 链接等非常规成员（G4）----
+# 不依赖 GNU tar 的默认保护：任何命中都在解包前中止，生产卷与容器均未动。
+if ! tar -tzf "${STAGE_TAR}" > "${MEMBER_LIST}"; then
+    echo "[ERROR] 无法读取包内 tar 列表（包截断/损坏），已中止" >&2; exit 1
+fi
+if grep -qE '^/|(^|/)\.\.(/|$)' "${MEMBER_LIST}"; then
+    echo "[ERROR] 备份包含绝对路径或 .. 越界成员，拒绝解包（成员清单: ${MEMBER_LIST}）" >&2; exit 1
+fi
+if ! tar -tvzf "${STAGE_TAR}" > "${MEMBER_TYPES}"; then
+    echo "[ERROR] 无法读取包内成员类型，已中止" >&2; exit 1
+fi
+if awk '/^[-dlbcp]/ { print substr($1,1,1) }' "${MEMBER_TYPES}" | grep -qvE '^[-d]$'; then
+    echo "[ERROR] 备份包含符号链接/硬链接/设备等非常规成员，拒绝解包（类型清单: ${MEMBER_TYPES}）" >&2; exit 1
+fi
+echo "[OK] 包成员预检通过（仅普通文件/目录，无绝对路径与 .. 越界）"
+
 # ---- 2. 解包到独立新目录（单独核对 tar 退出码；仍不碰生产卷）----
-tar -xzf "${STAGE_TAR}" -C "${RESTORE_DIR}"
+if ! tar -xzf "${STAGE_TAR}" -C "${RESTORE_DIR}"; then
+    echo "[ERROR] tar 解包失败（包截断/损坏）；已中止，明文暂存与部分解包目录由 trap 清理" >&2; exit 1
+fi
 echo "[OK] tar 解包 exit=0"
-rm -f "${STAGE_TAR}"   # 明文 tar 只做暂存，解包后立即删除
+rm -f "${STAGE_TAR}"   # 明文 tar 只做暂存，成功后立即删除；失败路径由 trap 兜底
 
 # ---- 3. 校验恢复目录：完整性、无 WAL/SHM、关键文件存在 ----
 RESTORED_DB="${RESTORE_DIR}/data.db"
@@ -154,10 +194,30 @@ echo "[OK] integrity_check=ok，无 -wal/-shm 残留"
 PB_UID="$(stat -c %u "${TARGET_DIR}")"
 PB_GID="$(stat -c %g "${TARGET_DIR}")"
 docker stop "${CONTAINER}"
-if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在: ${PRESERVED_DIR}" >&2; exit 1; fi
 mv "${TARGET_DIR}" "${PRESERVED_DIR}"
 mkdir -p "${TARGET_DIR}"
-cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"
+# G3：cp 失败 → 自动回滚旧 _data 并尝试 docker start（退出码保留 cp 原码，不吞错误）
+#      注意：回滚失败时绝不 start，避免 PB 在空目录重建空库。
+rollback_swap() {
+    local cp_rc="$1"
+    echo "[ERROR] 拷贝恢复数据失败（cp rc=${cp_rc}），自动回滚旧 _data" >&2
+    rm -rf "${TARGET_DIR}" || true
+    if mv "${PRESERVED_DIR}" "${TARGET_DIR}"; then
+        if docker start "${CONTAINER}"; then
+            echo "[WARN] 已回滚旧 _data 并重启容器；按 §8 排查后重试（未发生任何数据替换）" >&2
+        else
+            echo "[ERROR] 自动回滚完成但 docker start 失败，立即按 §4.5/§8 手工处理" >&2
+        fi
+    else
+        echo "[ERROR] 自动回滚失败：旧数据仍在 ${PRESERVED_DIR}，不要直接启动容器，按 §4.5 手工回滚" >&2
+    fi
+    exit "${cp_rc}"
+}
+if cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"; then
+    :
+else
+    rollback_swap $?
+fi
 chown -R "${PB_UID}:${PB_GID}" "${TARGET_DIR}"
 chmod --reference="${PRESERVED_DIR}" "${TARGET_DIR}"
 
@@ -184,14 +244,17 @@ bash /opt/hlydwz-blog/scripts/restore-pb-data.sh
 
 | 步骤 | 目的 | 失败时的状态 |
 |---|---|---|
-| 0 预检 | 包存在、私钥 600、工具存在、包是 age 密文、卷目录存在 | 生产卷未动，容器仍运行 |
-| 1 `age -d` | 用 `-i` 文件解密，**单独核对 age 退出码** | 生产卷未动；坏包/错私钥在此失败 |
-| 2 `tar -xzf` | **单独核对 tar 退出码**，解包到独立新目录 | 生产卷未动；只剩暂存目录，可删除重来 |
+| 0 预检 | 包存在、私钥 600、工具存在、包是 age 密文、卷目录存在、**保留目录尚不存在（G1）** | 生产卷未动，容器仍运行（未停库） |
+| 1 `age -d` | 用 `-i` 文件解密，**单独核对 age 退出码** | 生产卷未动；坏包/错私钥在此失败；明文暂存由 trap 兜底删除 |
+| 1b 成员预检 | `tar -tzf` / `tar -tvzf` 显式拒绝绝对路径、`..` 越界、链接/设备等（G4） | 生产卷未动、未解包；恢复目录被 trap 清理 |
+| 2 `tar -xzf` | **单独核对 tar 退出码**，解包到独立新目录 | 生产卷未动；trap 清理明文 tar 与部分解包目录（G2） |
 | 3 校验 | `data.db` 非空、无 `-wal/-shm`、`integrity_check`/`quick_check` 均为 `ok` | 生产卷未动；直接停手排查包 |
-| 4 交换 | 停库 → 旧 `_data` 改名保留 → 重建 `_data` → 拷入 → 属主/权限对齐 | 旧数据在 `_data.pre-restore.<stamp>`，可秒级回滚 |
+| 4 交换 | 停库 → 旧 `_data` 改名保留 → 重建 `_data` → 拷入（cp 失败自动回滚并 start，G3）→ 属主/权限对齐 | cp 失败：旧数据自动回位并尝试启动，退出码=cp 原码；chown/chmod/start 失败：按 §4.5 手工回滚 |
 | 5 启动 | 启动容器，`docker ps` / 日志初检 | 失败时可回滚到 `_data.pre-restore.<stamp>` |
 
 > 为什么不用 `age -d ... | tar xzf -` 一条管道？管道中 age 失败时 tar 可能已写入部分文件，且退出码要靠 `PIPESTATUS` 才能区分。本手册默认「先解密到暂存 tar，再单独解包」，两个退出码天然分离；`PIPESTATUS` 形式只用于 §2 的只读抽查。
+
+> 自动回滚的边界（G3）：只覆盖 `cp -a` 阶段。`chown` / `chmod` / `docker start` 失败**不**自动回滚（数据已在 `_data`，旧数据仍在保留目录），按 §4.5 手工处置；不要在中间态直接 `docker start`。
 
 ### 4.3 启动后验收（业务层，必须逐项确认）
 
@@ -257,6 +320,10 @@ docker ps --filter "name=${CONTAINER}" --format '{{.Status}}'
 
 回滚后按 §4.3 重新验收。**不要**在回滚分支里再叠加第二次解包。
 
+> G3 自动回滚（`cp` 失败）成功后，旧数据已回到 `_data`、保留目录已被消费，**不需要**再执行本节。
+> 只有「自动回滚失败 / `chown`/`chmod`/`docker start` 失败 / 验收不通过」才用本节；
+> 且回滚前**不要**手动 `docker start`（PB 会在空 `_data` 重建空库）。
+
 ## 5. 负向演练（坏包/错私钥必须在停库前失败）
 
 以下命令不触碰生产卷、可在线执行；期望全部**非零退出**，且 `_data` 与容器状态不变（容器仍在 running）。
@@ -278,11 +345,34 @@ age -d -i "$AGE_KEY_FILE" /tmp/truncated.tar.gz.age > /tmp/should-not-exist-2.ta
 tar xzf "$BACKUP_PKG" -C /tmp
 # 期望 rc=2: gzip: stdin: not in gzip format
 
-# 5.4 清理临时文件
-rm -f /tmp/wrong.key /tmp/truncated.tar.gz.age /tmp/should-not-exist*.tar
+# 5.4 包成员预检（G4）：绝对路径 / .. 越界 / 链接必须在解包前被拒绝
+#     GNU tar CLI 创建时会清洗成员名，真实恶意样本只能用 python tarfile 构造：
+python3 - <<'MALICIOUS_TAR'
+import io, tarfile
+with tarfile.open('/tmp/o2-malicious.tar', 'w') as tf:
+    ti = tarfile.TarInfo('../ESCAPE.txt'); data = b'x'; ti.size = len(data)
+    tf.addfile(ti, io.BytesIO(data))
+MALICIOUS_TAR
+gzip -c /tmp/o2-malicious.tar > /tmp/o2-malicious.tar.gz
+age -r "$(age-keygen -y "$AGE_KEY_FILE")" -o /tmp/o2-malicious.tar.gz.age /tmp/o2-malicious.tar.gz
+# 用 §4.1 块执行：期望在 1b 步骤输出「拒绝解包」并 rc=1，容器未停止、目标目录 SHA-256 快照不变。
+# 依赖 GNU tar（演练 1.35）：预检是显式判定，不是「靠 tar 默认拒绝」。
+
+# 5.5 age 解密成功但 tar 损坏（截断归档）→ 必须在解包阶段失败且不留明文（G2）
+#     PLAIN_PKG 为 §2.1 生成的明文兜底包路径
+TMPD="$(mktemp -d)"; gzip -dc "$PLAIN_PKG" > "$TMPD/full.tar"
+head -c $(( $(stat -c%s "$TMPD/full.tar") * 4 / 10 )) "$TMPD/full.tar" > "$TMPD/half.tar"
+gzip -c "$TMPD/half.tar" > "$TMPD/broken.tar.gz"
+age -r "$(age-keygen -y "$AGE_KEY_FILE")" -o "$TMPD/broken.tar.gz.age" "$TMPD/broken.tar.gz"
+# 用 §4.1 块执行：期望非零退出；RESTORE_ROOT 下无 *.tar、部分解包目录不存在（trap 已清理）。
+
+# 5.6 清理临时文件
+rm -rf /tmp/wrong.key /tmp/truncated.tar.gz.age /tmp/should-not-exist*.tar \
+       /tmp/o2-malicious.tar /tmp/o2-malicious.tar.gz /tmp/o2-malicious.tar.gz.age "$TMPD"
 ```
 
 演练实测结果（2026-11-28，合成数据）：错误私钥 `age rc=1`、截断包 `age rc=1`、`tar xzf` 作用于 `.age` 为 `rc=2`；两次失败后目标目录 SHA-256 快照前后完全一致，无半解包残留。
+异常路径加固后实测（2026-11-28，GNU tar 1.35、age 1.3.2）：G1 保留目录冲突 `rc=1` 且**未调用** `docker stop`；G2 解密成功但 tar 失败 `rc=2`，明文暂存 tar 与部分解包目录均被 `trap` 清理；G3 注入 `cp rc=28`，整块退出码仍为 `28`、旧 `_data` 自动回位并调用 `docker start`；G4 的 `..` 越界 / 绝对路径 / 符号链接三类恶意包全部 `rc≠0`（命中「拒绝解包」），目标目录零改动。
 
 ## 6. 恢复后验证清单
 
@@ -305,13 +395,14 @@ rm -f /tmp/wrong.key /tmp/truncated.tar.gz.age /tmp/should-not-exist*.tar
 | 演练日期 | 2026-11-28（Asia/Shanghai） |
 | 数据来源 | PocketBase **0.22.48** 隔离实例 + 仓库真实 `pb_migrations`（52 个集合），API 写入 1 篇演练文章 + 1 个附件 |
 | 源 posts 记录数 | 1 |
-| 源附件 SHA-256 | `2f178596b051d91a74100766935011fb6da271f190bafe23fad72c61c68f6483`（111 bytes） |
-| 备份包 | `pb_data-20261128-0843.tar.gz.age` |
-| 包体积 / SHA-256 | `56641 bytes` / `93f7bfb179d95162ccaae026ce2c5f30c6a46fdd55128d9e6d77acb63ded2ebb`（同一次运行；重复运行因 PB 随机 ID/时间戳会略有差异，实测 55.3–55.4 KiB / 56641–56693 bytes） |
-| 工具版本 | age **v1.3.2** / sqlite3 **3.54.1** / PocketBase **0.22.48** |
-| RTO（解密解包 + 交换 + 启动 PB + API 校验） | **605 ms**（canonical 恢复块 70 ms + 启动 PB 并 API 校验 535 ms；重复运行 605–638 ms） |
-| 校验结果 | **40/40** 检查通过（`bash tests/recovery/o2-backup-restore-drill.sh`） |
+| 源附件 SHA-256 | `31d863393eb12d96a278b12647fcf43cc686cd150fb6a2140c76d0de5ba7345a`（111 bytes；附件内容每次演练随机生成，SHA 随之变化） |
+| 备份包 | `pb_data-20261128-2036.tar.gz.age` |
+| 包体积 / SHA-256 | `56718 bytes` / `aefb38a291506e41f57587548f7b15e564cb957b8388ca1c82a9e390f5d4816c`（同一次运行；重复运行因 PB 随机 ID/时间戳会略有差异，实测 56641–56718 bytes） |
+| 工具版本 | age **v1.3.2** / sqlite3 **3.54.1** / GNU tar **1.35** / PocketBase **0.22.48** |
+| RTO（解密解包 + 交换 + 启动 PB + API 校验） | **638 ms**（canonical 恢复块 90 ms + 启动 PB 并 API 校验 548 ms；重复运行 605–638 ms） |
+| 校验结果 | **48/48** 检查通过（`bash tests/recovery/o2-backup-restore-drill.sh`）；文档契约 **123/123**（`o2-doc-command-checks.sh`）；备份脚本契约 **24/24** |
 | 负向 | 错误私钥 `age rc=1`、截断包 `age rc=1`、对 `.age` 直接 `tar xzf` 为 `rc=2`；目标卷 SHA-256 快照前后一致 |
+| 异常路径（G1–G4） | G1 保留目录冲突 `rc=1` 且未调用 `docker stop`；G2 tar 失败 `rc=2` 且无明文 tar/部分解包残留；G3 cp 注入 `rc=28` → 整块 `rc=28`、旧数据回位并 `docker start`；G4 `..` 越界包 `rc=1`（拒绝解包）、目标卷零改动 |
 
 复跑命令：
 
@@ -343,3 +434,6 @@ bash tests/recovery/o2-backup-script-contract.test.sh
 4. **未在 Docker volume 上做真实交换**：仅验证「先解包到新目录 → 校验 → 交换」的可离线路径，未验证 `docker stop/start` 与卷挂载的真实时序。
 5. **上游制品签名未验证**：age/PocketBase release 未提供 sha256sums，仅记录下载物 SHA-256。
 6. 生产存量备份**是否已安装 age** 未核实；上线前先按 §2 手动跑一次并确认产物为 `.tar.gz.age`。
+7. **GNU tar 依赖未跨版本验证**：成员预检与解包依赖 GNU tar（演练 1.35 的 `tar -tzf` / `-tvzf` 输出格式）；BSD tar / busybox tar 未验证。预检只按成员名与类型判定，不解析归档内容，也**不**构成对备份包来源的签名验证。
+8. **自动回滚只覆盖 cp 阶段（G3）**：`chown`/`chmod`/`docker start` 失败不自动回滚；未在真实 Docker volume 上制造 ENOSPC/权限错误，仅用 cp 桩注入 `rc=28` 验证。
+9. **保留目录冲突解除需人工**：G1 预检命中后不会自动删除或改名残留目录，必须人工确认后按 §4.4/§4.5 处理。

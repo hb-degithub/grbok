@@ -9,7 +9,14 @@
 #   2) docs/OPERATIONS_MANUAL.md 不再含「先 mv _data 再直接解包到不存在目录」等旧命令，
 #      且关键交换命令与权威手册逐字一致；
 #   3) 权威手册里带 <!-- o2:canonical-restore --> 标记的代码块被**逐字抽出执行**，
-#      成功路径与负向路径（错误私钥/截断包）都符合手册声明。
+#      成功路径与负向路径（错误私钥/截断包）都符合手册声明；
+#   4) 异常路径加固（G1–G4）逐条负向验证：
+#      G1 保留目录存在必须在 docker stop 之前判定（未停机、目标零改动）；
+#      G2 age 解密成功但 tar 失败时，明文暂存 tar 与部分解包目录必须被清理；
+#      G3 交换中 cp 失败必须自动回滚旧 _data、尝试 docker start、保留 cp 原错误码；
+#         并逐字执行 §4.5 canonical-rollback 块验证旧数据回位；
+#      G4 包成员预检必须显式拒绝绝对路径 / .. 越界 / 链接等非常规成员（真实恶意 tar），
+#         不能只依赖 GNU tar 默认保护。
 #
 # 另有历史缺陷回归：旧的 tar xzf <.age> / mv _data 后直接 tar 必须仍然失败，
 # 防止有人把废弃命令重新写回手册。
@@ -124,11 +131,14 @@ assert_doc_absent "${DOC_OPS}" "无清空生产卷命令" 'rm +-rf +"?/var/lib/d
 SYNC_LINES=(
     'PB_UID="$(stat -c %u "${TARGET_DIR}")"'
     'PB_GID="$(stat -c %g "${TARGET_DIR}")"'
+    'if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在（可能上次恢复残留）: ${PRESERVED_DIR}" >&2; exit 1; fi'
     'docker stop "${CONTAINER}"'
-    'if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在: ${PRESERVED_DIR}" >&2; exit 1; fi'
     'mv "${TARGET_DIR}" "${PRESERVED_DIR}"'
     'mkdir -p "${TARGET_DIR}"'
-    'cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"'
+    'if cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"; then'
+    '# G3：cp 失败 → 自动回滚旧 _data 并尝试 docker start（退出码保留 cp 原码，不吞错误）'
+    'rollback_swap() {'
+    '    echo "[ERROR] 拷贝恢复数据失败（cp rc=${cp_rc}），自动回滚旧 _data" >&2'
     'chown -R "${PB_UID}:${PB_GID}" "${TARGET_DIR}"'
     'chmod --reference="${PRESERVED_DIR}" "${TARGET_DIR}"'
     'docker start "${CONTAINER}"'
@@ -143,6 +153,26 @@ for line in "${SYNC_LINES[@]}"; do
         bad "同步缺失（backup=${in_backup} ops=${in_ops}）：${line}"
     fi
 done
+
+# G1 顺序契约：两份手册的交换块里，「保留目录已存在」检查必须排在 docker stop 之前。
+assert_check_before_stop() { # <label> <doc> <marker>
+    local label="$1" doc="$2" marker="$3" block="$WORK/order-$1.sh"
+    if ! o2_extract_doc_block "${doc}" "${marker}" "${block}"; then
+        bad "${label}：无法抽出 ${marker} 块"
+        return
+    fi
+    local chk stop
+    chk="$(grep -nF '保留目录已存在' "${block}" | head -1 | cut -d: -f1)"
+    stop="$(grep -nF 'docker stop "${CONTAINER}"' "${block}" | head -1 | cut -d: -f1)"
+    if [ -n "${chk}" ] && [ -n "${stop}" ] && [ "${chk}" -lt "${stop}" ]; then
+        ok "${label}：保留目录检查（行 ${chk}）在 docker stop（行 ${stop}）之前"
+    else
+        bad "${label}：保留目录检查未前置于 docker stop（chk=${chk:-缺} stop=${stop:-缺}）"
+    fi
+}
+mkdir -p "${WORK}"
+assert_check_before_stop "权威手册 canonical-restore" "${DOC_BACKUP}" "o2:canonical-restore"
+assert_check_before_stop "运维手册 canonical-swap" "${DOC_OPS}" "o2:canonical-swap"
 
 # --------------------------------- 3. 沙箱：构造源 + 真实加密备份 ----
 section "3. 沙箱构造真实加密备份（scripts/backup-pb-data.sh，env 覆盖路径）"
@@ -239,6 +269,177 @@ for case_name in wrongkey truncated; do
         || ok "负向 ${case_name}: 失败发生在 docker stop 之前"
 done
 [ "${VOL_SNAP}" = "$(SNAPSHOT "${VOL}")" ] && ok "负向用例后生产卷零改动" || bad "负向用例改动了生产卷"
+
+# ======================= 4b. 异常路径加固（G1–G4） =======================
+section "4b. 异常路径加固：保留目录预检 / 明文暂存清理 / 拷贝失败回滚 / 包成员预检"
+
+encrypt_tar_gz() { # <plain.tar.gz> <out.age>；用演练公钥把任意 tar.gz 封成 age 包
+    "${AGE_BIN}" -r "${RECIPIENT}" -o "$2" < "$1"
+}
+
+# ---- G1：保留目录已存在 → 必须在 docker stop 之前失败，目标卷零改动 ----
+G1_VOL="${WORK}/vol-g1"
+mkdir -p "${G1_VOL}/_data" "${G1_VOL}/_data.pre-restore.G1"
+cp -a "${SRC}/." "${G1_VOL}/_data/"
+printf 'g1-live-only' > "${G1_VOL}/_data/LIVE_ONLY.txt"
+printf 'g1-stale-preserved' > "${G1_VOL}/_data.pre-restore.G1/SENTINEL"
+G1_BEFORE="$(SNAPSHOT "${G1_VOL}")"
+( cd "${WORK}" && VOL_DIR="${G1_VOL}" BACKUP_PKG="${AGE_PKG}" AGE_KEY_FILE="${WORK}/age.key" \
+    STAMP="G1" RESTORE_ROOT="${WORK}/restore-g1" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/g1.log" 2>&1
+G1_RC=$?
+[ "${G1_RC}" -ne 0 ] && ok "G1 保留目录已存在：提前失败（rc=${G1_RC}）" || bad "G1 保留目录已存在却继续执行"
+grep -q '保留目录已存在' "${WORK}/g1.log" && ok "G1 失败信息指明保留目录冲突" || bad "G1 缺少保留目录冲突诊断"
+if grep -q '\[docker-stub\] docker stop' "${WORK}/g1.log"; then
+    bad "G1 自动执行了 docker stop（检查仍在停库后）"
+else
+    ok "G1 失败发生在 docker stop 之前（未停机）"
+fi
+[ "${G1_BEFORE}" = "$(SNAPSHOT "${G1_VOL}")" ] && ok "G1 目标卷与预存保留目录零改动" || bad "G1 失败路径改动了目标卷/保留目录"
+[ "$(cat "${G1_VOL}/_data.pre-restore.G1/SENTINEL")" = "g1-stale-preserved" ] \
+    && ok "G1 预存保留目录内容未被触碰" || bad "G1 预存保留目录被改动"
+[ ! -d "${WORK}/restore-g1" ] && ok "G1 预检失败未创建恢复目录（无残留）" || bad "G1 预检失败仍创建了恢复目录"
+
+# ---- G2：age 解密成功、tar 失败 → trap 清理明文暂存 tar 与部分解包目录 ----
+G2_VOL="${WORK}/vol-g2"
+mkdir -p "${G2_VOL}/_data"
+cp -a "${SRC}/." "${G2_VOL}/_data/"
+printf 'g2-live-only' > "${G2_VOL}/_data/LIVE_ONLY.txt"
+G2_BEFORE="$(SNAPSHOT "${G2_VOL}")"
+# 先取出真实明文 tar，截断后重新 gzip，再用演练公钥加密：
+# 结果是一个「age 能解开、tar 读到一半就 EOF」的坏包（模拟截断/损坏归档）。
+gzip -dc "${PLAIN_PKG}" > "${WORK}/g2-full.tar"
+head -c $(( $(stat -c%s "${WORK}/g2-full.tar") * 4 / 10 )) "${WORK}/g2-full.tar" > "${WORK}/g2-half.tar"
+gzip -c "${WORK}/g2-half.tar" > "${WORK}/g2-corrupt.tar.gz"
+if tar -tzf "${WORK}/g2-corrupt.tar.gz" >/dev/null 2>&1; then
+    bad "G2 坏包构造无效：截断后 tar 仍能列出（用例失去意义）"
+else
+    ok "G2 坏包构造有效：tar 无法完整读取截断归档"
+fi
+encrypt_tar_gz "${WORK}/g2-corrupt.tar.gz" "${WORK}/g2-corrupt.tar.gz.age"
+( cd "${WORK}" && VOL_DIR="${G2_VOL}" BACKUP_PKG="${WORK}/g2-corrupt.tar.gz.age" AGE_KEY_FILE="${WORK}/age.key" \
+    STAMP="G2" RESTORE_ROOT="${WORK}/restore-g2" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/g2.log" 2>&1
+G2_RC=$?
+[ "${G2_RC}" -ne 0 ] && ok "G2 解密成功但 tar 失败：非零退出（rc=${G2_RC}）" || bad "G2 坏包竟然恢复成功"
+grep -qE '解包失败|无法读取包内 tar 列表' "${WORK}/g2.log" && ok "G2 日志指出 tar 解包失败" || bad "G2 日志缺少 tar 失败诊断"
+[ "$(find "${WORK}/restore-g2" -name '*.tar' 2>/dev/null | wc -l)" -eq 0 ] \
+    && ok "G2 明文暂存 tar 已被 trap 清理（无明文残留）" || bad "G2 残留明文暂存 tar（敏感数据落盘）"
+[ ! -d "${WORK}/restore-g2/pb_data-G2" ] && ok "G2 部分解包目录已被清理（无部分解包残留）" || bad "G2 残留部分解包目录"
+if grep -q '\[docker-stub\] docker stop' "${WORK}/g2.log"; then
+    bad "G2 在坏包上执行了 docker stop"
+else
+    ok "G2 失败发生在 docker stop 之前"
+fi
+[ "${G2_BEFORE}" = "$(SNAPSHOT "${G2_VOL}")" ] && ok "G2 目标卷零改动" || bad "G2 目标卷被改动"
+
+# ---- G3：交换中 cp 失败 → 自动回滚旧 _data、尝试 docker start、保留 cp 原错误码 ----
+G3_VOL="${WORK}/vol-g3"
+mkdir -p "${G3_VOL}/_data" "${WORK}/failbin"
+cp -a "${SRC}/." "${G3_VOL}/_data/"
+printf 'g3-live-only' > "${G3_VOL}/_data/LIVE_ONLY.txt"
+G3_DB_SHA="$(sha256sum "${G3_VOL}/_data/data.db" | cut -d' ' -f1)"
+# 只让交换阶段 copy 步骤失败（ENOSPC=28），模拟磁盘满/权限错误
+printf '%s\n' '#!/usr/bin/env bash' 'echo "[fake-cp] simulated ENOSPC" >&2' 'exit 28' > "${WORK}/failbin/cp"
+chmod +x "${WORK}/failbin/cp"
+( cd "${WORK}" && PATH="${WORK}/failbin:${PATH}" VOL_DIR="${G3_VOL}" BACKUP_PKG="${AGE_PKG}" AGE_KEY_FILE="${WORK}/age.key" \
+    STAMP="G3" RESTORE_ROOT="${WORK}/restore-g3" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/g3.log" 2>&1
+G3_RC=$?
+[ "${G3_RC}" -eq 28 ] && ok "G3 cp 失败：退出码保留原错误码（rc=28，未被吞掉）" || bad "G3 cp 失败退出码 ${G3_RC}，未保留 28"
+grep -q 'cp rc=28' "${WORK}/g3.log" && ok "G3 日志保留 cp 错误码诊断" || bad "G3 日志缺少 cp 错误码"
+grep -q '自动回滚' "${WORK}/g3.log" && ok "G3 自动回滚已触发并有日志" || bad "G3 未输出自动回滚日志"
+[ -f "${G3_VOL}/_data/LIVE_ONLY.txt" ] && ok "G3 旧 _data 已自动回到原位（LIVE_ONLY 存在）" || bad "G3 旧 _data 未自动恢复"
+[ "$(sha256sum "${G3_VOL}/_data/data.db" | cut -d' ' -f1)" = "${G3_DB_SHA}" ] \
+    && ok "G3 自动回滚后 data.db 与交换前逐字节一致" || bad "G3 自动回滚后 data.db 不一致"
+[ ! -e "${G3_VOL}/_data.pre-restore.G3" ] && ok "G3 保留目录已被回滚消费（无重复保留目录）" || bad "G3 自动回滚后保留目录仍在"
+grep -q '\[docker-stub\] docker start' "${WORK}/g3.log" && ok "G3 自动回滚后尝试启动容器" || bad "G3 自动回滚后未尝试启动容器"
+[ "$(find "${WORK}/restore-g3" -name '*.tar' 2>/dev/null | wc -l)" -eq 0 ] \
+    && ok "G3 失败路径同样无明文暂存 tar" || bad "G3 失败路径残留明文暂存 tar"
+
+# ---- G3b：逐字执行 §4.5 canonical-rollback 块，旧数据必须回位 ----
+RB="${WORK}/canonical-rollback.sh"
+if o2_extract_doc_block "${DOC_BACKUP}" "o2:canonical-rollback" "${RB}"; then
+    ok "已抽出 canonical-rollback 块（$(wc -l < "${RB}") 行）"
+else
+    bad "无法抽出 canonical-rollback 块"
+fi
+bash -n "${RB}" && ok "canonical-rollback 块 bash -n 通过" || bad "canonical-rollback 块语法错误"
+RB_VOL="${WORK}/vol-rb"
+mkdir -p "${RB_VOL}/_data" "${RB_VOL}/_data.pre-restore.ROLL"
+cp -a "${SRC}/." "${RB_VOL}/_data.pre-restore.ROLL/"
+printf 'rollback-live-only' > "${RB_VOL}/_data.pre-restore.ROLL/LIVE_ONLY.txt"
+( cd "${WORK}" && VOL_DIR="${RB_VOL}" STAMP="ROLL" CONTAINER="blog-pocketbase" bash "${RB}" ) > "${WORK}/rb.log" 2>&1
+RB_RC=$?
+[ "${RB_RC}" -eq 0 ] && ok "canonical-rollback 块执行退出码 0" || bad "canonical-rollback 块退出码 ${RB_RC}"
+[ -f "${RB_VOL}/_data/LIVE_ONLY.txt" ] && ok "回滚块把旧数据恢复回 _data（LIVE_ONLY 存在）" || bad "回滚块未恢复旧数据"
+[ ! -e "${RB_VOL}/_data.pre-restore.ROLL" ] && ok "回滚块消费保留目录（无残留同名目录）" || bad "回滚块后保留目录仍在"
+grep -q '\[docker-stub\] docker start' "${WORK}/rb.log" && ok "回滚块调用了 docker start" || bad "回滚块未调用 docker start"
+
+# ---- G4：包成员预检（绝对路径 / .. 越界 / 链接）必须显式拒绝，真实恶意 tar 负向 ----
+grep -q 'tar -tzf' "${BLOCK}" && ok "canonical 块含包成员列表预检（tar -tzf）" || bad "canonical 块缺少成员列表预检"
+grep -q '拒绝解包' "${BLOCK}" && ok "canonical 块对危险成员显式拒绝解包" || bad "canonical 块缺少危险成员拒绝"
+grep -q 'GNU tar' "${DOC_BACKUP}" && ok "权威手册说明 GNU tar 依赖/要求" || bad "手册未说明 GNU tar 要求（不能只依赖默认保护）"
+LIST_LINE="$(grep -n 'tar -tzf' "${BLOCK}" | head -1 | cut -d: -f1)"
+X_LINE="$(grep -n 'tar -xzf' "${BLOCK}" | head -1 | cut -d: -f1)"
+if [ -n "${LIST_LINE}" ] && [ -n "${X_LINE}" ] && [ "${LIST_LINE}" -lt "${X_LINE}" ]; then
+    ok "成员预检（行 ${LIST_LINE}）前置于解包（行 ${X_LINE}）"
+else
+    bad "成员预检未前置于解包（list=${LIST_LINE:-缺} extract=${X_LINE:-缺}）"
+fi
+
+# 用 Python tarfile 直接构造恶意成员（GNU tar CLI 创建时会清洗名字，造不出样本）
+python3 - "${WORK}" <<'PY'
+import io, os, sys, tarfile
+work = sys.argv[1]
+
+def write_tar(path, members):
+    with tarfile.open(path, "w") as tf:
+        for name, kind, payload, linkname in members:
+            ti = tarfile.TarInfo(name)
+            ti.mode = 0o644
+            if kind == "file":
+                data = payload.encode()
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+            elif kind == "symlink":
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = linkname
+                tf.addfile(ti)
+
+write_tar(os.path.join(work, "mal-traversal.tar"), [
+    ("../G4_TRAVERSAL_ESCAPE.txt", "file", "TRAVERSAL-ESCAPED", None),
+])
+write_tar(os.path.join(work, "mal-absolute.tar"), [
+    (os.path.join(work, "G4_ABS_ESCAPE.txt"), "file", "ABSOLUTE-ESCAPED", None),
+])
+write_tar(os.path.join(work, "mal-symlink.tar"), [
+    ("evil-link", "symlink", None, os.path.join(work, "G4_SYMLINK_TARGET")),
+    ("evil-link/PWNED.txt", "file", "SYMLINK-ESCAPED", None),
+])
+PY
+
+for case_name in traversal absolute symlink; do
+    gzip -c "${WORK}/mal-${case_name}.tar" > "${WORK}/mal-${case_name}.tar.gz"
+    encrypt_tar_gz "${WORK}/mal-${case_name}.tar.gz" "${WORK}/mal-${case_name}.tar.gz.age"
+    G4_VOL="${WORK}/vol-g4-${case_name}"
+    mkdir -p "${G4_VOL}/_data"
+    cp -a "${SRC}/." "${G4_VOL}/_data/"
+    printf 'g4-live-%s' "${case_name}" > "${G4_VOL}/_data/LIVE_ONLY.txt"
+    G4_BEFORE="$(SNAPSHOT "${G4_VOL}")"
+    ( cd "${WORK}" && VOL_DIR="${G4_VOL}" BACKUP_PKG="${WORK}/mal-${case_name}.tar.gz.age" AGE_KEY_FILE="${WORK}/age.key" \
+        STAMP="G4-${case_name}" RESTORE_ROOT="${WORK}/restore-g4-${case_name}" READY_WAIT=0 bash "${BLOCK}" ) \
+        > "${WORK}/g4-${case_name}.log" 2>&1
+    G4_RC=$?
+    [ "${G4_RC}" -ne 0 ] && ok "G4 ${case_name}：恶意包被拒绝（rc=${G4_RC}）" || bad "G4 ${case_name}：恶意包竟然被接受"
+    grep -q '拒绝解包' "${WORK}/g4-${case_name}.log" && ok "G4 ${case_name}：命中成员预检拒绝" || bad "G4 ${case_name}：未命中成员预检"
+    if grep -q '\[docker-stub\] docker stop' "${WORK}/g4-${case_name}.log"; then
+        bad "G4 ${case_name}：预检失败前已停止容器"
+    else
+        ok "G4 ${case_name}：拒绝发生在 docker stop 之前"
+    fi
+    [ "${G4_BEFORE}" = "$(SNAPSHOT "${G4_VOL}")" ] && ok "G4 ${case_name}：目标卷零改动" || bad "G4 ${case_name}：目标卷被改动"
+done
+[ -z "$(find "${WORK}" -name 'G4_TRAVERSAL_ESCAPE.txt' 2>/dev/null)" ] && ok "G4 traversal：未写出越界文件" || bad "G4 traversal：越界文件被写出"
+[ ! -e "${WORK}/G4_ABS_ESCAPE.txt" ] && ok "G4 absolute：绝对路径成员未落到真实位置" || bad "G4 absolute：绝对路径成员被写出"
+[ ! -e "${WORK}/G4_SYMLINK_TARGET/PWNED.txt" ] && ok "G4 symlink：链接目标未被写入" || bad "G4 symlink：链接目标被写入"
 
 # --------------------------------- 5. 历史缺陷回归（废弃命令必须仍失败） ----
 section "5. 历史缺陷回归：废弃命令必须仍然失败"
