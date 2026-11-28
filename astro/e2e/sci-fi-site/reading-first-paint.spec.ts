@@ -327,6 +327,20 @@ test.describe('@reading-first-paint R1 正常水合', () => {
 
     await expectArticleReadable(page);
 
+    // 交互岛（点赞/收藏）必须自己就是顶层 astro-island：嵌套时它要等外层
+    // 装饰岛水合后才可用（R1 复审）。这里的判据看真实 SSR DOM 结构，
+    // 不依赖字符串契约，改再多的样式也不会误伤。
+    await expect(page.getByRole('button', { name: '收藏', exact: true })).toHaveCount(1);
+    const nestedIslandCount = await page
+      .locator('article astro-island')
+      .evaluateAll((islands) =>
+        islands.filter((island) => island.parentElement?.closest('astro-island')).length,
+      );
+    expect(
+      nestedIslandCount,
+      '文章区域存在嵌套 astro-island：内层交互岛（点赞/收藏）会被外层装饰岛的水合拖住',
+    ).toBe(0);
+
     const afterHydration = await title.boundingBox();
     expect(afterHydration, '标题在首帧后有布局盒').not.toBeNull();
     expect(
@@ -344,12 +358,14 @@ test.describe('@reading-first-paint R1 reduced-motion', () => {
   test.use({ javaScriptEnabled: true });
 
   test('R1 reduced-motion：首帧与水合后均无 opacity:0 祖先', async ({ page }) => {
+    await installHydrationProbe(page);
     await mockBrowserCollections(page);
     await installStorage(page, 'light');
     await page.emulateMedia({ reducedMotion: 'reduce' });
 
     const response = await page.goto(POST_URL, { waitUntil: 'domcontentloaded' });
     expect(response?.status()).toBe(200);
+    const ssrHtml = await response!.text();
 
     const reduceMatches = await page.evaluate(
       () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -360,7 +376,10 @@ test.describe('@reading-first-paint R1 reduced-motion', () => {
     await expectReadable(title, '文章标题（reduced-motion 首帧）');
     const firstPaint = await title.boundingBox();
 
+    // 用例名声称「水合后」：必须真的等到水合（探针 + ssr 属性移除），
+    // 不能用固定 1200ms 的 sleep 假装水合已经发生。
     await page.waitForLoadState('load');
+    await expectHydrated(page, ssrHtml);
     await page.waitForTimeout(1200);
 
     await expectArticleReadable(page);
