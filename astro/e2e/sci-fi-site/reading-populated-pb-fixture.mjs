@@ -274,6 +274,19 @@ async function handle(req, res) {
     return;
   }
 
+  // 标签关系查询：SSR 的 /tags/[slug] 与客户端 SDK 都依赖 post_tags。
+  // 真实关系指向已有已发布文章；若缺 status 过滤，夹具会把草稿混入结果，
+  // 从而让公开过滤回归直接失败，而不是被测试环境掩盖。
+  if (pathname === '/api/collections/post_tags/records') {
+    const filter = url.searchParams.get('filter') ?? '';
+    const tagId = filterValue(filter, 'tag_id');
+    const items = tagId === dataset.tag.id
+      ? [{ id: 'post_tag-e2e-fixture', post_id: dataset.publishedPost.id, tag_id: dataset.tag.id }]
+      : [];
+    sendJson(res, 200, listResponse(items, 1, 500));
+    return;
+  }
+
   // SSR 详情页唯一的数据入口：filter = slug="..." && status="published"。
   // R2 列表走同一个集合路径，但没有 slug；两者在这里分流，详情行为保持不变。
   if (pathname === '/api/collections/posts/records') {
@@ -304,7 +317,7 @@ async function handle(req, res) {
 
     // 关键：没有 status="published" 的过滤时，夹具故意把草稿一起返回。
     // 取数漏掉公开过滤的缺陷会因此直接出现在断言里，而不是被夹具掩盖。
-    let pool = publishedOnly ? FEED_POSTS : [...FEED_POSTS, DRAFT_RECORD];
+    let pool = publishedOnly ? [dataset.publishedPost, ...FEED_POSTS] : [dataset.publishedPost, ...FEED_POSTS, DRAFT_RECORD];
     const idsMatch = filter.match(/id\s+in\s*"([^"]*)"/);
     if (idsMatch) {
       const allowed = new Set(

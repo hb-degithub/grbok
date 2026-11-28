@@ -316,11 +316,12 @@ test('@reading-populated R3 评论只展示 approved + 表单/互动加载', asy
   await expect(comments.getByText(/DELETED_SENTINEL/)).toHaveCount(0);
   await expect(comments.locator('article')).toHaveCount(2);
 
-  // 评论表单加载
-  await expect(comments.locator('#comment-content')).toBeVisible();
-  await expect(comments.getByLabel('昵称')).toBeVisible();
-  await expect(comments.getByLabel('邮箱（可选）')).toBeVisible();
-  await expect(comments.getByRole('button', { name: '发表评论' })).toBeVisible();
+  // 匿名访客的现行产品契约是登录提示，不展示昵称/邮箱表单。
+  // 登录后的评论表单行为由 CommentForm / CommentSection 单测覆盖；
+  // 这里验证登录入口可用，且公开评论不受登录提示影响。
+  await expect(comments.getByRole('heading', { name: '登录后可评论' })).toBeVisible();
+  await expect(comments.getByRole('link', { name: '去登录' })).toHaveAttribute('href', '/login');
+  await expect(comments.locator('#comment-content')).toHaveCount(0);
 
   // 点赞 / 收藏 / 分享：游客点击点赞只提示登录，不做本地 +1。
   const actions = page.getByRole('button', { name: '收藏', exact: true }).locator('xpath=..');
@@ -384,7 +385,7 @@ test('@reading-populated R5 标签不存在 404；存在的标签仍可读', asy
   // 同一轮里存在的标签必须是 200 且能加载文章，证明 404 不是「环境全挂」。
   const known = await page.goto(`/tags/${DATASET.tag.slug}`, { waitUntil: 'domcontentloaded' });
   expect(known?.status(), '存在的标签应返回 200').toBe(200);
-  await expect(page.getByRole('heading', { name: DATASET.tag.name })).toBeVisible();
+  await expect(page.getByRole('heading', { name: DATASET.tag.name, exact: true })).toBeVisible();
   await page.locator('#tag-posts-title').scrollIntoViewIfNeeded();
   await expect(
     page.getByRole('link', { name: `阅读文章：${DATASET.publishedPost.title}` }),
