@@ -361,10 +361,13 @@ TARGET_DIR="${VOL_DIR}/_data"
 PRESERVED_DIR="${VOL_DIR}/_data.pre-restore.${STAMP}"
 CONTAINER="${CONTAINER:-blog-pocketbase}"
 
-[ -d "${PRESERVED_DIR}" ] || { echo "[ERROR] 保留目录不存在: ${PRESERVED_DIR}" >&2; exit 1; }
+[ -s "${PRESERVED_DIR}/data.db" ] || { echo "[ERROR] 保留目录缺少 data.db，拒绝回滚: ${PRESERVED_DIR}" >&2; exit 1; }
 docker stop "${CONTAINER}"
-rm -rf "${TARGET_DIR}"
-mv "${PRESERVED_DIR}" "${TARGET_DIR}"
+if ! rm -rf "${TARGET_DIR}" || [ -e "${TARGET_DIR}" ]; then
+    echo "[ERROR] 无法清空 ${TARGET_DIR}，禁止启动；旧数据仍在 ${PRESERVED_DIR}，人工处置" >&2
+    exit 1
+fi
+mv -T "${PRESERVED_DIR}" "${TARGET_DIR}"
 docker start "${CONTAINER}"
 sleep 5
 docker ps --filter "name=${CONTAINER}" --format '{{.Status}}'

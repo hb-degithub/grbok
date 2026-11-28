@@ -169,17 +169,16 @@ df -h
 # 方案1: 重启容器
 docker restart blog-pocketbase
 
-# 方案2: 检查数据文件权限
-chown -R root:root /var/lib/docker/volumes/blog_pb_data/_data/
+# 方案2: 检查数据文件权限（按现网容器实际 uid/gid，禁止硬编码属主）
+stat -c '%u:%g %a %n' /var/lib/docker/volumes/blog_pb_data/_data/
+docker inspect blog-pocketbase --format '{{.Config.User}}'
 
 # 方案3: 修复数据库
 sqlite3 /var/lib/docker/volumes/blog_pb_data/_data/data.db "PRAGMA integrity_check;"
 
-# 方案4: 从备份恢复
-docker stop blog-pocketbase
-cd /opt/hlydwz-blog/backups/pb_data/
-tar -xzf pb_data-20260814-0330.tar.gz -C /var/lib/docker/volumes/blog_pb_data/_data/
-docker start blog-pocketbase
+# 方案4: 从备份恢复（旧明文直解命令已废弃）
+# 必须先阅读并逐字执行权威流程，禁止直接解包到运行中的卷：
+# docs/pb-data-backup-restore.md §4（.tar.gz.age → 独立目录校验 → 停库交换）
 ```
 
 ---
@@ -378,11 +377,9 @@ fsck /dev/vda3
 # 方案1: 尝试修复数据库
 sqlite3 /var/lib/docker/volumes/blog_pb_data/_data/data.db ".recover" | sqlite3 /tmp/recovered.db
 
-# 方案2: 从备份恢复
-docker stop blog-pocketbase
-cd /opt/hlydwz-blog/backups/pb_data/
-tar -xzf pb_data-20260814-0330.tar.gz -C /var/lib/docker/volumes/blog_pb_data/_data/
-docker start blog-pocketbase
+# 方案2: 从备份恢复（以下仅为入口，不是可直接粘贴的恢复命令）
+# 旧 tar -xzf ... -C .../_data/ 已废弃；请执行权威手册的加密恢复流程：
+# docs/pb-data-backup-restore.md §4（独立目录解密、校验、交换、回滚）
 
 # 方案3: 检查磁盘
 # 联系阿里云技术支持
@@ -488,9 +485,9 @@ docker stop blog-pocketbase blog-caddy blog-admin-auth
 # 2. 备份当前数据（以防万一）
 mv /opt/hlydwz-blog/current /opt/hlydwz-blog/current.broken.$(date +%Y%m%d_%H%M%S)
 
-# 3. 从备份恢复
-cd /opt/hlydwz-blog/backups/
-tar -xzf pb_data-20260814-0330.tar.gz -C /var/lib/docker/volumes/blog_pb_data/_data/
+# 3. 从备份恢复（旧命令已废弃，不要在灾难恢复时直接 tar 解进数据卷）
+# 按 docs/pb-data-backup-restore.md §4 执行 .tar.gz.age 解密、校验与交换；
+# 完成后再恢复代码并启动服务。
 
 # 4. 恢复代码
 # 从Git仓库或本地备份恢复代码到 /opt/hlydwz-blog/current/
@@ -515,28 +512,7 @@ systemctl status blog-astro-ssr
 
 **适用场景**: 数据库损坏，需要从备份恢复
 
-**恢复步骤**:
-
-```bash
-# 1. 停止PocketBase
-docker stop blog-pocketbase
-
-# 2. 备份当前数据
-mv /var/lib/docker/volumes/blog_pb_data/_data /var/lib/docker/volumes/blog_pb_data/_data.broken.$(date +%Y%m%d_%H%M%S)
-
-# 3. 创建新数据目录
-mkdir -p /var/lib/docker/volumes/blog_pb_data/_data
-
-# 4. 从备份恢复
-cd /opt/hlydwz-blog/backups/pb_data/
-tar -xzf pb_data-20260814-0330.tar.gz -C /var/lib/docker/volumes/blog_pb_data/_data/
-
-# 5. 启动PocketBase
-docker start blog-pocketbase
-
-# 6. 验证数据
-sqlite3 /var/lib/docker/volumes/blog_pb_data/_data/data.db "SELECT COUNT(*) FROM posts;"
-```
+**恢复步骤**: 本节旧版“停止后把明文 tar 直接解进 `_data`”流程已废弃。请使用 [pb_data 备份与恢复权威手册](./pb-data-backup-restore.md) §4：先在独立目录解密 `.tar.gz.age` 并校验，再停库交换，保留可回滚副本；不要在本节旧命令上修补执行。
 
 ---
 

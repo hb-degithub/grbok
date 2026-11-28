@@ -163,6 +163,8 @@ assert_doc_absent "${DOC_OPS}" "无 tar -tzf pb_data-日期 旧校验" 'tar +-tz
 assert_doc_absent "${DOC_OPS}" "无清空生产卷命令" 'rm +-rf +"?/var/lib/docker/volumes/blog_pb_data/_data'
 
 SYNC_LINES=(
+    "trap 'exit 130' INT"
+    "trap 'exit 143' TERM HUP"
     'PB_UID="$(stat -c %u "${TARGET_DIR}")"'
     'PB_GID="$(stat -c %g "${TARGET_DIR}")"'
     'if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在（可能上次恢复残留）: ${PRESERVED_DIR}" >&2; exit 1; fi'
@@ -490,6 +492,33 @@ RB_RC=$?
 [ -f "${RB_VOL}/_data/LIVE_ONLY.txt" ] && ok "回滚块把旧数据恢复回 _data（LIVE_ONLY 存在）" || bad "回滚块未恢复旧数据"
 [ ! -e "${RB_VOL}/_data.pre-restore.ROLL" ] && ok "回滚块消费保留目录（无残留同名目录）" || bad "回滚块后保留目录仍在"
 grep -q '\[docker-stub\] docker start' "${WORK}/rb.log" && ok "回滚块调用了 docker start" || bad "回滚块未调用 docker start"
+
+# 人工回滚负向：rm 假成功但目标仍存在时，禁止嵌套恢复或启动空库。
+RB_REFUSE_VOL="${WORK}/vol-rb-refuse"
+mkdir -p "${RB_REFUSE_VOL}/_data" "${RB_REFUSE_VOL}/_data.pre-restore.REFUSE"
+cp -a "${SRC}/." "${RB_REFUSE_VOL}/_data.pre-restore.REFUSE/"
+printf 'must-stay-preserved' > "${RB_REFUSE_VOL}/_data.pre-restore.REFUSE/LIVE_ONLY.txt"
+REFUSE_RM="${WORK}/rm-refuse"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "${REFUSE_RM}"
+chmod +x "${REFUSE_RM}"
+REFUSE_BIN="${WORK}/rb-refuse-bin"
+mkdir -p "${REFUSE_BIN}"
+ln -s "${REFUSE_RM}" "${REFUSE_BIN}/rm"
+(
+    cd "${WORK}" && PATH="${REFUSE_BIN}:${PATH}" VOL_DIR="${RB_REFUSE_VOL}" \
+        STAMP="REFUSE" CONTAINER="blog-pocketbase" bash "${RB}"
+) > "${WORK}/rb-refuse.log" 2>&1
+RB_REFUSE_RC=$?
+[ "${RB_REFUSE_RC}" -ne 0 ] && ok "人工回滚 rm 残留：非零退出" || bad "人工回滚 rm 残留却报告成功"
+if grep -q '\[docker-stub\] docker start' "${WORK}/rb-refuse.log"; then
+    bad "人工回滚 rm 残留后仍启动容器"
+else
+    ok "人工回滚 rm 残留：未调用 docker start"
+fi
+[ -f "${RB_REFUSE_VOL}/_data.pre-restore.REFUSE/LIVE_ONLY.txt" ] \
+    && ok "人工回滚失败：旧数据仍在保留目录" || bad "人工回滚失败：保留目录旧数据丢失"
+[ ! -e "${RB_REFUSE_VOL}/_data/_data.pre-restore.REFUSE" ] \
+    && ok "人工回滚失败：未把保留目录嵌进目标" || bad "人工回滚失败：保留目录被嵌套移动"
 
 # ---- G4：包成员预检（绝对路径 / .. 越界 / 链接）必须显式拒绝，真实恶意 tar 负向 ----
 grep -q 'tar -tzf' "${BLOCK}" && ok "canonical 块含包成员列表预检（tar -tzf）" || bad "canonical 块缺少成员列表预检"

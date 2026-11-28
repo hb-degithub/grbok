@@ -463,6 +463,8 @@ tail -f /opt/hlydwz-blog/backups/backup.log
 <!-- o2:canonical-swap:start -->
 ```bash
 set -euo pipefail
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 VOL_DIR="${VOL_DIR:-/var/lib/docker/volumes/blog_pb_data}"
 STAMP="${STAMP:-$(date +%Y%m%d-%H%M%S)}"
