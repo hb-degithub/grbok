@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import React from 'react';
 
 import PostCard from './PostCard';
@@ -184,5 +185,22 @@ describe('PostCard（编号行）', () => {
     expect(link).not.toBeNull();
     expect(link?.textContent).toContain('01');
     expect(link?.textContent).toContain('编号行里的真实标题');
+  });
+
+  it('SSR 首份 HTML 不写死 opacity:0（无 JS 时文章行必须可见）', () => {
+    // R2 审查阻塞项 C1：`initial="hidden"` 会被 framer-motion 渲成
+    // style="opacity:0;transform:translateY(8px)"。关闭 JS 时这一行永远不可见。
+    const markup = renderToStaticMarkup(<PostCard post={makePost()} index={3} />);
+
+    expect(markup, 'SSR 必须直出真实标题与文章链接').toContain('编号行里的真实标题');
+    expect(markup).toContain('href="/posts/numbered-row-post"');
+
+    const opacities = [...markup.matchAll(/style="([^"]*)"/g)]
+      .map((match) => match[1]?.match(/opacity:\s*([0-9.]+)/)?.[1])
+      .filter((value): value is string => Boolean(value))
+      .map(Number);
+    expect(opacities.filter((value) => !(value > 0)), 'SSR 首份 HTML 不得出现 opacity:0').toEqual(
+      [],
+    );
   });
 });

@@ -105,12 +105,11 @@ function pageHref(page: number): string {
 }
 
 /** 骨架行：与最终行的列结构一致，避免加载完成时的布局跳动。 */
-function SkeletonRow({ index }: { index: number }) {
+function SkeletonRow() {
   return (
     <motion.li
-      initial={{ opacity: 0 }}
+      initial={false}
       animate={{ opacity: 1 }}
-      transition={{ delay: index * 0.03, duration: 0.3 }}
       className="flex items-start gap-x-4 border-b border-[var(--sf-line-soft)] py-6 sm:gap-x-6"
       aria-hidden="true"
     >
@@ -172,7 +171,9 @@ export default function PostList({
   const pageCount = reuseInitialFeed ? initialFeed!.totalPages : totalPages;
 
   // 越界页与「没有文章」必须区分：越界不渲染文章，也不静默夹到最后一页。
-  const outOfRange = !activeError && pageCount > 0 && currentPage > pageCount;
+  // `!isLoading` 是必需的（R2 审查阻塞项 I1）：切到客户端取数的那一帧，pageCount
+  // 还是上一次查询的旧值（例如首屏 1 页），新页码会被误判成越界并先闪一屏错误提示。
+  const outOfRange = !activeError && !isLoading && pageCount > 0 && currentPage > pageCount;
 
   const requestPage = useCallback(
     (next: number) => {
@@ -191,6 +192,24 @@ export default function PostList({
     retry();
   }, [retry]);
 
+  /**
+   * 分页锚点点击：普通左键才由岛接管。
+   *
+   * Ctrl/Cmd/Shift/Alt 点击与中键是浏览器「在新标签/新窗口打开」的原生手势，
+   * 一旦 preventDefault 就会失效——这是链接最基本的可用性，不能被软导航吃掉。
+   */
+  const handlePagingClick = useCallback(
+    (event: React.MouseEvent<HTMLAnchorElement>, next: number) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+        return;
+      }
+      // 有 JS 时由岛接管：不发整页导航，只发一次客户端列表请求。
+      event.preventDefault();
+      requestPage(next);
+    },
+    [requestPage],
+  );
+
   const pageTokens = buildPageWindow(currentPage, pageCount);
   // 无 JS 的兜底入口：阅读页回到当前页 URL，首页回到 `/`。
   const retryHref = syncPageQuery ? pageHref(currentPage) : '/';
@@ -200,7 +219,7 @@ export default function PostList({
   if (activeError) {
     content = (
       <motion.div
-        initial={{ opacity: 0, y: 8 }}
+        initial={false}
         animate={{ opacity: 1, y: 0 }}
         role="alert"
         className="flex flex-col items-start gap-4 border-y border-[var(--sf-line)] px-1 py-12"
@@ -230,7 +249,7 @@ export default function PostList({
   } else if (outOfRange) {
     content = (
       <motion.div
-        initial={{ opacity: 0, y: 8 }}
+        initial={false}
         animate={{ opacity: 1, y: 0 }}
         role="alert"
         className="border-y border-[var(--sf-line)] px-1 py-16 text-center"
@@ -251,7 +270,7 @@ export default function PostList({
       <div role="status" aria-live="polite" aria-label="加载中">
         <ul className="list-none border-t border-[var(--sf-line)] p-0">
           {Array.from({ length: perPage }).map((_, i) => (
-            <SkeletonRow key={i} index={i} />
+            <SkeletonRow key={i} />
           ))}
         </ul>
         <span className="sr-only">正在加载文章...</span>
@@ -260,7 +279,7 @@ export default function PostList({
   } else if (cards.length === 0) {
     content = (
       <motion.div
-        initial={{ opacity: 0, y: 8 }}
+        initial={false}
         animate={{ opacity: 1, y: 0 }}
         className="border-y border-[var(--sf-line)] px-1 py-16 text-center"
       >
@@ -274,9 +293,8 @@ export default function PostList({
         {/* 翻页只做一次短暂的淡入：不做 exit 动画，避免旧列表占用退出时间才换内容。 */}
         <motion.div
           key={currentPage}
-          initial={{ opacity: 0, y: 6 }}
+          initial={false}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22, ease: [0.22, 0.61, 0.36, 1] }}
         >
           {/* role="list" 显式保留列表语义，避免 list-style:none 被部分浏览器移除角色 */}
           <ol role="list" className="list-none border-t border-[var(--sf-line)] p-0">
@@ -290,15 +308,34 @@ export default function PostList({
 
         {pageCount > 1 && (
           <motion.nav
-            initial={{ opacity: 0 }}
+            initial={false}
             animate={{ opacity: 1 }}
-            transition={{ delay: 0.1 }}
             aria-label="文章分页"
             className="mt-8 flex flex-wrap items-center gap-2"
           >
             <span className="mr-auto font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
               PAGE / {currentPage} / {pageCount}
             </span>
+            {syncPageQuery &&
+              (currentPage > 1 ? (
+                <motion.a
+                  href={pageHref(currentPage - 1)}
+                  onClick={(event) => handlePagingClick(event, currentPage - 1)}
+                  whileTap={{ scale: 0.96 }}
+                  aria-label="上一页"
+                  className="flex h-11 min-w-11 items-center justify-center rounded-[3px] border border-[var(--sf-line)] bg-transparent px-3 font-mono text-sm no-underline text-[var(--sf-ink-2)] transition-colors duration-200 hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:h-9 sm:min-w-9"
+                >
+                  ←
+                </motion.a>
+              ) : (
+                <span
+                  aria-label="上一页"
+                  aria-disabled="true"
+                  className="flex h-11 min-w-11 items-center justify-center rounded-[3px] border border-[var(--sf-line-soft)] px-3 font-mono text-sm text-[var(--sf-ink-3)] opacity-50 sm:h-9 sm:min-w-9"
+                >
+                  ←
+                </span>
+              ))}
             {pageTokens.map((page, index) =>
               page === 'gap' ? (
                 <span
@@ -312,11 +349,7 @@ export default function PostList({
                 <motion.a
                   key={page}
                   href={pageHref(page)}
-                  onClick={(event) => {
-                    // 有 JS 时由岛接管：不发整页导航，只发一次客户端列表请求。
-                    event.preventDefault();
-                    requestPage(page);
-                  }}
+                  onClick={(event) => handlePagingClick(event, page)}
                   whileTap={{ scale: 0.96 }}
                   aria-current={currentPage === page ? 'page' : undefined}
                   aria-label={`第 ${page} 页`}
@@ -348,6 +381,26 @@ export default function PostList({
                 </motion.button>
               ),
             )}
+            {syncPageQuery &&
+              (pageCount > 0 && currentPage < pageCount ? (
+                <motion.a
+                  href={pageHref(currentPage + 1)}
+                  onClick={(event) => handlePagingClick(event, currentPage + 1)}
+                  whileTap={{ scale: 0.96 }}
+                  aria-label="下一页"
+                  className="flex h-11 min-w-11 items-center justify-center rounded-[3px] border border-[var(--sf-line)] bg-transparent px-3 font-mono text-sm no-underline text-[var(--sf-ink-2)] transition-colors duration-200 hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:h-9 sm:min-w-9"
+                >
+                  →
+                </motion.a>
+              ) : (
+                <span
+                  aria-label="下一页"
+                  aria-disabled="true"
+                  className="flex h-11 min-w-11 items-center justify-center rounded-[3px] border border-[var(--sf-line-soft)] px-3 font-mono text-sm text-[var(--sf-ink-3)] opacity-50 sm:h-9 sm:min-w-9"
+                >
+                  →
+                </span>
+              ))}
           </motion.nav>
         )}
       </div>

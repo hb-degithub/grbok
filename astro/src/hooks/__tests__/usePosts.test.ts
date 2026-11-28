@@ -247,7 +247,9 @@ describe('usePosts · 标签筛选仍走 post_tags 关系', () => {
     expect(page).toBe(1);
     expect(perPage).toBe(12);
     expect(options.filter).toContain('status = "published"');
-    expect(options.filter).toContain('p1,p2');
+    // PocketBase 0.22.48 不支持 `id in "a,b"`：客户端标签筛选同样必须是括号 OR。
+    expect(options.filter).toContain('(id="p1" || id="p2")');
+    expect(options.filter).not.toContain('id in');
     expect(options.sort).toBe('-published_at,-id');
     expect(options.expand).toBe('author');
   });

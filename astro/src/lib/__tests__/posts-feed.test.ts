@@ -8,6 +8,7 @@ import {
   LIST_FEED_PER_PAGE,
   buildFeedQueryKey,
   fetchPostFeed,
+  fetchTag,
   normalizeFeedPage,
 } from '../posts-feed';
 
@@ -55,13 +56,36 @@ const DRAFT = {
   status: 'draft',
 };
 
+/**
+ * 大标签关联的旧文章（70 篇）：验证「标签关系文章很多时必须分批，不能拼成
+ * 一个超长 URL」。日期统一早于 PUBLISHED，于是它们只出现在大标签自己的结果里。
+ */
+const LEGACY = Array.from({ length: 70 }, (_, index) => {
+  const n = String(index + 1).padStart(2, '0');
+  return {
+    ...publishedPost(200 + index),
+    id: `b-${n}`,
+    title: `历史文章 ${n}`,
+    slug: `legacy-${n}`,
+    published_at: '2026-10-01 00:00:00.000Z',
+  };
+});
+const ALL_PUBLISHED = [...PUBLISHED, ...LEGACY];
+
 const TAG = { id: 'tag-1', name: '轨道日志', slug: 'orbital-log', description: '' };
 const EMPTY_TAG = { id: 'tag-empty', name: '空标签', slug: 'empty-tag', description: '' };
+const BIG_TAG = { id: 'tag-big', name: '大标签', slug: 'big-tag', description: '' };
 /** 13 篇关联文章：12/页 ⇒ 2 页（与 `/tags/[slug]` 的 12 口径一致）。 */
 const TAG_RELATIONS = PUBLISHED.slice(0, 13).map((post, index) => ({
   id: `rel-${index + 1}`,
   post_id: post.id,
   tag_id: TAG.id,
+}));
+/** 70 篇关联文章：超过单次 OR 条件上限，必须分批取数后再合并分页。 */
+const BIG_TAG_RELATIONS = LEGACY.map((post, index) => ({
+  id: `big-rel-${index + 1}`,
+  post_id: post.id,
+  tag_id: BIG_TAG.id,
 }));
 
 interface RecordedRequest {
@@ -72,6 +96,7 @@ interface RecordedRequest {
 
 const requests: RecordedRequest[] = [];
 let failPostsOnce = false;
+let failTagsOnce = false;
 let server: ReturnType<typeof createServer>;
 let origin = '';
 
@@ -113,9 +138,14 @@ function handle(req: IncomingMessage, res: ServerResponse): void {
   requests.push({ pathname: url.pathname, search: url.search, params });
 
   if (url.pathname === '/api/collections/tags/records') {
+    if (failTagsOnce) {
+      failTagsOnce = false;
+      respond(res, { code: 503, message: 'injected tags failure' }, 503);
+      return;
+    }
     const filter = params.get('filter') ?? '';
     const wanted = filter.match(/slug\s*=\s*"([^"]*)"/)?.[1];
-    const match = [TAG, EMPTY_TAG].find((tag) => tag.slug === wanted);
+    const match = [TAG, EMPTY_TAG, BIG_TAG].find((tag) => tag.slug === wanted);
     respond(res, { page: 1, perPage: 1, totalItems: match ? 1 : 0, totalPages: match ? 1 : 0, items: match ? [match] : [] });
     return;
   }
@@ -123,7 +153,8 @@ function handle(req: IncomingMessage, res: ServerResponse): void {
   if (url.pathname === '/api/collections/post_tags/records') {
     const filter = params.get('filter') ?? '';
     const tagId = filter.match(/tag_id\s*=\s*"([^"]*)"/)?.[1];
-    const pool = tagId === TAG.id ? TAG_RELATIONS : [];
+    const pool =
+      tagId === TAG.id ? TAG_RELATIONS : tagId === BIG_TAG.id ? BIG_TAG_RELATIONS : [];
     respond(res, pageResponse(pool, positiveInt(params.get('page'), 1), positiveInt(params.get('perPage'), 20)));
     return;
   }
@@ -136,13 +167,23 @@ function handle(req: IncomingMessage, res: ServerResponse): void {
     }
 
     const filter = params.get('filter') ?? '';
+    // 真实 PocketBase 0.22.48 不支持 `id in "a,b"`（返回 400）。夹具如实拒绝这种写法，
+    // 避免「用夹具自造语法」把服务端 400 掩盖成通过。
+    if (/id\s+in\s*"/.test(filter)) {
+      respond(res, { code: 400, message: 'invalid filter: unsupported `in` operator' }, 400);
+      return;
+    }
+
     // 与 R2 夹具同一防伪口径：漏掉 status="published" 时草稿会混进结果。
     const publishedOnly = /status\s*=\s*"published"/.test(filter);
-    let pool = publishedOnly ? [...PUBLISHED] : [...PUBLISHED, DRAFT];
+    let pool = publishedOnly ? [...ALL_PUBLISHED] : [...ALL_PUBLISHED, DRAFT];
 
-    const ids = filter.match(/id\s+in\s*"([^"]*)"/)?.[1];
-    if (ids) {
-      const allowed = new Set(ids.split(',').map((id) => id.trim()).filter(Boolean));
+    // PB 0.22 的等价写法：括号 OR —— `(id="a" || id="b" || ...)`。
+    const orIds = [...filter.matchAll(/\bid\s*=\s*"([^"]*)"/g)]
+      .map((match) => match[1])
+      .filter((id): id is string => Boolean(id));
+    if (orIds.length > 0) {
+      const allowed = new Set(orIds);
       pool = pool.filter((post) => allowed.has(post.id));
     }
 
@@ -175,6 +216,7 @@ afterAll(async () => {
 beforeEach(() => {
   requests.length = 0;
   failPostsOnce = false;
+  failTagsOnce = false;
   clearPbResponseCache();
 });
 
@@ -191,8 +233,8 @@ describe('fetchPostFeed · /posts/ 与首页的取数口径', () => {
     expect(feed.error).toBeUndefined();
     expect(feed.page).toBe(2);
     expect(feed.perPage).toBe(12);
-    expect(feed.totalItems).toBe(25);
-    expect(feed.totalPages).toBe(3);
+    expect(feed.totalItems).toBe(95);
+    expect(feed.totalPages).toBe(8);
     expect(feed.items).toHaveLength(12);
     expect(feed.queryKey).toBe('posts:page=2;perPage=12;tag=');
     expect(feed.queryKey).toBe(buildFeedQueryKey(2, 12));
@@ -223,7 +265,7 @@ describe('fetchPostFeed · /posts/ 与首页的取数口径', () => {
     const feed = await fetchPostFeed({ page: 1, perPage: 6 });
 
     expect(feed.items).toHaveLength(6);
-    expect(feed.totalPages).toBe(5);
+    expect(feed.totalPages).toBe(16);
     expect(feed.items[0]?.id).toBe('p-01');
     expect(lastPostsRequest().params.get('perPage')).toBe('6');
   });
@@ -242,7 +284,7 @@ describe('fetchPostFeed · /posts/ 与首页的取数口径', () => {
     const beyond = await fetchPostFeed({ page: 99, perPage: 12 });
     expect(beyond.page).toBe(99);
     expect(beyond.items).toEqual([]);
-    expect(beyond.totalPages).toBe(3);
+    expect(beyond.totalPages).toBe(8);
     expect(beyond.error).toBeUndefined();
   });
 
@@ -286,8 +328,9 @@ describe('fetchPostFeed · 标签页 12 篇口径（tags → post_tags → posts
     const request = lastPostsRequest();
     expect(request.params.get('perPage')).toBe('12');
     expect(request.params.get('filter')).toContain('status = "published"');
-    expect(request.params.get('filter')).toMatch(/id in "[^"]+"/);
-    expect(request.params.get('filter')).toContain('p-01');
+    // PocketBase 0.22.48 的 filter 没有 `in` 运算符：必须用括号 OR。
+    expect(request.params.get('filter')).toContain('(id="p-01" || id="p-02"');
+    expect(request.params.get('filter')).not.toContain('id in');
     expect(request.params.get('sort')).toBe('-published_at,-id');
   });
 
@@ -313,6 +356,65 @@ describe('fetchPostFeed · 标签页 12 篇口径（tags → post_tags → posts
     expect(empty.totalPages).toBe(0);
     expect(requests.some((entry) => entry.pathname === '/api/collections/posts/records')).toBe(false);
   });
+
+  it('标签关联文章很多时按批拼 OR 条件：单次请求的 id 条件有上限，合并不丢不漏', async () => {
+    const feed = await fetchPostFeed({
+      page: 6,
+      perPage: LIST_FEED_PER_PAGE,
+      tagSlug: BIG_TAG.slug,
+      tagId: BIG_TAG.id,
+    });
+
+    expect(feed.error, '分批取数不能把 400/超长 URL 变成故障').toBeUndefined();
+    expect(feed.totalItems).toBe(70);
+    expect(feed.totalPages).toBe(6);
+    expect(feed.items).toHaveLength(10);
+    // 稳定排序仍按 -published_at,-id：第 6 页是 b-10 … b-01。
+    expect(feed.items[0]?.id).toBe('b-10');
+    expect(feed.items.at(-1)?.id).toBe('b-01');
+    expect(feed.items.some((item) => item.id === DRAFT.id)).toBe(false);
+
+    const postsRequests = requests.filter(
+      (entry) => entry.pathname === '/api/collections/posts/records',
+    );
+    expect(postsRequests.length, '70 个 id 必须拆成多批，不能拼成一个超长 filter').toBeGreaterThan(1);
+    for (const request of postsRequests) {
+      const filter = request.params.get('filter') ?? '';
+      expect(filter).not.toContain('id in');
+      const orTerms = filter.match(/\bid\s*=\s*"/g) ?? [];
+      expect(orTerms.length, '单批 OR 条件必须有上限').toBeLessThanOrEqual(60);
+      expect(filter).toContain('status = "published"');
+    }
+  });
+});
+
+describe('fetchTag · 区分「标签不存在」与「服务端故障」', () => {
+  it('标签存在：返回 found + 标签信息', async () => {
+    const result = await fetchTag(TAG.slug);
+
+    expect(result.status).toBe('found');
+    if (result.status === 'found') {
+      expect(result.tag.id).toBe(TAG.id);
+      expect(result.tag.name).toBe(TAG.name);
+      expect(result.tag.slug).toBe(TAG.slug);
+    }
+  });
+
+  it('标签不存在：missing（页面 404），不是故障（页面 503）', async () => {
+    expect((await fetchTag('missing-tag')).status).toBe('missing');
+  });
+
+  it('网络 / PB 错误：error（页面 503），绝不误判成「标签不存在」', async () => {
+    failTagsOnce = true;
+
+    const failed = await fetchTag(TAG.slug);
+    expect(failed.status).toBe('error');
+    if (failed.status === 'error') expect(failed.reason).toContain('503');
+
+    // 失败不进缓存：下一次请求是真实重试，能成功。
+    const retried = await fetchTag(TAG.slug);
+    expect(retried.status).toBe('found');
+  });
 });
 
 describe('R2 页面接线（静态契约）', () => {
@@ -329,11 +431,16 @@ describe('R2 页面接线（静态契约）', () => {
     expect(src).toContain('Astro.response.status = 503');
   });
 
-  it('/tags/[slug]：SSR 取 12/页、404 分支保留、复用 tagId 并传 initialFeed', () => {
+  it('/tags/[slug]：SSR 取 12/页、404/503 分开、复用 tagId 并传 initialFeed', () => {
     const src = pageSource('tags/[slug].astro');
     expect(src).toContain('fetchPostFeed');
+    // 标签解析网络错误必须是 503，不能落进 404 分支。
+    expect(src).toContain("tagResult.status === 'error'");
+    expect(src).toContain("tagResult.status === 'missing'");
+    expect(src).toContain('Astro.response.status = 503');
     expect(src).toContain('tagId: tag.id');
     expect(src).toContain('perPage={12}');
+    // 列表取数失败也要把带 error 的快照交给 PostList，让重试入口在首份 HTML 里可见。
     expect(src).toContain('initialFeed={initialFeed}');
     expect(src).toContain('Astro.response.status = 404');
   });

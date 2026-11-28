@@ -169,6 +169,25 @@ export function expectCleanErrors(bucket: ErrorBucket, tag: string) {
   expect(unexpectedConsoleErrors(bucket), `${tag} 出现非预期 console.error`).toEqual([]);
 }
 
+/**
+ * 503 文档本身会被 Chromium 记成一条
+ * `Failed to load resource: the server responded with a status of 503`。
+ *
+ * `/posts` 在 SSR PB 不可达时的**有意契约**就是 503（R2），这条网络错误是状态码
+ * 的自然后果，不是脚本缺陷。只在该路由上放宽这一条，其余 console.error 仍然拦截。
+ */
+export function expectCleanErrorsAllowingDocument503(bucket: ErrorBucket, tag: string) {
+  expectCleanErrors(
+    {
+      ...bucket,
+      consoleErrors: bucket.consoleErrors.filter(
+        (text) => !/Failed to load resource:.*status of 503/.test(text),
+      ),
+    },
+    tag,
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* 溢出探针（三段式；main 的 overflow-x: clip 不得掩蔽真实溢出）        */
 /* ------------------------------------------------------------------ */

@@ -46,6 +46,18 @@ const FEED_TTL_MS = 30_000;
 const TAG_RELATION_BATCH = 500;
 const TAG_RELATION_MAX_BATCHES = 20;
 
+/**
+ * 单个 posts filter 里允许的 `id="…"` OR 条件数量上限。
+ *
+ * PocketBase 0.22.48 的 filter 解析器**没有** `in` 运算符（`id in "a,b"` 直接
+ * 400），只能展开成 `(id="a" || id="b" || …)`；而 filter 是挂在 URL 查询串上的，
+ * 标签关联文章很多时必须分批，否则 URL 会被代理/服务端拒绝。
+ */
+const MAX_OR_TERMS = 60;
+
+/** 分批合并时的单次取数上限：PB 单页最大 500，且单批 OR 条件最多 60 条。 */
+const BATCH_PAGE_SIZE = 500;
+
 /** 列表投影条目：正文被投影掉，只留下与阅读时长等价的字符数。 */
 export interface PostFeedItem extends Omit<Post, 'content'> {
   /**
@@ -77,8 +89,29 @@ interface PostListResponse {
   totalPages?: number;
 }
 
+/** 标签页需要的标签字段（够了就不再展开整条记录）。 */
+export interface FeedTag {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+}
+
+/**
+ * 标签 slug 查找的三态结果。
+ *
+ * - `found`：正常渲染；
+ * - `missing`：标签真的不存在 → 页面 404（真实软 404）；
+ * - `error`：网络 / PB 故障 → 页面 503。
+ * 绝不能把 `error` 归并成 `missing`（旧实现回 404，把服务端故障伪装成「标签不存在」）。
+ */
+export type FeedTagLookup =
+  | { status: 'found'; tag: FeedTag }
+  | { status: 'missing' }
+  | { status: 'error'; reason: string };
+
 interface TagResponse {
-  items?: Array<{ id?: string }>;
+  items?: Array<Partial<FeedTag>>;
 }
 
 interface PostTagResponse {
@@ -119,6 +152,36 @@ function escapeFilterValue(value: string): string {
   return value.replace(/["\\]/g, '');
 }
 
+/**
+ * 文章 id 列表 → PB filter 的 OR 条件（不含外层括号）。
+ *
+ * 例：`id="a" || id="b"`。**不要**写成 `id in "a,b"`：PB 0.22.48 不支持 `in`，
+ * 真实服务端会返回 400，列表直接变成故障态（R2 审查阻塞项 C2，已用真实 PB 验证）。
+ */
+export function buildPostIdOrTerms(ids: string[]): string {
+  return ids
+    .map((id) => escapeFilterValue(String(id ?? '').trim()))
+    .filter(Boolean)
+    .map((id) => `id="${id}"`)
+    .join(' || ');
+}
+
+/**
+ * 与 PB 的 `-published_at,-id` 文本排序完全一致的比较器。
+ *
+ * 分批取数后必须在本地合并排序，才能保持与单次取数相同的分页边界。
+ * PB 的 text 字段按 SQLite BINARY（逐字符）比较，与 JS 的字符串比较一致。
+ */
+export function compareFeedRecords(left: Post, right: Post): number {
+  const leftAt = String(left.published_at ?? '');
+  const rightAt = String(right.published_at ?? '');
+  if (leftAt !== rightAt) return leftAt < rightAt ? 1 : -1;
+  const leftId = String(left.id ?? '');
+  const rightId = String(right.id ?? '');
+  if (leftId !== rightId) return leftId < rightId ? 1 : -1;
+  return 0;
+}
+
 function postsListUrl(filter: string, page: number, perPage: number): string {
   const params = new URLSearchParams({
     filter,
@@ -130,17 +193,93 @@ function postsListUrl(filter: string, page: number, perPage: number): string {
   return `${pbBaseUrl()}/api/collections/posts/records?${params.toString()}`;
 }
 
-/** 标签 slug → id；不存在返回 null（真空态，不是故障）。 */
-async function fetchTagId(tagSlug: string): Promise<string | null> {
+/**
+ * 标签 slug → 标签记录，显式区分「不存在」「取数故障」两种失败。
+ *
+ * 旧实现把所有异常吞成 `null`，PB 不可达时标签页会回 404，把服务端故障伪装成
+ * 「这个标签不存在」（R2 审查阻塞项 I3）。失败也不进缓存，重试是真实回源。
+ */
+export async function fetchTag(tagSlug: string): Promise<FeedTagLookup> {
   const safeSlug = escapeFilterValue(tagSlug);
-  const filter = `slug="${safeSlug}"`;
-  const params = new URLSearchParams({ filter, perPage: '1', fields: 'id' });
-  const data = await cachedFetchJson<TagResponse>(
-    `${pbBaseUrl()}/api/collections/tags/records?${params.toString()}`,
-    { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
-    FEED_TTL_MS,
-  );
-  return data.items?.[0]?.id ?? null;
+  const params = new URLSearchParams({
+    filter: `slug="${safeSlug}"`,
+    perPage: '1',
+    fields: 'id,name,slug,description',
+  });
+  try {
+    const data = await cachedFetchJson<TagResponse>(
+      `${pbBaseUrl()}/api/collections/tags/records?${params.toString()}`,
+      { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
+      FEED_TTL_MS,
+    );
+    const item = data.items?.[0];
+    if (!item?.id) return { status: 'missing' };
+    return {
+      status: 'found',
+      tag: {
+        id: item.id,
+        name: typeof item.name === 'string' ? item.name : tagSlug,
+        slug: typeof item.slug === 'string' ? item.slug : tagSlug,
+        description: typeof item.description === 'string' ? item.description : '',
+      },
+    };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error('[ssr:posts-feed] tag_lookup_failed', { tagSlug, reason });
+    return { status: 'error', reason };
+  }
+}
+
+/** 标签 slug → id；不存在返回 null（真空态）。故障向上抛，由 fetchPostFeed 归入 error。 */
+async function fetchTagId(tagSlug: string): Promise<string | null> {
+  const result = await fetchTag(tagSlug);
+  if (result.status === 'error') throw new Error(result.reason);
+  return result.status === 'found' ? result.tag.id : null;
+}
+
+/**
+ * 标签关联文章过多时的分批取数：每批 ≤ MAX_OR_TERMS 个 `id="…"` 条件，
+ * 合并去重后按 `-published_at,-id` 排序，再切出请求的页。
+ */
+async function fetchTagFeedInBatches(
+  postIds: string[],
+  page: number,
+  perPage: number,
+  tagSlug: string,
+  queryKey: string,
+): Promise<InitialPostFeed> {
+  const records: Post[] = [];
+  for (let start = 0; start < postIds.length; start += MAX_OR_TERMS) {
+    const batch = postIds.slice(start, start + MAX_OR_TERMS);
+    const filter = `status = "published" && (${buildPostIdOrTerms(batch)})`;
+    const data = await cachedFetchJson<PostListResponse>(
+      postsListUrl(filter, 1, BATCH_PAGE_SIZE),
+      { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) },
+      FEED_TTL_MS,
+    );
+    if (Array.isArray(data.items)) records.push(...data.items);
+  }
+
+  const seen = new Set<string>();
+  const unique = records.filter((record) => {
+    if (!record?.id || seen.has(record.id)) return false;
+    seen.add(record.id);
+    return true;
+  });
+  unique.sort(compareFeedRecords);
+
+  const totalItems = unique.length;
+  const totalPages = totalItems > 0 ? Math.max(1, Math.ceil(totalItems / perPage)) : 0;
+  const offset = (page - 1) * perPage;
+  return {
+    items: unique.slice(offset, offset + perPage).map(toFeedItem),
+    page,
+    perPage,
+    totalPages,
+    totalItems,
+    tagSlug,
+    queryKey,
+  };
 }
 
 /**
@@ -205,10 +344,17 @@ export async function fetchPostFeed(options: FetchPostFeedOptions): Promise<Init
       // 标签不存在：真实空态，不是后端故障，也不该去查文章。
       if (!tagId) return { ...emptyFeed, items: [] };
 
-      const postIds = await fetchTagPostIds(tagId);
+      const postIds = (await fetchTagPostIds(tagId)).map((id) => String(id).trim()).filter(Boolean);
       // 标签存在但没有关联文章：同样是真空态。
       if (postIds.length === 0) return { ...emptyFeed, items: [] };
-      filter += ` && id in "${postIds.map(escapeFilterValue).join(',')}"`;
+
+      // 关联文章很多：分批取数后在本地合并分页，避免超长 filter URL。
+      if (postIds.length > MAX_OR_TERMS) {
+        return await fetchTagFeedInBatches(postIds, page, perPage, tagSlug, queryKey);
+      }
+
+      // PB 0.22.48 没有 `in` 运算符：必须展开成括号 OR（真实 PB 已验证）。
+      filter += ` && (${buildPostIdOrTerms(postIds)})`;
     }
 
     const data = await cachedFetchJson<PostListResponse>(

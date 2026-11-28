@@ -318,14 +318,23 @@ async function handle(req, res) {
     // 关键：没有 status="published" 的过滤时，夹具故意把草稿一起返回。
     // 取数漏掉公开过滤的缺陷会因此直接出现在断言里，而不是被夹具掩盖。
     let pool = publishedOnly ? [dataset.publishedPost, ...FEED_POSTS] : [dataset.publishedPost, ...FEED_POSTS, DRAFT_RECORD];
-    const idsMatch = filter.match(/id\s+in\s*"([^"]*)"/);
-    if (idsMatch) {
-      const allowed = new Set(
-        idsMatch[1]
-          .split(',')
-          .map((id) => id.trim())
-          .filter(Boolean),
-      );
+
+    // 真实 PocketBase 0.22.48 的 filter 解析器**没有** `in` 运算符（实测返回 400）。
+    // 夹具如实拒绝这种写法，避免实现里的错误语法被「宽容的夹具」掩盖成通过。
+    if (/\bid\s+in\s*"/.test(filter)) {
+      sendJson(res, 400, {
+        code: 400,
+        message: 'invalid filter: unsupported `in` operator (fixture mirrors pocketbase 0.22.48)',
+      });
+      return;
+    }
+
+    // PB 0.22 的等价写法：括号 OR —— `(id="a" || id="b" || ...)`。
+    const orIds = [...filter.matchAll(/\bid\s*=\s*"([^"]*)"/g)]
+      .map((match) => match[1])
+      .filter(Boolean);
+    if (orIds.length > 0) {
+      const allowed = new Set(orIds);
       pool = pool.filter((post) => allowed.has(post.id));
     }
 
