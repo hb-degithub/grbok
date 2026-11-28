@@ -14,13 +14,12 @@
 # 不降级为“无校验/无锁继续”。生产机上宁可发布失败，也不允许并发或未校验的制品写生产目录。
 set -euo pipefail
 
-# 脚本契约版本（生产机 ↔ CI 的唯一握手依据）。
-# 任何影响“CI 远端步骤如何调用本脚本”的改动（新的门禁、变量、串行语义）都必须递增此值，
-# 并同步 .github/workflows/test.yml 的 EXPECTED_DEPLOY_SCRIPT_VERSION（有回归测试守住漂移）。
+# 脚本契约版本仅供运维阅读；真正的 CI 握手依据是规范化内容哈希。
+# 内容变化时必须同步更新 CI 的 EXPECTED_DEPLOY_SCRIPT_SHA256（测试守住漂移）。
 # 远端在调用前只做内容哈希比对；不得为探测版本执行旧脚本。
 # 内容变化时必须同步更新 CI 的 EXPECTED_DEPLOY_SCRIPT_SHA256（测试守住漂移）。
 DEPLOY_SCRIPT_VERSION="2026-11-28.1"
-DEPLOY_SCRIPT_SHA256="21f018c337f94488865e78210e9397b2a0c7b5a703419e00258a1d68cdaa5b81"
+DEPLOY_SCRIPT_SHA256="6b060da0cef1ae264d8d71c15d2e517c56b2c4e96fa759d5b556d897b2a616ea"
 
 case "${1:-}" in
   --print-version)
