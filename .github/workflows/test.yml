@@ -159,7 +159,8 @@ jobs:
           MAIL_OTP_ENABLED: "false"
 
   # CD:仅在 main 分支推送、CI 全绿、且 PocketBase 安全回归（security-regression，7 个 suite）全通过时触发。
-  # 需仓库配置 vars.DEPLOY_ENABLED=true 与 secrets.SSH_HOST/SSH_USER/SSH_PRIVATE_KEY(可选 SSH_PORT)
+  # 需仓库配置 vars.DEPLOY_ENABLED=true 与 secrets.SSH_HOST/SSH_USER/SSH_PRIVATE_KEY(可选 SSH_PORT)，
+  # 以及固定主机的 secrets.SSH_KNOWN_HOSTS 和 secrets.SSH_FINGERPRINT；详见 docs/deploy-guide.md。
   # 后才会真正执行,未配置时自动跳过而不是失败。仅部署前端 SSR 产物;pb_hooks/Caddy 变更仍需人工。
   # 安全门禁（2026-11-20）:此前 needs 只挂 test-and-build,登录限流/关系遍历守卫等 P0 回归
   # 处于「可失败但照样上线」状态;现改为同时依赖 security-regression,该 job 任一 suite 失败即不上线。
@@ -168,9 +169,9 @@ jobs:
     needs: [test-and-build, security-regression]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    # 单次发布最长 20 分钟（GitHub 默认 360 分钟）：ssh/scp 已带连接超时，
+    # 单次发布最长 35 分钟：覆盖上传 10 分钟 + 远端部署 15 分钟及测试开销。
     # 这里再兜底，避免拿不到锁/网络半死时 runner 一直挂到默认超时。
-    timeout-minutes: 20
+    timeout-minutes: 35
     # 串行化生产发布：同一时刻只允许一次发布写生产机，且不取消进行中的发布
     # （取消会留下半成品临时目录与不确定的线上状态）。
     concurrency:
@@ -198,6 +199,16 @@ jobs:
           tar -czf "${RUNNER_TEMP}/${PKG}" client server
           cd "${RUNNER_TEMP}"
           sha256sum "${PKG}" > "${PKG}.sha256"
+
+      - name: Verify SSH host identity is configured
+        env:
+          SSH_FINGERPRINT: ${{ secrets.SSH_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SSH_FINGERPRINT}" ]; then
+            echo "ERROR: 缺少 secrets.SSH_FINGERPRINT；拒绝在未固定主机密钥时执行远端部署" >&2
+            exit 1
+          fi
 
       # 上传：先建好远端专属目录并压到 700，再用 scp 明确指定文件名，
       # 保证 runner 侧 .tar.gz/.sha256 与远端校验、解包用的是同一个绝对路径。
@@ -227,7 +238,7 @@ jobs:
           REMOTE_TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"
           REMOTE_DIR="${REMOTE_TMP_ROOT}/blog-deploy-${RELEASE_ID}"
           KEY_FILE="$(mktemp)"
-          trap 'rm -f "$KEY_FILE"' EXIT
+          trap 'rm -f "$KEY_FILE" "$KNOWN_HOSTS_FILE"' EXIT
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
           # 注意：ssh 的端口旗标是小写 -p，scp 是大写 -P，共用同一数组会让
@@ -258,14 +269,18 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           port: ${{ secrets.SSH_PORT || 22 }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
           envs: RELEASE_ID
           script: |
             # ssh-action 由生产机的登录 shell 执行脚本，可能是 dash：只开 set -eu，
             # 不用 bash 专属的 pipefail（超时/失败仍是 fail-closed）。
             set -eu
-            # 与生产机脚本 DEPLOY_SCRIPT_VERSION 的契约版本：任何影响调用约定的改动
-            # 都要两处同步递增（回归测试守住一致），否则旧脚本会静默降级。
-            EXPECTED_DEPLOY_SCRIPT_VERSION="2026-11-28.1"
+            # 只读哈希门禁：旧脚本不识别 --print-version，执行探测会触发旧部署体。
+            # 哈希由当前提交登记并由 O1 测试与文件实际内容比对，禁止自报版本伪造。
+            EXPECTED_DEPLOY_SCRIPT_SHA256="21f018c337f94488865e78210e9397b2a0c7b5a703419e00258a1d68cdaa5b81"
+            case "$RELEASE_ID" in *[!A-Za-z0-9._-]*|'')
+              echo "ERROR: RELEASE_ID 缺失或包含非法字符" >&2; exit 1 ;;
+            esac
             REMOTE_TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"
             REMOTE_DIR="${REMOTE_TMP_ROOT}/blog-deploy-${RELEASE_ID}"
             PKG="${REMOTE_DIR}/dist_pkg-${RELEASE_ID}.tar.gz"
@@ -292,10 +307,11 @@ jobs:
               echo "       真实前置：bash(>=4.4) / flock(util-linux) / sha256sum / tar / rsync / systemctl" >&2
               exit 1
             }
-            INSTALLED_DEPLOY_SCRIPT_VERSION="$(bash "$DEPLOY_SCRIPT" --print-version 2>/dev/null || true)"
-            if [ "$INSTALLED_DEPLOY_SCRIPT_VERSION" != "$EXPECTED_DEPLOY_SCRIPT_VERSION" ]; then
-              echo "ERROR: 生产机部署脚本版本不匹配：installed=${INSTALLED_DEPLOY_SCRIPT_VERSION:-unknown} expected=$EXPECTED_DEPLOY_SCRIPT_VERSION" >&2
-              echo "       请一次性覆盖安装（root）：install -m0755 scripts/deploy-ssr.sh $DEPLOY_SCRIPT" >&2
+            INSTALLED_DEPLOY_SCRIPT_SHA256="$(sed '/^DEPLOY_SCRIPT_SHA256=/d' "$DEPLOY_SCRIPT" | sha256sum)"
+            INSTALLED_DEPLOY_SCRIPT_SHA256="${INSTALLED_DEPLOY_SCRIPT_SHA256%% *}"
+            if [ "$INSTALLED_DEPLOY_SCRIPT_SHA256" != "$EXPECTED_DEPLOY_SCRIPT_SHA256" ]; then
+              echo "ERROR: 生产机部署脚本内容哈希不匹配；拒绝执行旧脚本" >&2
+              echo "       请从目标提交一次性覆盖安装（root）：install -m0755 /opt/hlydwz-blog/current/scripts/deploy-ssr.sh $DEPLOY_SCRIPT" >&2
               exit 1
             fi
             # 显式用 bash 执行：不依赖生产机脚本的可执行位与 shebang。

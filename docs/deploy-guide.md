@@ -5,6 +5,26 @@
 - 服务器已运行 Docker + Caddy + PocketBase
 - 当前构建已通过 (pm run build\)
 
+## 自动发布前置条件（O1）
+
+生产主机必须先完成一次性准备；否则 CI 会在上传或执行前失败关闭，不会使用旧脚本继续发布。
+
+1. 在目标提交的独立 checkout 准备脚本，再安装到生产当前目录。例如先从可信构建机把目标提交的 `scripts/deploy-ssr.sh` 安全复制到 `/tmp/deploy-ssr.sh.<release>`，核对它属于目标提交，再执行：
+
+   ```bash
+   install -m0755 /tmp/deploy-ssr.sh.<release> /opt/hlydwz-blog/current/scripts/deploy-ssr.sh
+   ```
+
+   也可以使用已切换到目标提交的独立 checkout 的绝对路径作为 `install` 源；不要让源与目标指向同一文件。CI 会用 `.github/workflows/test.yml` 中登记的规范化 SHA-256（忽略登记行）与生产机文件做只读比对；不一致时不会执行脚本。
+
+2. 在可信管理机上获取并人工核对生产主机的 SSH host key，然后配置两个 secret：
+   - `SSH_KNOWN_HOSTS`：与端口匹配的 known_hosts 条目，例如 `ssh-keyscan -H -p <SSH_PORT> <host>` 的输出；
+   - `SSH_FINGERPRINT`：从同一可信来源取得 host key 后执行 `ssh-keygen -lf <host-key-file>` 得到的 `SHA256:...`，用于 `ssh-action` 的 `fingerprint` 输入。
+
+   非 22 端口必须使用 `[host]:port` 对应的 known_hosts 条目。不要把未经人工核对的 `ssh-keyscan` 网络结果直接当作可信密钥。
+
+3. 生产机需要 `bash`、`flock`（util-linux）、`sha256sum`、`tar`、`rsync`、`systemctl`，且 `/var/lock` 对部署用户可写。缺少完整性清单、版本内容不匹配、指纹未配置或锁不可用都会停止发布。
+
 ## 步骤 1: 推送代码到 GitHub
 `ash
 git push origin main
