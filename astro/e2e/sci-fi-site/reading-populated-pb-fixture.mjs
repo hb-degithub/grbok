@@ -8,13 +8,19 @@
  *   SSR 依赖的两条 JSON 接口（+ 目录页的 tags），让 fixture 数据成为唯一数据源。
  *
  * 边界：
- * - 只服务 GET：posts（filter 解析 slug + status="published"）、public authors、
- *   tags、announcements（布局预取）、/api/realtime（真实 SSE 传输，避免 SDK
- *   反复重连把 console.error 噪音带进断言）。
+ * - 只服务 GET：posts（详情按 slug 过滤；列表按 status / page / perPage / sort /
+ *   `id in` 过滤并真实分页）、public authors、tags、announcements（布局预取）、
+ *   /api/realtime（真实 SSE 传输，避免 SDK 反复重连把 console.error 噪音带进断言）。
  * - 浏览器侧的数据面（settings / public_comments / posts 列表）由
  *   reading-populated.spec.ts 的 route mock 提供；本进程只负责 SSR 与 SSE 传输。
  * - `/__requests` 暴露请求日志，供 Playwright 证明 SSR 真的走了这些分支
  *   （尤其是 expand=null 时的 /api/public/authors/:id 回退）。
+ * - `/__control`（仅测试）用于注入一次性的取数故障，供 R2 验证「后端异常 → 503」：
+ *     POST /__control {"failPostsList":1,"scope":"ssr"|"browser"|"any"}
+ *     POST /__control {"failPostsList":0}   // 清零
+ *     GET  /__control                        // 读当前状态
+ *   `scope` 按请求 UA 区分 SSR（node）与浏览器（Mozilla/…），互不影响。
+ * - 请求日志按端口分文件：多个套件各起一个夹具进程时不会互相截断。
  *
  * 启动：READING_FIXTURE_PORT=8199 node e2e/sci-fi-site/reading-populated-pb-fixture.mjs
  */
@@ -24,20 +30,41 @@ import path from 'node:path';
 
 const HOST = '127.0.0.1';
 const LOG_DIR = path.join(import.meta.dirname, '..', '..', 'tmp', 'reading-populated');
-const LOG_FILE = path.join(LOG_DIR, 'requests.ndjson');
+const PORT = Number(process.env.READING_FIXTURE_PORT ?? 8199);
+const LOG_FILE = path.join(LOG_DIR, `requests-${PORT}.ndjson`);
 mkdirSync(LOG_DIR, { recursive: true });
 writeFileSync(LOG_FILE, '');
-const PORT = Number(process.env.READING_FIXTURE_PORT ?? 8199);
 
 const dataset = JSON.parse(
   readFileSync(path.join(import.meta.dirname, 'reading-populated-dataset.json'), 'utf8'),
 );
 
+/**
+ * R2 列表夹具：`feedPosts` 定义在 dataset 里（≥13 篇已发布，用于真实分页）。
+ * 缺失时退化为空列表，不影响只跑详情/阅读路径的既有套件。
+ */
+const FEED_POSTS = Array.isArray(dataset.feedPosts) ? dataset.feedPosts : [];
+const DRAFT_RECORD = {
+  collectionId: 'pbc_posts',
+  collectionName: 'posts',
+  ...dataset.draftPost,
+  created: dataset.draftPost?.created ?? '2026-10-01 00:00:00.000Z',
+  updated: dataset.draftPost?.updated ?? '2026-10-01 00:00:00.000Z',
+  views: 0,
+  likes: 0,
+  expand: null,
+};
+
 /** 供 /__requests 读取；只记路径+查询，不记 body。 */
 const requestLog = [];
 /** 未被夹具覆盖的路径：测试据此证明没有「静默 404 的数据请求」。 */
 const unmatchedRequests = [];
+/** 被 /__control 注入失败的请求（证据链：证明 503 来自夹具而非别处）。 */
+const injectedFailures = [];
 const sseClients = new Set();
+
+/** 一次性故障注入计划；scope 只对列表请求生效。 */
+const failPlan = { remaining: 0, scope: 'any' };
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -64,6 +91,78 @@ function listResponse(items, page = 1, perPage = 20) {
     totalPages: items.length ? Math.max(1, Math.ceil(items.length / perPage)) : 0,
     items,
   };
+}
+
+/**
+ * PocketBase 风格的「先有全量、再切页」响应。
+ *
+ * 关键点：越界页不是错误，而是 `items: []` + 真实的 totalPages —— R2 要验证
+ * 的是页面能否把「越界」和「无数据」区分开，所以夹具必须如实给出总页数。
+ */
+function pageResponse(pool, page, perPage) {
+  const totalItems = pool.length;
+  const totalPages = totalItems ? Math.max(1, Math.ceil(totalItems / perPage)) : 0;
+  const start = Math.max(0, (page - 1) * perPage);
+  return {
+    page,
+    perPage,
+    totalItems,
+    totalPages,
+    items: pool.slice(start, start + perPage),
+  };
+}
+
+/** 正整数解析；非法/缺失回落到 fallback（模拟 PB 对 page/perPage 的宽容度）。 */
+function positiveInt(value, fallback) {
+  const parsed = Number.parseInt(String(value ?? ''), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** PocketBase `sort=-a,b` 排序：字符串升/降序比较即可覆盖夹具里的日期与 id。 */
+function sortRecords(items, sort) {
+  const specs = String(sort ?? '-published_at')
+    .split(',')
+    .map((spec) => spec.trim())
+    .filter(Boolean);
+  return [...items].sort((left, right) => {
+    for (const spec of specs) {
+      const desc = spec.startsWith('-');
+      const key = desc ? spec.slice(1) : spec;
+      const a = left[key] ?? '';
+      const b = right[key] ?? '';
+      if (a === b) continue;
+      return (a < b ? -1 : 1) * (desc ? -1 : 1);
+    }
+    return 0;
+  });
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => resolve(raw));
+  });
+}
+
+/** 浏览器请求（Playwright Chromium）与 SSR fetch（node）用 UA 区分。 */
+function isBrowserRequest(req) {
+  return /Mozilla\//i.test(String(req.headers['user-agent'] ?? ''));
+}
+
+/** 命中即消耗一次注入计划；返回 true 表示本次列表请求应返回 503。 */
+function consumeInjectedFailure(req) {
+  if (failPlan.remaining <= 0) return false;
+  const browser = isBrowserRequest(req);
+  const matches =
+    failPlan.scope === 'any' ||
+    (failPlan.scope === 'browser' && browser) ||
+    (failPlan.scope === 'ssr' && !browser);
+  if (!matches) return false;
+  failPlan.remaining -= 1;
+  return true;
 }
 
 /** 从 PocketBase filter 里取 `key="value"`（夹具只接受这一种写法）。 */
@@ -105,7 +204,11 @@ function sseHandler(req, res) {
   res.on('close', cleanup);
 }
 
-function handle(req, res) {
+function controlState() {
+  return { failPostsList: failPlan.remaining, scope: failPlan.scope, port: PORT };
+}
+
+async function handle(req, res) {
   const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`);
   const { pathname } = url;
   const method = req.method ?? 'GET';
@@ -121,11 +224,36 @@ function handle(req, res) {
     return;
   }
 
+  if (pathname === '/__control') {
+    if (method !== 'POST') {
+      sendJson(res, 200, controlState());
+      return;
+    }
+    const raw = await readBody(req);
+    let payload = {};
+    try {
+      payload = raw ? JSON.parse(raw) : {};
+    } catch {
+      sendJson(res, 400, { error: 'invalid json body' });
+      return;
+    }
+    if (typeof payload.failPostsList === 'number' && Number.isFinite(payload.failPostsList)) {
+      failPlan.remaining = Math.max(0, Math.trunc(payload.failPostsList));
+      failPlan.scope =
+        payload.scope === 'browser' || payload.scope === 'ssr' || payload.scope === 'any'
+          ? payload.scope
+          : 'any';
+    }
+    sendJson(res, 200, controlState());
+    return;
+  }
+
   if (pathname === '/__requests') {
     sendJson(res, 200, {
       count: requestLog.length,
       requests: requestLog,
       unmatched: unmatchedRequests,
+      injected: injectedFailures,
     });
     return;
   }
@@ -147,13 +275,48 @@ function handle(req, res) {
   }
 
   // SSR 详情页唯一的数据入口：filter = slug="..." && status="published"。
+  // R2 列表走同一个集合路径，但没有 slug；两者在这里分流，详情行为保持不变。
   if (pathname === '/api/collections/posts/records') {
     const filter = url.searchParams.get('filter') ?? '';
     const slug = filterValue(filter, 'slug');
     const publishedOnly = /status\s*=\s*"published"/.test(filter);
-    const items =
-      publishedOnly && slug === dataset.publishedPost.slug ? [dataset.publishedPost] : [];
-    sendJson(res, 200, listResponse(items, 1, 1));
+
+    if (slug !== null) {
+      const items =
+        publishedOnly && slug === dataset.publishedPost.slug ? [dataset.publishedPost] : [];
+      sendJson(res, 200, listResponse(items, 1, 1));
+      return;
+    }
+
+    // R2：列表取数的一次性故障注入（用于验证「后端异常 → 503」）。
+    if (consumeInjectedFailure(req)) {
+      injectedFailures.push({
+        at: new Date().toISOString(),
+        url: `${pathname}${url.search}`,
+        ua: entry.ua,
+      });
+      sendJson(res, 503, { code: 503, message: 'injected posts list failure (R2 fixture)' });
+      return;
+    }
+
+    const page = positiveInt(url.searchParams.get('page'), 1);
+    const perPage = positiveInt(url.searchParams.get('perPage'), 20);
+
+    // 关键：没有 status="published" 的过滤时，夹具故意把草稿一起返回。
+    // 取数漏掉公开过滤的缺陷会因此直接出现在断言里，而不是被夹具掩盖。
+    let pool = publishedOnly ? FEED_POSTS : [...FEED_POSTS, DRAFT_RECORD];
+    const idsMatch = filter.match(/id\s+in\s*"([^"]*)"/);
+    if (idsMatch) {
+      const allowed = new Set(
+        idsMatch[1]
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean),
+      );
+      pool = pool.filter((post) => allowed.has(post.id));
+    }
+
+    sendJson(res, 200, pageResponse(sortRecords(pool, url.searchParams.get('sort')), page, perPage));
     return;
   }
 
@@ -216,7 +379,10 @@ server.on('error', (err) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`[reading-fixture] listening on http://${HOST}:${PORT}`);
-  console.log(`[reading-fixture] published ${dataset.publishedPost.slug}; draft ${dataset.draftPost.slug}`);
+  console.log(`[reading-fixture] log file ${LOG_FILE}`);
+  console.log(
+    `[reading-fixture] detail ${dataset.publishedPost.slug}; feed ${FEED_POSTS.length} published; draft ${dataset.draftPost.slug}`,
+  );
 });
 
 function shutdown() {
