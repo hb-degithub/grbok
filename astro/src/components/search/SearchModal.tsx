@@ -66,6 +66,9 @@ export default function SearchModal() {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
+  // 服务端 total 是“完整匹配数”，results 只是 limit 截断后的前 N 条；
+  // null 表示当前响应没有可信 total（不得用 results.length 冒充完整计数）。
+  const [total, setTotal] = useState<number | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -115,6 +118,7 @@ export default function SearchModal() {
       abortRef.current = null;
       setQuery('');
       setResults([]);
+      setTotal(null);
       setSelectedIndex(0);
       setIsLoading(false);
       setLoadError(false);
@@ -148,19 +152,27 @@ export default function SearchModal() {
       abortRef.current?.abort();
       abortRef.current = null;
       setResults([]);
+      setTotal(null);
       setSelectedIndex(0);
       setIsLoading(false);
       setLoadError(false);
       return;
     }
 
+    // 防抖等待期也是 pending：先清旧错误/旧结果并进入 loading，
+    // 否则上一次查询的空结果会在新关键词下闪出“没有找到”，旧错误也会残留。
+    // 清空旧结果同时避免 loading 期间 Enter 跳到上一个关键词的条目。
+    setIsLoading(true);
+    setLoadError(false);
+    setResults([]);
+    setTotal(null);
+    setSelectedIndex(0);
+
     const timer = window.setTimeout(async () => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const seq = ++searchSeqRef.current;
-      setIsLoading(true);
-      setLoadError(false);
       try {
         const response = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}&limit=10`, {
           signal: controller.signal,
@@ -168,7 +180,11 @@ export default function SearchModal() {
         if (!response.ok) throw new Error('Search failed');
         const data = await response.json();
         if (controller.signal.aborted || seq !== searchSeqRef.current) return; // 已有更新的请求，丢弃过期结果
-        setResults(Array.isArray(data.results) ? data.results : []);
+        const nextResults = Array.isArray(data.results) ? data.results : [];
+        const parsedTotal = Number(data.total);
+        setResults(nextResults);
+        // total 不可信时保持 null：UI 只显示已展示条数，不用 results.length 冒充完整计数。
+        setTotal(Number.isFinite(parsedTotal) && parsedTotal >= 0 ? Math.floor(parsedTotal) : null);
         setSelectedIndex(0);
       } catch (error) {
         if (controller.signal.aborted || seq !== searchSeqRef.current) return;
@@ -221,16 +237,24 @@ export default function SearchModal() {
   const trimmedQuery = query.trim();
   const isQueryTooShort = trimmedQuery.length > 0 && trimmedQuery.length < MIN_QUERY_LENGTH;
   const hasEnoughQuery = trimmedQuery.length >= MIN_QUERY_LENGTH;
+  // total 来自服务端“完整匹配数”；null 表示不可信，此时只表述已展示条数，
+  // 绝不用 results.length（limit 截断后的条数）冒充完整匹配数。
+  const displayedCount = results.length;
+  const totalCount = total ?? displayedCount;
+  const hasTruncatedResults = total !== null && total > displayedCount;
+  const resultCountText = hasTruncatedResults
+    ? `共 ${totalCount} 条结果，显示前 ${displayedCount} 条`
+    : `${displayedCount} 条结果`;
   const statusText = loadError
-    ? '搜索索引暂时不可用'
+    ? '搜索服务暂时不可用'
     : isQueryTooShort
       ? `至少输入 ${MIN_QUERY_LENGTH} 个字符`
       : isLoading
         ? '正在搜索'
-        : hasEnoughQuery && results.length === 0
+        : hasEnoughQuery && displayedCount === 0 && totalCount === 0
           ? '未找到相关结果'
-          : results.length > 0
-            ? `找到 ${results.length} 条结果`
+          : displayedCount > 0
+            ? resultCountText
             : '';
 
   return (
@@ -318,8 +342,8 @@ export default function SearchModal() {
                       <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008zM12 21a9 9 0 100-18 9 9 0 000 18z" />
                     </svg>
                   }
-                  title="搜索索引暂时不可用"
-                  hint="索引文件可能尚未生成，请先执行构建后再试。"
+                  title="搜索服务暂时不可用"
+                  hint="请稍后重试；如果持续失败，请联系站点管理员。"
                 />
               )}
 
@@ -337,7 +361,7 @@ export default function SearchModal() {
                 />
               )}
 
-              {!loadError && !isLoading && results.length === 0 && hasEnoughQuery && (
+              {!loadError && !isLoading && displayedCount === 0 && totalCount === 0 && hasEnoughQuery && (
                 <EmptyState
                   icon={
                     <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
@@ -419,7 +443,7 @@ export default function SearchModal() {
                 </span>
               </div>
               {results.length > 0 && (
-                <span className="tabular-nums text-[var(--sf-ink-2)]">{results.length} 条结果</span>
+                <span className="tabular-nums text-[var(--sf-ink-2)]">{resultCountText}</span>
               )}
             </div>
           </motion.div>

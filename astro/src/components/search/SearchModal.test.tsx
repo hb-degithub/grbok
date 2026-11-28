@@ -3,9 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 /**
- * SearchModal R3 前端契约：
+ * SearchModal R3 前端契约（含审查修正）：
  *   - 与服务端 /api/search 一致的最小长度 2：1 字符不请求、给出明确提示；
  *   - 2 字符起才发请求，URL 仍是 `/api/search?q=<encoded>&limit=10`（URL 不变）；
+ *   - ≥2 字符的防抖等待期即进入 pending：不得复用上一次的空结果闪出“没有找到”，
+ *     旧错误必须清除；
+ *   - 展示服务端 total：被 limit 截断时写明“共 N 条结果，显示前 M 条”，
+ *     不用 results.length 冒充完整计数；
  *   - 关键词变更/关闭弹窗时，旧的慢请求必须失效（请求序号 + AbortController）；
  *   - 上下键在结果内移动选中项、不越界；Escape 关闭后焦点归还触发元素。
  */
@@ -31,10 +35,10 @@ interface SearchResult {
   score?: number;
 }
 
-function responseWith(results: SearchResult[]) {
+function responseWith(results: SearchResult[], total: number = results.length) {
   return {
     ok: true,
-    json: async () => ({ query: 'q', results, total: results.length }),
+    json: async () => ({ query: 'q', results, total }),
   } as unknown as Response;
 }
 
@@ -169,6 +173,43 @@ describe('SearchModal · R3 最小长度与请求竞态', () => {
 
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     trigger.remove();
+  });
+
+  it('≥2 字符时防抖期间进入 pending，不闪出“没有找到”且清除旧错误', async () => {
+    fetchMock.mockResolvedValueOnce(responseWith([], 0));
+    render(<SearchModal />);
+    openSearch();
+    await screen.findByRole('combobox');
+
+    typeQuery('缓存');
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/没有找到与「缓存」/)).toBeTruthy();
+
+    // 关键词变更后、250ms 防抖结束前：必须已是 pending，
+    // 不得把上一关键词的空结果当成新关键词的“没有找到”。
+    fetchMock.mockResolvedValueOnce(responseWith([makeResult('p1', '缓存技术')], 1));
+    typeQuery('缓存技术');
+
+    expect(screen.queryByText(/没有找到与「缓存技术」/)).toBeNull();
+    expect(screen.getAllByText('正在搜索').length).toBeGreaterThan(0);
+
+    expect(await screen.findByText('缓存技术')).toBeTruthy();
+    expect(screen.queryByText(/没有找到与「缓存技术」/)).toBeNull();
+  });
+
+  it('展示服务端 total 与已显示的前 N 条，不用 results.length 冒充完整计数', async () => {
+    fetchMock.mockResolvedValueOnce(
+      responseWith([makeResult('p1', '结果一'), makeResult('p2', '结果二')], 42)
+    );
+    render(<SearchModal />);
+    openSearch();
+    await screen.findByRole('combobox');
+
+    typeQuery('缓存');
+    await screen.findAllByRole('option');
+
+    // total=42 但 limit=10 只展示了 2 条：必须显式说明“显示前 2 条”。
+    expect(screen.getAllByText('共 42 条结果，显示前 2 条').length).toBeGreaterThan(0);
   });
 
   it('上下键在结果内移动选中项且不越界', async () => {
