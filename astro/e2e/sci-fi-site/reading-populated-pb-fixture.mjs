@@ -230,7 +230,7 @@ async function handle(req, res) {
       return;
     }
     const raw = await readBody(req);
-    let payload = {};
+    let payload;
     try {
       payload = raw ? JSON.parse(raw) : {};
     } catch {

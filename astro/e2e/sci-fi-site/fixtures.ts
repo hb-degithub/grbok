@@ -8,6 +8,7 @@
  * - 溢出探针为三段式：文档 scrollWidth + clip/hidden 容器 scrollWidth + 元素 rect 越界。
  */
 import { expect, type Page } from '@playwright/test';
+import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const ARTIFACTS = fileURLToPath(new URL('../../../tmp/sci-fi-visual/', import.meta.url));
@@ -132,6 +133,62 @@ export async function mockPocketBase(page: Page) {
       body: JSON.stringify(EMPTY_LIST()),
     });
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* ALTCHA 挑战夹具（真实可解的 PoW，不是屏蔽 console）                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * ALTCHA 挑战接口夹具。
+ *
+ * 生产里同源 `/api/captcha/challenge` 由 PocketBase hook 提供（Caddy 转发）。
+ * 主验收套件不启动 PocketBase，浏览器打到 Astro SSR 只会得到 404，真实
+ * altcha widget 于是把 `ALTCHA … Error: Server responded with 404` 写进
+ * console —— 这是**测试环境缺依赖**，不是产品缺陷；但也不能靠屏蔽 console
+ * 或删掉交互断言来“修”。这里在测试环境提供协议完整、PoW 真实可解的挑战，
+ * 让 widget 走完整条真实代码路径（取挑战 → Web Crypto 求解 → statechange）。
+ *
+ * 协议依据 `astro/src/lib/captcha.ts`：`{ algorithm, challenge, maxnumber,
+ * salt, signature }`，其中 `challenge = SHA-256(salt + number)` 且
+ * `number <= maxnumber`。签名只做结构占位（widget 只要求字段存在）；
+ * 服务端 HMAC 校验与 `CAPTCHA_*` 拒绝路径由 Vitest 契约测试覆盖。
+ */
+export const ALTCHA_CHALLENGE_ROUTE = /\/api\/captcha\/challenge(\?.*)?$/;
+
+export interface AltchaChallenge {
+  algorithm: 'SHA-256';
+  challenge: string;
+  maxnumber: number;
+  salt: string;
+  signature: string;
+}
+
+/** 生成一个 number 很小、可被真实 widget 瞬间求解的合法挑战。 */
+export function solvableAltchaChallenge(): AltchaChallenge {
+  // salt 至少 10 字符（widget 的格式校验）；每次请求都换新，避免挑战复用语义。
+  const salt = randomBytes(12).toString('hex');
+  const number = 7;
+  const challenge = createHash('sha256').update(`${salt}${number}`).digest('hex');
+  return {
+    algorithm: 'SHA-256',
+    challenge,
+    maxnumber: 64,
+    salt,
+    signature: createHash('sha256')
+      .update(`e2e-altcha-fixture:${salt}:${challenge}`)
+      .digest('hex'),
+  };
+}
+
+/** 在页面里挂上同源挑战接口（模拟生产 Caddy → PocketBase 的响应）。 */
+export async function mockAltchaChallenge(page: Page) {
+  await page.route(ALTCHA_CHALLENGE_ROUTE, (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      body: JSON.stringify(solvableAltchaChallenge()),
+    }));
 }
 
 /* ------------------------------------------------------------------ */

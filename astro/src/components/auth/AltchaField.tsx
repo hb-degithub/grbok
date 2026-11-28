@@ -29,6 +29,24 @@ export type { AltchaFieldHandle, AltchaGateStatus };
 /** 同源挑战接口（Caddy 转发到 PocketBase；SSR 与浏览器同源）。 */
 const CHALLENGE_URL = '/api/captcha/challenge';
 const WIDGET_TAG = 'altcha-widget';
+const CUSTOM_FETCH = 'blogAltchaFetch';
+
+/**
+ * altcha 2.3.0 在未配置 credentials 时会把 `null` 放进 RequestInit，
+ * 浏览器对非法 enum 直接抛错。仅规范化该库的请求选项，不拦截/伪造挑战响应。
+ */
+function fetchChallenge(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const credentials = init?.credentials === 'same-origin' || init?.credentials === 'include' || init?.credentials === 'omit'
+    ? init.credentials
+    : 'same-origin';
+  return window.fetch(input, { ...init, credentials });
+}
+
+declare global {
+  interface Window {
+    blogAltchaFetch?: typeof fetchChallenge;
+  }
+}
 
 /** widget 的 statechange.detail 结构（见 altcha 的 AltchaStateChangeEvent）。 */
 interface AltchaStateChangeDetail {
@@ -114,6 +132,8 @@ const AltchaField = forwardRef<AltchaFieldHandle, AltchaFieldProps>(function Alt
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let cancelled = false;
+    // 让 altcha 的自定义 fetch 只修正非法 RequestInit，不接管业务接口。
+    window[CUSTOM_FETCH] = fetchChallenge;
 
     const load = async () => {
       try {
@@ -214,6 +234,8 @@ const AltchaField = forwardRef<AltchaFieldHandle, AltchaFieldProps>(function Alt
           // 与 React 的 RefObject（只读 current）不完全一致，这里显式对齐。
           ref={widgetRef as unknown as { current: HTMLElement | null }}
           challengeurl={CHALLENGE_URL}
+          customfetch={CUSTOM_FETCH}
+          credentials="same-origin"
           name="altcha"
           auto="onload"
           language="zh-cn"
