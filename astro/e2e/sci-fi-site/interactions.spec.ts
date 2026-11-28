@@ -10,6 +10,7 @@ import {
   expectNoHorizontalOverflow,
   freezeTransitions,
   isMobileProject,
+  mockAltchaChallenge,
   mockPocketBase,
   normalizedHex,
   openRoute,
@@ -199,6 +200,7 @@ test('@interaction C5 主题菜单：切换到另一主题并刷新保持', asyn
 test('@interaction C6 登录三 tab 切换（不提交）', async ({ page }, testInfo) => {
   const errors = collectErrors(page);
   await mockPocketBase(page);
+  await mockAltchaChallenge(page);
   await openRoute(page, themeOf(testInfo.project.name), '/login');
 
   const tabs = page.getByRole('tab');
@@ -211,6 +213,12 @@ test('@interaction C6 登录三 tab 切换（不提交）', async ({ page }, tes
   await expect(page.getByRole('tab', { name: '验证码' })).toHaveAttribute('aria-selected', 'true');
   expect(await selected()).toEqual(['false', 'true', 'false']);
   await expect(page.getByLabel('邮箱地址')).toBeVisible();
+  // 挑战由测试夹具真实下发且可解：widget 必须自行求解到 verified。
+  // 既证明人机验证真的工作（不是屏蔽 console），也保证提交按钮不会卡在 blocked。
+  await expect(page.locator('#auth-panel-otp [data-altcha-status]')).toHaveAttribute(
+    'data-altcha-status',
+    'verified',
+  );
   await expectNoHorizontalOverflow(page, `登录-验证码 @ ${testInfo.project.name}`);
 
   await page.getByRole('tab', { name: '注册' }).click();
@@ -218,6 +226,11 @@ test('@interaction C6 登录三 tab 切换（不提交）', async ({ page }, tes
   expect(await selected()).toEqual(['false', 'false', 'true']);
   await expect(page.getByLabel('昵称')).toBeVisible();
   await expect(page.getByLabel('确认密码')).toBeVisible();
+  // 注册表单的 ALTCHA 同样必须完成真实 PoW（每个 widget 各自取挑战）。
+  await expect(page.locator('#auth-panel-register [data-altcha-status]')).toHaveAttribute(
+    'data-altcha-status',
+    'verified',
+  );
   await expectNoHorizontalOverflow(page, `登录-注册 @ ${testInfo.project.name}`);
 
   await page.getByRole('tab', { name: '密码登录' }).click();
@@ -234,6 +247,7 @@ test('@interaction C6 登录三 tab 切换（不提交）', async ({ page }, tes
 test('@interaction C15 登录 tab：roving tabindex / aria-controls / 方向键 Home End', async ({ page }, testInfo) => {
   const errors = collectErrors(page);
   await mockPocketBase(page);
+  await mockAltchaChallenge(page);
   await openRoute(page, themeOf(testInfo.project.name), '/login');
 
   const tabs = page.getByRole('tab');
@@ -279,6 +293,7 @@ test('@interaction C15 登录 tab：roving tabindex / aria-controls / 方向键 
 test('@interaction C16 注册表单：字段错误就近关联（密码/确认密码）', async ({ page }, testInfo) => {
   const errors = collectErrors(page);
   await mockPocketBase(page);
+  await mockAltchaChallenge(page);
   await openRoute(page, themeOf(testInfo.project.name), '/login');
 
   await page.getByRole('tab', { name: '注册' }).click();
@@ -581,7 +596,10 @@ test('@interaction C13 首次访问展示页：欢迎 dialog 焦点/Esc 与注�
   });
   expect(mainHit, '内页 h1 不应被遮罩层截获命中').toBe(true);
 
-  expectCleanErrors(errors, 'C13 首次访问欢迎引导');
+  // 用例尾段真实导航到 `/posts`；主配置 PB 不可达时该文档按 R2 契约返回 503，
+  // Chromium 必然记一条「文档 503」网络错误。这里只放宽这一条（与 C11 一致），
+  // 其余 console.error 仍然拦截。欢迎引导内联表单本身不含 ALTCHA。
+  expectCleanErrorsAllowingDocument503(errors, 'C13 首次访问欢迎引导');
 });
 
 test('@interaction C14 无预置主题存储：.dark 与实际背景一致，切换后仍一致', async ({ page }, testInfo) => {

@@ -8,7 +8,7 @@
  * 不依赖 Tailwind 工具类或 "EMPTY / 0" 这类纯装饰文本。
  */
 import { test, expect } from '@playwright/test';
-import { EXPECTED_CONSOLE_ERRORS, collectErrors, expectCleanErrors, mockPocketBase, openRoute, scrollThrough, themeOf } from './fixtures';
+import { collectErrors, expectCleanErrors, mockPocketBase, openRoute, themeOf } from './fixtures';
 
 /** 去标签后按「数字 + 语义标签」取 SSR 统计值；标签是内容语义，不是装饰类名。 */
 function ssrStatValue(html: string, label: string): string | null {

@@ -49,6 +49,25 @@ describe('AltchaField · 协议属性', () => {
     expect(element.getAttribute('name')).toBe('altcha');
     expect(element.getAttribute('auto')).toBe('onload');
     expect(element.getAttribute('language')).toBe('zh-cn');
+    // altcha 2.3.0 在未配置 credentials 时会把 null 传给 fetch，
+    // 浏览器因此报 `null` value converted to invalid or null；同源显式声明避免该异常。
+    expect(element.getAttribute('credentials')).toBe('same-origin');
+    expect(element.getAttribute('customfetch')).toBe('blogAltchaFetch');
+  });
+
+  it('altcha 自定义 fetch 规范化 null credentials，仍调用真实 fetch', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<AltchaField onVerified={vi.fn()} />);
+
+    await vi.waitFor(() => expect(typeof window.blogAltchaFetch).toBe('function'));
+    await window.blogAltchaFetch?.('/api/captcha/challenge', {
+      credentials: null as unknown as RequestCredentials,
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/captcha/challenge', {
+      credentials: 'same-origin',
+    });
   });
 
   it('SSR 直接输出静态标签，不触发动态 import', () => {

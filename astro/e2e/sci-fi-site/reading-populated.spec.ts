@@ -394,6 +394,50 @@ test('@reading-populated R5 标签不存在 404；存在的标签仍可读', asy
   expectCleanErrors(errors, 'R5 标签', [/status of 404/]);
 });
 
+/**
+ * 迁移自主套件 `reading-detail.spec.ts` 的「文章不存在 → 404」用例。
+ *
+ * 主配置没有 PocketBase，详情页只能区分「取数故障（503）」；把 404 断言留在
+ * 那里等于要求后端故障伪装成记录不存在。这里用**真实 PB 夹具**制造「后端可达
+ * 且明确没有该记录」的条件，404 才是准确语义；主套件则断言 503。
+ */
+test('@reading-populated R7 不存在的 slug：真实 PB 夹具返回明确空记录 → 404', async ({ page, request }, testInfo) => {
+  const errors = collectErrors(page);
+  await mockReadingBrowserApis(page);
+  await installStorage(page, themeOf(testInfo.project.name));
+
+  const response = await page.goto('/posts/this-post-does-not-exist', { waitUntil: 'domcontentloaded' });
+  expect(response?.status(), '后端可达 + 记录不存在应返回 404（不是 503）').toBe(404);
+  expect(response?.statusText(), '404 应带标准状态文本而不是 404 OK').toBe('Not Found');
+
+  await expect(page.locator('main#main-content')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '文章不存在' })).toBeVisible();
+  await expect(page.getByText('该文章可能已被删除，或链接中的 slug 有误。')).toBeVisible();
+  // 后端故障文案不得出现（证明 404 不是由 503 分支冒充）。
+  await expect(page.getByRole('heading', { name: '文章加载暂时不可用' })).toHaveCount(0);
+
+  const backLinks = page.getByRole('link', { name: '返回文章列表' });
+  expect(await backLinks.count(), '404 应提供返回入口').toBeGreaterThanOrEqual(1);
+  await expect(backLinks.first()).toBeVisible();
+
+  // 404 分支不应渲染评论表单或正文容器。
+  await expect(page.locator('textarea#comment-content')).toHaveCount(0);
+  await expect(page.locator('.reveal-content')).toHaveCount(0);
+
+  // 证据链：SSR 真的按 slug 查询过夹具，夹具返回空列表后才 404（不是未取数）。
+  const log = await (await request.get(`${PB_BASE}/__requests`)).json();
+  const postQueries: string[] = log.requests
+    .map((entry: { url: string }) => entry.url)
+    .filter((url: string) => url.startsWith('/api/collections/posts/records'));
+  expect(
+    postQueries.some((url) => url.includes('slug%3D%22this-post-does-not-exist%22')),
+    `SSR 未真实查询不存在的 slug：${postQueries.join(', ')}`,
+  ).toBe(true);
+
+  // 直接命中 404 文档本身，浏览器必然记录一条 404 资源错误；只放行这一条。
+  expectCleanErrors(errors, 'R7 不存在 slug 404', [/status of 404/]);
+});
+
 test.describe('@reading-populated R6 320px 窄屏', () => {
   test.use({ viewport: { width: 320, height: 900 } });
 
