@@ -30,6 +30,10 @@ const WORKFLOW_PATH = path.join(ROOT, '.github', 'workflows', 'test.yml');
 const DEPLOY_SCRIPT_PATH = path.join(ROOT, 'scripts', 'deploy-ssr.sh');
 const REAL_RSYNC = execFileSync('bash', ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim();
 
+// 主机指纹 secret 的测试替身（内容本身不重要，重要的是「上传必须用它并强制校验」）。
+const KNOWN_HOSTS_SECRET =
+  'example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStubKnownHostsForO1Release';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 极简 YAML 提取器：只为从 test.yml 取出 deploy job 的 concurrency 与 steps
 // （含 run / with / env 内容），不引入新依赖。不做通用 YAML 解析。
@@ -251,6 +255,16 @@ exit 0
 exit 1
 `,
   );
+  // 部署脚本第 4 步的 `sleep 4` 会把 flock 等待耗时一起算进“部署总耗时”，
+  // 让「持锁时确实等待了」的断言变成永远成立的空断言。测试替身让它立即返回，
+  // 并记录调用时刻，用来证明 deploy 是在锁释放之后才走到这一步的。
+  writeExecutable(
+    path.join(binDir, 'sleep'),
+    `#!/usr/bin/env bash
+printf 'sleep %s %s\\n' "$*" "$(date +%s%3N)" >> "\${O1_SLEEP_LOG:-/dev/null}"
+exit 0
+`,
+  );
   writeExecutable(
     path.join(binDir, 'rsync'),
     `#!/usr/bin/env bash
@@ -309,6 +323,7 @@ const FLOCKLESS_COMMANDS = [
   'chown',
   'systemctl',
   'sleep',
+  'date',
   'curl',
   'grep',
   'sed',
@@ -375,6 +390,7 @@ function createHarness(t) {
     O1_CURL_LOG: path.join(logs, 'curl.log'),
     O1_RSYNC_LOG: path.join(logs, 'rsync.log'),
     O1_SSH_LOG: path.join(logs, 'ssh.log'),
+    O1_SLEEP_LOG: path.join(logs, 'sleep.log'),
   };
 
   const workflow = fs.readFileSync(WORKFLOW_PATH, 'utf8');
@@ -454,6 +470,21 @@ function waitChildExit(child) {
     }
     child.once('exit', (code) => resolve(code));
   });
+}
+
+// 条件等待「锁确实已被另一个进程持有」，替代固定 sleep(300)。
+// 固定等待既可能不够（进程还没抢到锁 → 断言变成无锁也通过），
+// 也可能白等；这里用 flock -n 探测：只有拿不到锁才证明持有者已就位。
+async function waitForLockHeld(lockFile, { timeout = 5_000, interval = 25 } = {}) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const probe = spawnSync('flock', ['-n', '-x', lockFile, '-c', 'true'], {
+      stdio: 'ignore',
+    });
+    if (probe.status !== 0) return; // 探测拿不到锁 = 持有者已持锁
+    if (Date.now() > deadline) throw new Error(`锁 ${lockFile} 在超时内没有被持有`);
+    await new Promise((resolve) => setTimeout(resolve, interval));
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -541,6 +572,7 @@ test('上传与远端部署解析到同一个专属发布目录（不含 runner 
       SSH_USER: 'deploy',
       SSH_PORT: '2222',
       SSH_PRIVATE_KEY: 'stub-private-key',
+      SSH_KNOWN_HOSTS: KNOWN_HOSTS_SECRET,
     },
   });
   assert.equal(upload.status, 0, `上传步骤失败: ${upload.stderr}\n${upload.stdout}`);
@@ -565,7 +597,21 @@ test('上传与远端部署解析到同一个专属发布目录（不含 runner 
   assert.doesNotMatch(scpLines[0], /(?:^|\s)-p 2222(?:\s|$)/, 'scp 不能使用小写 -p 传端口');
 
   const deployStep = findStep(h.steps, 'Verify checksum and deploy on server');
-  assert.match(String(deployStep.with?.envs ?? ''), /RELEASE_ID/, '远端步骤必须拿到 RELEASE_ID');
+  // I3：env 传递必须精确，而不是「包含 RELEASE_ID 字样」。
+  // 只有 `env.RELEASE_ID === '${{ env.RELEASE_ID }}'` 且 `with.envs === 'RELEASE_ID'`
+  // 才能保证远端真的拿到这个变量；写成 ${{ secrets.RELEASE_ID }} 或 envs 漏写都会让
+  // 远端 REMOTE_DIR 变成空 RELEASE_ID 的路径（甚至落到共享目录）。
+  assert.match(String(deployStep.uses), /^appleboy\/ssh-action@v\d+\.\d+\.\d+$/, '部署步骤 action 形态变化');
+  assert.deepEqual(
+    deployStep.env,
+    { RELEASE_ID: '${{ env.RELEASE_ID }}' },
+    '远端步骤 env 必须精确为 RELEASE_ID: ${{ env.RELEASE_ID }}',
+  );
+  assert.equal(
+    String(deployStep.with?.envs ?? '').trim(),
+    'RELEASE_ID',
+    "ssh-action 的 envs 必须精确声明 'RELEASE_ID'",
+  );
   const deployScriptText = stepScript(deployStep);
   assert.ok(
     !deployScriptText.includes('runner.temp'),
@@ -690,8 +736,9 @@ test('flock 串行化发布：持锁时等待，等待不足时快速失败且�
   const deployStep = findStep(h.steps, 'Verify checksum and deploy on server');
   const deployScript = stepScript(deployStep);
 
-  const holder = startLockHolder(h.env.DEPLOY_LOCK_FILE, '1.5');
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  // 条件等待：直到 flock 探测拿不到锁，才认为持有者已经就位（不用固定 sleep(300)）。
+  const holder = startLockHolder(h.env.DEPLOY_LOCK_FILE, '2.5');
+  await waitForLockHeld(h.env.DEPLOY_LOCK_FILE);
 
   const startedAt = Date.now();
   const waiting = runShell(deployScript, {
@@ -700,7 +747,20 @@ test('flock 串行化发布：持锁时等待，等待不足时快速失败且�
   const elapsed = Date.now() - startedAt;
   await waitChildExit(holder);
   assert.equal(waiting.status, 0, `持锁等待后部署失败: ${waiting.stderr}`);
-  assert.ok(elapsed >= 1000, `未等待 flock 释放（耗时 ${elapsed}ms）`);
+  assert.ok(elapsed >= 2000, `未等待 flock 释放（耗时 ${elapsed}ms）`);
+
+  // 反掩盖证据：部署脚本第 4 步的 `sleep 4` 被替身抵消（有调用记录），
+  // 且它的调用时刻晚于「锁释放」——所以上面的耗时只能来自锁等待，不是 sleep 4。
+  const sleepEntries = fs
+    .readFileSync(h.env.O1_SLEEP_LOG, 'utf8')
+    .split('\n')
+    .filter((line) => line.startsWith('sleep 4 '));
+  assert.ok(sleepEntries.length > 0, '部署没有执行到 systemctl restart 后的 sleep 4（耗时断言失去意义）');
+  const sleepAt = Number(sleepEntries[0].split(' ').pop());
+  assert.ok(
+    sleepAt - startedAt >= 2000,
+    `sleep 4 在锁释放前就被执行（${sleepAt - startedAt}ms）：flock 等待被 sleep 4 掩盖`,
+  );
 
   // 再次持锁，等待上限 0：必须快速失败，且生产目录与并发的其他发布目录不被破坏
   const releaseId2 = 'eeeeeeeeeeee-5-5';
@@ -710,9 +770,10 @@ test('flock 串行化发布：持锁时等待，等待不足时快速失败且�
   fs.mkdirSync(otherDir, { recursive: true });
   fs.writeFileSync(path.join(otherDir, 'sentinel.txt'), 'other-run');
   const holder2 = startLockHolder(h.env.DEPLOY_LOCK_FILE, '30');
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await waitForLockHeld(h.env.DEPLOY_LOCK_FILE);
 
   const before = snapshotTree(h.prodCurrent);
+  const sleepLogBeforeBlocked = fs.readFileSync(h.env.O1_SLEEP_LOG, 'utf8');
   const blocked = runShell(deployScript, {
     env: { ...h.env, RELEASE_ID: releaseId2, DEPLOY_LOCK_WAIT: '0' },
   });
@@ -721,6 +782,11 @@ test('flock 串行化发布：持锁时等待，等待不足时快速失败且�
   assert.notEqual(blocked.status, 0, '锁被占用且等待超时时应失败');
   assert.match(`${blocked.stdout}${blocked.stderr}`, /lock|锁/i);
   assert.deepEqual(snapshotTree(h.prodCurrent), before, '拿锁失败却改动了生产目录');
+  assert.equal(
+    fs.readFileSync(h.env.O1_SLEEP_LOG, 'utf8'),
+    sleepLogBeforeBlocked,
+    '拿锁失败后仍继续执行了部署步骤（走到了 sleep 4）',
+  );
   // 本次已上传的目录允许被自己的 trap 清掉（避免残留），但绝不能删别人的
   assert.ok(!fs.existsSync(dir2), '拿锁失败后本次目录应清理，避免残留在 /tmp');
   assert.ok(fs.existsSync(path.join(otherDir, 'sentinel.txt')), '拿锁失败却删除了其他运行的目录');
@@ -891,4 +957,216 @@ test('发布过程中专属目录为 700，冒烟地址兼容 .env.ssr 的 HOST=
 
   const curlLog = fs.readFileSync(h.env.O1_CURL_LOG, 'utf8');
   assert.match(curlLog, /http:\/\/10\.99\.0\.7:4321\//, '未按 .env.ssr 的 HOST= 做 SSR 冒烟');
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// C1 / I1 / I2 / I4：生产机脚本门禁与上传通道加固
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('C1: 生产机脚本带版本契约，远端校验版本并显式用 bash 执行（旧脚本不得静默降级）', (t) => {
+  const h = createHarness(t);
+  const scriptText = fs.readFileSync(DEPLOY_SCRIPT_PATH, 'utf8');
+  const versionMatch = scriptText.match(/^DEPLOY_SCRIPT_VERSION="([^"]+)"$/m);
+  assert.ok(versionMatch, 'deploy-ssr.sh 缺少列首 DEPLOY_SCRIPT_VERSION 常量');
+  const version = versionMatch[1];
+  assert.match(version, /^\d{4}-\d{2}-\d{2}\.\d+$/, `版本号形态异常：${version}`);
+
+  // --print-version 是纯查询：不建发布目录、不碰生产目录，便于远端做门禁。
+  const before = snapshotTree(h.prodCurrent);
+  const printed = runShell(`bash '${DEPLOY_SCRIPT_PATH}' --print-version`, {
+    env: { ...h.env, DEPLOY_TMP_ROOT: h.remoteRoot },
+  });
+  assert.equal(printed.status, 0, `--print-version 失败: ${printed.stderr}`);
+  assert.equal(printed.stdout.trim(), version, '--print-version 输出与常量不一致');
+  assert.deepEqual(fs.readdirSync(h.remoteRoot), [], '--print-version 不应创建任何临时/发布目录');
+  assert.deepEqual(snapshotTree(h.prodCurrent), before, '--print-version 改动了生产目录');
+
+  const deployScriptText = stepScript(findStep(h.steps, 'Verify checksum and deploy on server'));
+  const expectedMatch = deployScriptText.match(/^EXPECTED_DEPLOY_SCRIPT_VERSION="([^"]+)"$/m);
+  assert.ok(expectedMatch, 'CI 远端步骤缺少 EXPECTED_DEPLOY_SCRIPT_VERSION 常量');
+  assert.equal(
+    expectedMatch[1],
+    version,
+    'CI 期望版本与生产机脚本常量不一致：两处必须同步递增（测试守住漂移）',
+  );
+  assert.match(
+    deployScriptText,
+    /bash\s+"\$DEPLOY_SCRIPT"/,
+    '远端步骤必须显式用 bash 执行生产机脚本（不依赖可执行位/shebang）',
+  );
+  assert.match(deployScriptText, /install -m0755/, '失败信息缺少一次性安装指引 install -m0755');
+});
+
+test('I1/I2: 上传通道强制主机指纹校验与 SSH 超时，缺 known_hosts 在任何网络调用前失败', (t) => {
+  const h = createHarness(t);
+  const releaseId = '555555555555-5-5';
+  const runnerTemp = path.join(h.root, 'runner-temp');
+  packArtifact({ releaseId, outDir: runnerTemp });
+
+  const uploadStep = findStep(h.steps, 'Upload package to isolated remote directory');
+  const uploadScript = stepScript(uploadStep);
+  for (const opt of ['ConnectTimeout=15', 'ServerAliveInterval=15', 'ServerAliveCountMax=4']) {
+    assert.ok(uploadScript.includes(opt), `上传步骤缺少 ssh 选项 ${opt}`);
+  }
+  assert.equal(
+    uploadStep.env?.SSH_KNOWN_HOSTS,
+    '${{ secrets.SSH_KNOWN_HOSTS }}',
+    '上传步骤必须从 secrets.SSH_KNOWN_HOSTS 取主机指纹',
+  );
+
+  // 超时门禁：job 与两个网络步骤都必须有 timeout-minutes，避免 runner 挂到 6 小时。
+  const jobTimeoutLine = h.jobBlock.find((line) => /^ {4}timeout-minutes:\s*\d+\s*$/.test(line));
+  assert.ok(jobTimeoutLine, 'deploy job 缺少 timeout-minutes');
+  const jobTimeout = Number(jobTimeoutLine.split(':')[1].trim());
+  assert.ok(jobTimeout >= 5 && jobTimeout <= 30, `deploy job timeout-minutes 不合理：${jobTimeout}`);
+  for (const name of ['Upload package to isolated remote directory', 'Verify checksum and deploy on server']) {
+    const step = findStep(h.steps, name);
+    const value = Number(step['timeout-minutes']);
+    assert.ok(
+      Number.isInteger(value) && value >= 1 && value <= 20,
+      `步骤「${name}」缺少合理的 timeout-minutes（实际 ${step['timeout-minutes']}）`,
+    );
+  }
+
+  const baseEnv = {
+    ...h.env,
+    RUNNER_TEMP: runnerTemp,
+    RELEASE_ID: releaseId,
+    SSH_HOST: 'example.test',
+    SSH_USER: 'deploy',
+    SSH_PORT: '2222',
+    SSH_PRIVATE_KEY: 'stub-private-key',
+  };
+
+  // 缺 secret：必须在写入私钥/建立网络连接之前失败，且远端不产生任何目录。
+  fs.writeFileSync(h.env.O1_SSH_LOG, '');
+  const missing = runShell(uploadScript, { env: { ...baseEnv, SSH_KNOWN_HOSTS: '' } });
+  assert.notEqual(missing.status, 0, '缺少 SSH_KNOWN_HOSTS 却返回成功');
+  assert.match(`${missing.stdout}${missing.stderr}`, /SSH_KNOWN_HOSTS/, '缺少主机指纹时没有可诊断错误');
+  assert.equal(
+    fs.readFileSync(h.env.O1_SSH_LOG, 'utf8').trim(),
+    '',
+    '缺少 SSH_KNOWN_HOSTS 时仍然发起了 ssh/scp',
+  );
+  assert.ok(
+    !fs.existsSync(path.join(h.remoteRoot, `blog-deploy-${releaseId}`)),
+    '缺少 SSH_KNOWN_HOSTS 时仍然创建了远端目录',
+  );
+
+  // 有 secret：known_hosts 落盘内容必须与 secret 一致，ssh/scp 都必须强制校验且带超时/保活。
+  fs.writeFileSync(h.env.O1_SSH_LOG, '');
+  const ok = runShell(uploadScript, { env: { ...baseEnv, SSH_KNOWN_HOSTS: KNOWN_HOSTS_SECRET } });
+  assert.equal(ok.status, 0, `上传步骤失败: ${ok.stderr}\n${ok.stdout}`);
+
+  const knownHostsFile = path.join(runnerTemp, 'deploy-known-hosts');
+  assert.equal(
+    fs.readFileSync(knownHostsFile, 'utf8').trim(),
+    KNOWN_HOSTS_SECRET,
+    'known_hosts 文件内容与 secret 不一致',
+  );
+
+  const sshLog = fs.readFileSync(h.env.O1_SSH_LOG, 'utf8').trim().split('\n');
+  assert.equal(sshLog.length, 2, `应只有一次 ssh + 一次 scp：${sshLog}`);
+  for (const line of sshLog) {
+    assert.match(line, /StrictHostKeyChecking=yes/, `未强制主机指纹校验：${line}`);
+    assert.doesNotMatch(line, /accept-new|StrictHostKeyChecking=no/, `仍在使用 TOFU 指纹信任：${line}`);
+    assert.ok(line.includes(`UserKnownHostsFile=${knownHostsFile}`), `未使用部署专用 known_hosts：${line}`);
+    for (const opt of ['ConnectTimeout=15', 'ServerAliveInterval=15', 'ServerAliveCountMax=4']) {
+      assert.ok(line.includes(opt), `连接缺少 ${opt}：${line}`);
+    }
+  }
+});
+
+test('I4: 远端发布必须调用生产机脚本，缺脚本/版本不符时失败关闭，绝不内联 rsync 兜底', (t) => {
+  const h = createHarness(t);
+  const runnerTemp = path.join(h.root, 'runner-temp');
+  const deployScriptText = stepScript(findStep(h.steps, 'Verify checksum and deploy on server'));
+
+  // 结构性门禁：远端步骤只负责校验 + 调用脚本，不能自己写生产目录。
+  // 若有人把部署逻辑内联回 rsync，这条断言立刻变红（不允许“脚本没了也全绿”）。
+  // 只看可执行行（忽略注释），并按命令 token 匹配，避免误伤说明文字。
+  const executable = deployScriptText
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+  assert.doesNotMatch(
+    executable,
+    /(?:^|\n)[ \t]*rsync\s|[;&|]\s*rsync\s/,
+    '远端步骤出现内联 rsync：必须调用生产机已安装的 deploy-ssr.sh，不得回退内联部署',
+  );
+  assert.match(deployScriptText, /bash\s+"\$DEPLOY_SCRIPT"/, '远端步骤没有调用 $DEPLOY_SCRIPT');
+  assert.match(deployScriptText, /DIST_PKG_TAR="\$PKG"/, '调用脚本时没有传 DIST_PKG_TAR');
+  assert.match(deployScriptText, /DIST_PKG_SHA256="\$SHA"/, '调用脚本时没有传 DIST_PKG_SHA256');
+  assert.match(deployScriptText, /RELEASE_ID="\$RELEASE_ID"/, '调用脚本时没有传 RELEASE_ID');
+
+  // 生产目录快照排除 scripts/：安装/替换生产机脚本是测试夹具的准备动作，
+  // 不是被断言的「部署写入」。其余 astro/dist、dist/*、.env 都不允许被动。
+  const snapshotDeployed = () => {
+    const snapshot = snapshotTree(h.prodCurrent);
+    for (const key of Object.keys(snapshot)) {
+      if (key.startsWith('scripts/')) delete snapshot[key];
+    }
+    return snapshot;
+  };
+  const before = snapshotDeployed();
+  const place = (releaseId) => {
+    const artifact = packArtifact({ releaseId, outDir: runnerTemp });
+    return { artifact, dir: placeArtifact(h.remoteRoot, releaseId, artifact) };
+  };
+  const runRemote = (releaseId) =>
+    runShell(deployScriptText, { env: { ...h.env, RELEASE_ID: releaseId } });
+
+  // 1) 生产机没有安装脚本 → 失败关闭，生产目录零改动，并给出一次性安装指引。
+  const missingId = '666666666666-6-1';
+  place(missingId);
+  fs.rmSync(h.installedScript);
+  fs.writeFileSync(h.env.O1_RSYNC_LOG, '');
+  const missing = runRemote(missingId);
+  assert.notEqual(missing.status, 0, '生产机缺少部署脚本却返回成功');
+  assert.match(`${missing.stdout}${missing.stderr}`, /deploy-ssr\.sh/, '缺少脚本时错误信息不可诊断');
+  assert.match(`${missing.stdout}${missing.stderr}`, /install -m0755/, '缺少一次性安装指引 install -m0755');
+  assert.deepEqual(snapshotDeployed(), before, '脚本缺失却改动了生产目录');
+  assert.equal(
+    fs.readFileSync(h.env.O1_RSYNC_LOG, 'utf8').trim(),
+    '',
+    '脚本缺失时仍然执行了 rsync（说明走了内联兜底）',
+  );
+
+  // 2) 已安装脚本版本不符（旧脚本）→ 失败关闭，且旧脚本体一行都不许执行。
+  const staleId = '777777777777-7-1';
+  const stale = place(staleId);
+  writeExecutable(
+    h.installedScript,
+    `#!/usr/bin/env bash
+if [ "\${1:-}" = "--print-version" ]; then echo "2026-11-27.0"; exit 0; fi
+echo "LEGACY-SCRIPT-BODY-RAN" >&2
+exit 0
+`,
+  );
+  const staleRun = runRemote(staleId);
+  assert.notEqual(staleRun.status, 0, '旧版本部署脚本仍被执行');
+  assert.match(`${staleRun.stdout}${staleRun.stderr}`, /版本|version/i, '版本不符时错误信息不可诊断');
+  assert.doesNotMatch(
+    `${staleRun.stdout}${staleRun.stderr}`,
+    /LEGACY-SCRIPT-BODY-RAN/,
+    '版本不符却仍然执行了旧脚本体（静默降级）',
+  );
+  assert.deepEqual(snapshotDeployed(), before, '版本不符却改动了生产目录');
+  assert.ok(!fs.existsSync(stale.dir), '版本不符失败后未清理本次专属目录');
+
+  // 3) 更老的脚本连 --print-version 都没有 → 版本读空，同样失败关闭。
+  const ancientId = '888888888888-8-1';
+  place(ancientId);
+  writeExecutable(h.installedScript, '#!/usr/bin/env bash\nexit 0\n');
+  const ancient = runRemote(ancientId);
+  assert.notEqual(ancient.status, 0, '不支持 --print-version 的脚本仍被接受');
+
+  // 4) 正向对照：装回真实脚本 → 发布成功，证明失败来自门禁而不是环境坏掉。
+  const okId = '999999999999-9-1';
+  place(okId);
+  fs.copyFileSync(DEPLOY_SCRIPT_PATH, h.installedScript);
+  fs.chmodSync(h.installedScript, 0o755);
+  const ok = runRemote(okId);
+  assert.equal(ok.status, 0, `正向对照部署失败: ${ok.stderr}\n${ok.stdout}`);
+  assert.ok(fs.existsSync(path.join(h.prodCurrent, 'astro', 'dist', 'asset.txt')));
 });
