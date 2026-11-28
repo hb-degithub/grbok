@@ -13,6 +13,22 @@
 # 失败关闭（fail-closed）：校验文件缺失、flock 不可用、锁文件打不开，都直接非零退出，
 # 不降级为“无校验/无锁继续”。生产机上宁可发布失败，也不允许并发或未校验的制品写生产目录。
 set -euo pipefail
+
+# 脚本契约版本（生产机 ↔ CI 的唯一握手依据）。
+# 任何影响“CI 远端步骤如何调用本脚本”的改动（新的门禁、变量、串行语义）都必须递增此值，
+# 并同步 .github/workflows/test.yml 的 EXPECTED_DEPLOY_SCRIPT_VERSION（有回归测试守住漂移）。
+# 远端在调用前会执行 `bash <已安装脚本> --print-version`，不一致即失败关闭：
+# 生产机还是旧脚本时绝不会“看起来部署成功”地静默降级。
+DEPLOY_SCRIPT_VERSION="2026-11-28.1"
+
+case "${1:-}" in
+  --print-version)
+    # 纯查询路径：在创建任何临时目录、读取任何制品之前退出。
+    printf '%s\n' "$DEPLOY_SCRIPT_VERSION"
+    exit 0
+    ;;
+esac
+
 CUR="${DEPLOY_ROOT:-/opt/hlydwz-blog/current}"
 RELEASE_ID="${RELEASE_ID:-}"
 TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"

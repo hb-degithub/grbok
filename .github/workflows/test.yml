@@ -168,6 +168,9 @@ jobs:
     needs: [test-and-build, security-regression]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    # 单次发布最长 20 分钟（GitHub 默认 360 分钟）：ssh/scp 已带连接超时，
+    # 这里再兜底，避免拿不到锁/网络半死时 runner 一直挂到默认超时。
+    timeout-minutes: 20
     # 串行化生产发布：同一时刻只允许一次发布写生产机，且不取消进行中的发布
     # （取消会留下半成品临时目录与不确定的线上状态）。
     concurrency:
@@ -201,13 +204,26 @@ jobs:
       # 不用 scp-action 的路径推断（源为绝对路径时落点依赖 strip_components），
       # 也不再使用共享的 /tmp/dist_pkg（并发发布会互相覆盖）。
       - name: Upload package to isolated remote directory
+        timeout-minutes: 10
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ secrets.SSH_PORT || 22 }}
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
+          # 主机指纹必须来自仓库 secret（ssh-keyscan -H <host> 的输出），
+          # 并配合 StrictHostKeyChecking=yes 强制校验；不接受 accept-new/TOFU：
+          # runner 被投毒或 DNS/中间人劫持时，否则会静默连到别人的机器。
+          if [ -z "${SSH_KNOWN_HOSTS:-}" ]; then
+            echo "ERROR: 缺少 secrets.SSH_KNOWN_HOSTS；拒绝在不校验主机指纹的情况下连接生产机（未上传任何文件）" >&2
+            echo "       生成方式：ssh-keyscan -H <host> > known_hosts，然后把内容写入仓库 secret SSH_KNOWN_HOSTS" >&2
+            exit 1
+          fi
+          KNOWN_HOSTS_FILE="${RUNNER_TEMP}/deploy-known-hosts"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$KNOWN_HOSTS_FILE"
+          chmod 600 "$KNOWN_HOSTS_FILE"
           REMOTE_TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"
           REMOTE_DIR="${REMOTE_TMP_ROOT}/blog-deploy-${RELEASE_ID}"
           KEY_FILE="$(mktemp)"
@@ -216,8 +232,11 @@ jobs:
           chmod 600 "$KEY_FILE"
           # 注意：ssh 的端口旗标是小写 -p，scp 是大写 -P，共用同一数组会让
           # scp 把端口号当成源文件而失败，所以两者分开传。
-          SSH_OPTS=(-i "$KEY_FILE" -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
-            -o UserKnownHostsFile="${RUNNER_TEMP}/deploy-known-hosts")
+          # 连接/保活超时防止半死连接把 job 拖到 timeout：15s 建连，
+          # 15s 无响应判活，连续 4 次判死即断开退出（fail-closed 由 set -e 保证）。
+          SSH_OPTS=(-i "$KEY_FILE" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
           ssh -p "$SSH_PORT" "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" \
             "mkdir -p '${REMOTE_DIR}' && chmod 700 '${REMOTE_DIR}'"
           scp -P "$SSH_PORT" "${SSH_OPTS[@]}" \
@@ -230,6 +249,7 @@ jobs:
       # inode）、root:astro 权限收敛、.env.ssr 监听地址读取与 ESA 缓存清理。
       # 该脚本的 EXIT trap 只清理本次 /tmp/blog-deploy-${RELEASE_ID}。
       - name: Verify checksum and deploy on server
+        timeout-minutes: 15
         uses: appleboy/ssh-action@v1.2.5
         env:
           RELEASE_ID: ${{ env.RELEASE_ID }}
@@ -243,6 +263,9 @@ jobs:
             # ssh-action 由生产机的登录 shell 执行脚本，可能是 dash：只开 set -eu，
             # 不用 bash 专属的 pipefail（超时/失败仍是 fail-closed）。
             set -eu
+            # 与生产机脚本 DEPLOY_SCRIPT_VERSION 的契约版本：任何影响调用约定的改动
+            # 都要两处同步递增（回归测试守住一致），否则旧脚本会静默降级。
+            EXPECTED_DEPLOY_SCRIPT_VERSION="2026-11-28.1"
             REMOTE_TMP_ROOT="${DEPLOY_TMP_ROOT:-/tmp}"
             REMOTE_DIR="${REMOTE_TMP_ROOT}/blog-deploy-${RELEASE_ID}"
             PKG="${REMOTE_DIR}/dist_pkg-${RELEASE_ID}.tar.gz"
@@ -261,11 +284,22 @@ jobs:
             done
             echo "校验制品：$PKG"
             ( cd "$REMOTE_DIR" && sha256sum -c "$(basename "$SHA")" )
-            [ -x "$DEPLOY_SCRIPT" ] || {
-              echo "ERROR: 生产机缺少可执行部署脚本：$DEPLOY_SCRIPT（需先安装 scripts/deploy-ssr.sh）" >&2
+            # 失败关闭：生产机必须装有契约版本一致的脚本。旧脚本没有串行锁/校验闸门/
+            # 失败关闭语义，直接跑等于“看似成功、实则静默降级”，所以这里硬失败。
+            [ -f "$DEPLOY_SCRIPT" ] || {
+              echo "ERROR: 生产机缺少部署脚本：$DEPLOY_SCRIPT" >&2
+              echo "       首次部署需一次性安装（root）：install -m0755 scripts/deploy-ssr.sh $DEPLOY_SCRIPT" >&2
+              echo "       真实前置：bash(>=4.4) / flock(util-linux) / sha256sum / tar / rsync / systemctl" >&2
               exit 1
             }
-            DIST_PKG_TAR="$PKG" DIST_PKG_SHA256="$SHA" RELEASE_ID="$RELEASE_ID" "$DEPLOY_SCRIPT"
+            INSTALLED_DEPLOY_SCRIPT_VERSION="$(bash "$DEPLOY_SCRIPT" --print-version 2>/dev/null || true)"
+            if [ "$INSTALLED_DEPLOY_SCRIPT_VERSION" != "$EXPECTED_DEPLOY_SCRIPT_VERSION" ]; then
+              echo "ERROR: 生产机部署脚本版本不匹配：installed=${INSTALLED_DEPLOY_SCRIPT_VERSION:-unknown} expected=$EXPECTED_DEPLOY_SCRIPT_VERSION" >&2
+              echo "       请一次性覆盖安装（root）：install -m0755 scripts/deploy-ssr.sh $DEPLOY_SCRIPT" >&2
+              exit 1
+            fi
+            # 显式用 bash 执行：不依赖生产机脚本的可执行位与 shebang。
+            DIST_PKG_TAR="$PKG" DIST_PKG_SHA256="$SHA" RELEASE_ID="$RELEASE_ID" bash "$DEPLOY_SCRIPT"
             # 部署脚本内的冒烟只打印状态码；公网入口在这里做硬门禁（旧流水线行为），
             # 首页不可用时本次发布必须变红。
             curl -fsS -o /dev/null -w 'Web smoke: %{http_code}\n' https://hlydwz.com/
