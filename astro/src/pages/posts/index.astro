@@ -3,12 +3,22 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import PageShell from '../../components/layout/PageShell.astro';
 import SectionHeading from '../../components/layout/SectionHeading.astro';
 import PostList from '../../components/posts/PostList';
+import { LIST_FEED_PER_PAGE, fetchPostFeed, normalizeFeedPage } from '../../lib/posts-feed';
 
 // 页码状态放在 URL 上（?page=N）：SSR 首屏、刷新、分享与「从文章返回」都从
 // 同一个来源恢复；岛内翻页再由 PostList 用 history.replaceState 写回。
-// 非法值（空串 / NaN / 非正数）由 PostList 再兜底收敛到第 1 页。
-const requestedPage = Number.parseInt(Astro.url.searchParams.get('page') ?? '', 10);
-const initialPage = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+// 非法值（空串 / NaN / 非正数）收敛到第 1 页；越界页由 PostList 明确提示。
+const requestedPage = Astro.url.searchParams.get('page');
+const initialPage = normalizeFeedPage(requestedPage);
+
+// R2：首份 HTML 直接包含 URL 当前页的已发布文章，水合后复用同一批数据。
+const initialFeed = await fetchPostFeed({ page: initialPage, perPage: LIST_FEED_PER_PAGE });
+
+// 取数故障必须回 503（而不是 200 空列表），让调用方与读者都能区分「故障」和
+// 「暂无文章」；PostList 会据此渲染 role="alert" 的错误与重试入口。
+if (initialFeed.error) {
+  Astro.response.status = 503;
+}
 ---
 
 <BaseLayout title="文章列表" description="浏览所有已发布的文章">
@@ -27,7 +37,7 @@ const initialPage = Number.isFinite(requestedPage) && requestedPage > 0 ? reques
         description="每页 12 篇；页码保存在 ?page= 中，刷新或分享都能回到同一页。"
       />
 
-      <PostList client:visible perPage={12} initialPage={initialPage} syncPageQuery />
+      <PostList client:visible perPage={12} initialPage={initialPage} syncPageQuery initialFeed={initialFeed} />
     </PageShell>
   </div>
 </BaseLayout>

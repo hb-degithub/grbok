@@ -14,6 +14,7 @@ import CountUp from '../components/reactbits/CountUp';
 import { cachedFetchJson } from '../lib/pb-cache';
 import { SITE_CONFIG } from '../config/site';
 import { pbBaseUrl } from '../lib/pb-base-url';
+import { HOME_FEED_PER_PAGE, fetchPostFeed } from '../lib/posts-feed';
 
 const PB_URL = pbBaseUrl();
 
@@ -31,10 +32,20 @@ async function fetchCount(collection: string, filter?: string): Promise<number> 
   }
 }
 
-const [postsCount, tagsCount] = await Promise.all([
+// R2：首页首屏直出最新 6 篇，避免「先骨架、再等视口 + 水合」。
+// 列表与两个计数并行取数，首页 TTFB 不叠加三段串行等待。
+const [feed, postsCount, tagsCount] = await Promise.all([
+  fetchPostFeed({ page: 1, perPage: HOME_FEED_PER_PAGE }),
   fetchCount('posts', 'status = "published"'),
   fetchCount('tags'),
 ]);
+
+// 首页是承载站点入口的页面：列表子资源抖动时退回客户端取数，不把整页打成
+// 503（PostList 仍会在浏览器侧显示自己的错误与重试入口）。
+if (feed.error) {
+  console.error('[home] initial_feed_failed', { reason: feed.error });
+}
+const initialFeed = feed.error ? undefined : feed;
 ---
 
 <BaseLayout title="首页" description={SITE_CONFIG.description} mainClass="pt-0 sm:pt-0 sm:pb-0">
@@ -60,7 +71,7 @@ const [postsCount, tagsCount] = await Promise.all([
           <HomeSideNav client:visible />
         </aside>
         <div class="min-w-0">
-          <PostList client:visible perPage={6} />
+          <PostList client:visible perPage={6} initialFeed={initialFeed} />
         </div>
       </div>
     </div>

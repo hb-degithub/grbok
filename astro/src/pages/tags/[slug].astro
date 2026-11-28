@@ -5,6 +5,12 @@ import SectionHeading from '../../components/layout/SectionHeading.astro';
 import PostList from '../../components/posts/PostList';
 import { cachedFetchJson } from '../../lib/pb-cache';
 import { pbBaseUrl } from '../../lib/pb-base-url';
+import {
+  LIST_FEED_PER_PAGE,
+  fetchPostFeed,
+  normalizeFeedPage,
+} from '../../lib/posts-feed';
+import type { InitialPostFeed } from '../../lib/posts-feed';
 
 // SSR模式：禁用预渲染，每次请求时动态生成
 export const prerender = false;
@@ -43,8 +49,30 @@ if (!tag) {
 }
 
 // 页码状态放在 URL 上（?page=N）：SSR 首屏与岛内翻页共用同一个来源。
-const requestedPage = Number.parseInt(Astro.url.searchParams.get('page') ?? '', 10);
-const initialPage = Number.isFinite(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+const requestedPage = Astro.url.searchParams.get('page');
+const initialPage = normalizeFeedPage(requestedPage);
+
+// R2：标签存在时在 SSR 阶段直出该标签当前页的已发布文章（每页 12 篇）。
+// 这里把已经取到的 tag.id 传进去，省掉一次 tags 查询。
+//
+// 失败时**不把整页打成 503**：页头（标签名/描述）本身已经可用，列表岛仍能在
+// 浏览器侧取数并显示自己的重试入口。拿不到 initialFeed 就退回改造前的客户端
+// 路径，避免「列表子资源抖动 → 整个标签页不可读」。真正的故障仍会由 PostList
+// 的 role="alert" 明确展示，不会被伪装成「暂无文章」。
+let initialFeed: InitialPostFeed | undefined;
+if (tag) {
+  const feed = await fetchPostFeed({
+    page: initialPage,
+    perPage: LIST_FEED_PER_PAGE,
+    tagSlug: slug,
+    tagId: tag.id,
+  });
+  if (feed.error) {
+    console.error('[tags] initial_feed_failed', { slug, page: initialPage, reason: feed.error });
+  } else {
+    initialFeed = feed;
+  }
+}
 ---
 
 <BaseLayout
@@ -70,7 +98,14 @@ const initialPage = Number.isFinite(requestedPage) && requestedPage > 0 ? reques
             description="每页 12 篇；页码保存在 ?page= 中。"
           />
 
-          <PostList client:visible perPage={12} tagSlug={slug} initialPage={initialPage} syncPageQuery />
+          <PostList
+            client:visible
+            perPage={12}
+            tagSlug={slug}
+            initialPage={initialPage}
+            syncPageQuery
+            initialFeed={initialFeed}
+          />
         </>
       ) : (
         <div class="border-y border-[var(--sf-line)] px-1 py-16 text-center">
