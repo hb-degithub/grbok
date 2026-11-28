@@ -17,6 +17,14 @@
 #         并逐字执行 §4.5 canonical-rollback 块验证旧数据回位；
 #      G4 包成员预检必须显式拒绝绝对路径 / .. 越界 / 链接等非常规成员（真实恶意 tar），
 #         不能只依赖 GNU tar 默认保护。
+#   5) 中断路径加固（S1）静态 + 注入验证：
+#      canonical 块必须有 trap 'exit 130' INT、trap 'exit 143' TERM HUP、SUCCESS 标志，
+#      且清理函数用 SUCCESS（不用 rc）决定是否删除「本次新建」的恢复目录；
+#      注入 INT/TERM/HUP 到整段脚本：退出码 130/143、无明文 *.tar 残留、
+#      新建目录被删、操作员预建目录不被误删、未停库、目标卷零改动；
+#      删掉 SUCCESS=1 的截断块跑完 rc=0 仍必须删除本次新建目录（判定看标志不看退出码）。
+#   6) ops 摘要块必须能「整段脚本执行」（首行 set -euo pipefail、bash -n 通过），
+#      且块内回滚/排查引用写明「权威手册 §4.5 / §8」，不允许裸 § 引用（读者会查错章节）。
 #
 # 另有历史缺陷回归：旧的 tar xzf <.age> / mv _data 后直接 tar 必须仍然失败，
 # 防止有人把废弃命令重新写回手册。
@@ -131,6 +139,17 @@ if grep -qF 'rm -rf "${TARGET_DIR}" || true' "${DOC_BACKUP}"; then
 else
     ok "自动回滚不再用 \`|| true\` 吞掉 rm 失败"
 fi
+# S1：中断处置（信号退出码 / tmux+systemd-run / 中断后检查清单 / SUCCESS 标志）
+# 这些是「SSH 断连把恢复打断在交换窗口」时唯一能救命的信息，不能只写在测试里。
+assert_doc "${DOC_BACKUP}" "INT 约定退出码 130" '→ **130**'
+assert_doc "${DOC_BACKUP}" "TERM/HUP 约定退出码 143" '→ **143**'
+assert_doc "${DOC_BACKUP}" "tmux 会话执行" 'tmux new -s pb-restore'
+assert_doc "${DOC_BACKUP}" "systemd-run 执行" 'systemd-run --scope'
+assert_doc "${DOC_BACKUP}" "SSH 断连 SIGHUP 说明" 'SIGHUP'
+assert_doc "${DOC_BACKUP}" "中断后检查清单" '中断后必查'
+assert_doc "${DOC_BACKUP}" "中断后禁止直接启动容器" '直接 `docker start`'
+assert_doc "${DOC_BACKUP}" "SUCCESS 标志说明" 'SUCCESS=1'
+assert_doc "${DOC_BACKUP}" "未验证：SIGKILL/不可捕获场景" 'SIGKILL'
 
 # ------------------------------------------- 2. 运维手册契约与同步 ----
 section "2. docs/OPERATIONS_MANUAL.md 契约与两份手册同步"
@@ -155,8 +174,11 @@ SYNC_LINES=(
     'rollback_swap() {'
     '    echo "[ERROR] 拷贝恢复数据失败（cp rc=${cp_rc}），自动回滚旧 _data" >&2'
     '    if ! rm -rf "${TARGET_DIR}" || [ -e "${TARGET_DIR}" ]; then'
-    '        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按 §4.5 手工回滚" >&2'
+    '        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按权威手册 §4.5 手工回滚" >&2'
     '    if mv -T "${PRESERVED_DIR}" "${TARGET_DIR}"; then'
+    '            echo "[WARN] 已回滚旧 _data 并重启容器；按权威手册 §8 排查后重试（未发生任何数据替换）" >&2'
+    '            echo "[ERROR] 自动回滚完成但 docker start 失败，立即按权威手册 §4.5/§8 手工处理" >&2'
+    '        echo "[ERROR] 自动回滚失败：旧数据仍在 ${PRESERVED_DIR}，不要直接启动容器，按权威手册 §4.5 手工回滚" >&2'
     'chown -R "${PB_UID}:${PB_GID}" "${TARGET_DIR}"'
     'chmod --reference="${PRESERVED_DIR}" "${TARGET_DIR}"'
     'docker start "${CONTAINER}"'
@@ -191,6 +213,30 @@ assert_check_before_stop() { # <label> <doc> <marker>
 mkdir -p "${WORK}"
 assert_check_before_stop "权威手册 canonical-restore" "${DOC_BACKUP}" "o2:canonical-restore"
 assert_check_before_stop "运维手册 canonical-swap" "${DOC_OPS}" "o2:canonical-swap"
+
+# S1/ops：交换块必须能「整段脚本执行」——首行 set -euo pipefail，且 § 引用指向权威手册
+OPS_BLOCK="${WORK}/canonical-swap.sh"
+if o2_extract_doc_block "${DOC_OPS}" "o2:canonical-swap" "${OPS_BLOCK}"; then
+    ok "已抽出运维手册 canonical-swap 块（$(wc -l < "${OPS_BLOCK}") 行）"
+else
+    bad "无法抽出运维手册 canonical-swap 块"
+fi
+bash -n "${OPS_BLOCK}" && ok "canonical-swap 块可整段执行（bash -n 通过）" || bad "canonical-swap 块语法错误"
+OPS_FIRST="$(grep -m1 -vE '^[[:space:]]*$' "${OPS_BLOCK}")"
+[ "${OPS_FIRST}" = "set -euo pipefail" ] \
+    && ok "canonical-swap 块首行为 set -euo pipefail（整段脚本执行）" \
+    || bad "canonical-swap 块首行不是 set -euo pipefail（实际：${OPS_FIRST:-空}）"
+grep -qF '权威手册 §4.5' "${OPS_BLOCK}" \
+    && ok "交换块回滚路径引用权威手册 §4.5" || bad "交换块回滚引用未指向权威手册 §4.5"
+grep -qF '权威手册 §8' "${OPS_BLOCK}" \
+    && ok "交换块排查路径引用权威手册 §8" || bad "交换块排查引用未指向权威手册 §8"
+if grep -qE '按 §[0-9]' "${OPS_BLOCK}"; then
+    bad "交换块仍有裸 §-引用 /按 §[0-9]/（读者会误查运维手册自己的 §8）"
+else
+    ok "交换块无裸 §-引用（全部写明「权威手册」）"
+fi
+assert_doc "${DOC_OPS}" "说明必须整段脚本执行" '整段脚本执行'
+assert_doc "${DOC_OPS}" "指向权威手册 §4.1.1 中断处置" '§4.1.1'
 
 # --------------------------------- 3. 沙箱：构造源 + 真实加密备份 ----
 section "3. 沙箱构造真实加密备份（scripts/backup-pb-data.sh，env 覆盖路径）"
@@ -531,6 +577,155 @@ done
 # 硬链接（LNKTYPE）同样属于「非常规成员」：白名单只接受 -/d，必须在解包前拒绝
 [ -z "$(find "${WORK}" -name 'hardlink-alias.txt' 2>/dev/null)" ] \
     && ok "G4 hardlink：LNKTYPE 成员未被解包" || bad "G4 hardlink：硬链接成员被解包"
+
+# ================ 4c. 中断路径加固（S1：130/143 + SUCCESS 标志） ================
+section "4c. 中断路径加固：INT=130 / TERM,HUP=143 / SUCCESS 标志 / 信号清理边界"
+
+# ---- 静态契约：trap 与 SUCCESS 标志必须写在 canonical 块里 ----
+grep -qF "trap 'exit 130' INT" "${BLOCK}" \
+    && ok "canonical 块：SIGINT → exit 130" || bad "canonical 块缺少 INT → 130 的 trap"
+if grep -qE "trap 'exit 143' (TERM HUP|HUP TERM)[[:space:]]*$" "${BLOCK}"; then
+    ok "canonical 块：SIGTERM/SIGHUP → exit 143"
+else
+    bad "canonical 块缺少 TERM/HUP → 143 的 trap"
+fi
+grep -qF 'trap cleanup_stage EXIT' "${BLOCK}" \
+    && ok "canonical 块保留 EXIT 清理 trap" || bad "canonical 块丢失 EXIT 清理 trap"
+if grep -qxF 'SUCCESS=0' "${BLOCK}" && grep -qxF 'SUCCESS=1' "${BLOCK}"; then
+    ok "canonical 块含 SUCCESS 标志（SUCCESS=0 初始化 / SUCCESS=1 仅成功后置位）"
+else
+    bad "canonical 块缺少独立成行的 SUCCESS=0 / SUCCESS=1"
+fi
+CLEANUP_BODY="$(sed -n '/^cleanup_stage()/,/^}/p' "${BLOCK}")"
+if printf '%s\n' "${CLEANUP_BODY}" | grep -qF '[ "${SUCCESS}" -ne 1 ]'; then
+    ok "清理函数按 SUCCESS 标志判定「未成功」"
+else
+    bad "清理函数未按 SUCCESS 标志判定（仍可能只认退出码）"
+fi
+printf '%s\n' "${CLEANUP_BODY}" | grep -qF 'RESTORE_DIR_CREATED' \
+    && ok "清理函数仍受 RESTORE_DIR_CREATED 约束（不误删既有目录）" \
+    || bad "清理函数丢失 RESTORE_DIR_CREATED 约束（可能误删既有目录）"
+if grep -qE '按 §[0-9]' "${BLOCK}"; then
+    bad "canonical 块仍有裸 §-引用 /按 §[0-9]/（未写明「权威手册」）"
+else
+    ok "canonical 块无裸 §-引用（全部写明「权威手册」）"
+fi
+
+# ---- 动态：向整段恢复脚本注入中断信号（沙箱内，docker 为桩，不碰生产）----
+# 用一个「写出部分明文后挂起」的 age 桩，把信号精确投在「磁盘上有明文、尚未交换」的窗口。
+# 注意：必须 set -m 开作业控制——非交互 shell 的后台作业会把 SIGINT 置为 SIG_IGN，
+#       不开作业控制根本杀不进 INT 分支（实测 rc=137 且明文残留）。
+mkdir -p "${WORK}/sigbin"
+cat > "${WORK}/sigbin/age" <<'SIGAGE'
+#!/usr/bin/env bash
+{ printf '%s %s\n' "$$" "$(ps -o pgid= -p "$$" | tr -d ' ')"; } > "${O2_SIG_MARKER:?}"
+printf 'PLAINTEXT-PARTIAL-SHOULD-BE-CLEANED'
+exec sleep 60
+SIGAGE
+chmod +x "${WORK}/sigbin/age"
+PLAINTEXT_MARK='PLAINTEXT-PARTIAL-SHOULD-BE-CLEANED'
+plaintext_hits() { grep -rl "${PLAINTEXT_MARK}" "$1" 2>/dev/null | wc -l; }
+SIG_SNAP() { find "$1" -type f -exec sha256sum {} \; 2>/dev/null | sort; }
+
+run_block_signal() { # <sig> <vol> <root> <stamp> <log>；返回整段脚本的退出码
+    local sig="$1" vol="$2" root="$3" stamp="$4" log="$5"
+    local marker="${WORK}/sig-marker"
+    local i run_pid
+    rm -f "${marker}"
+    (
+        cd "${WORK}" || exit 99
+        PATH="${WORK}/sigbin:${PATH}" O2_SIG_MARKER="${marker}" \
+        VOL_DIR="${vol}" BACKUP_PKG="${AGE_PKG}" AGE_KEY_FILE="${WORK}/age.key" \
+        STAMP="${stamp}" RESTORE_ROOT="${root}" READY_WAIT=0 \
+        exec bash "${BLOCK}"
+    ) > "${log}" 2>&1 &
+    run_pid=$!
+    for i in $(seq 1 400); do
+        [ -s "${marker}" ] && break
+        sleep 0.05
+    done
+    [ -s "${marker}" ] || echo "[sig] 警告：未观察到 age 注入窗口，直接投递 ${sig}" >&2
+    kill -"${sig}" -- -"${run_pid}" 2>/dev/null || kill -"${sig}" "${run_pid}" 2>/dev/null
+    for i in $(seq 1 200); do
+        kill -0 "${run_pid}" 2>/dev/null || break
+        sleep 0.05
+    done
+    kill -0 "${run_pid}" 2>/dev/null && kill -KILL -- -"${run_pid}" 2>/dev/null
+    wait "${run_pid}" 2>/dev/null
+    return $?
+}
+
+set -m  # 作业控制：让 SIGINT/SIGTERM/SIGHUP 能真正送达整段脚本（见上方注释）
+
+# S1a：SIGINT（Ctrl-C），恢复目录为本次新建 → rc=130，明文清理，新建目录被删
+S1A_VOL="${WORK}/vol-s1-int"; mkdir -p "${S1A_VOL}/_data"
+cp -a "${SRC}/." "${S1A_VOL}/_data/"; printf 's1-int-live' > "${S1A_VOL}/_data/LIVE_ONLY.txt"
+S1A_BEFORE="$(SIG_SNAP "${S1A_VOL}")"
+S1A_ROOT="${WORK}/restore-s1-int"
+run_block_signal INT "${S1A_VOL}" "${S1A_ROOT}" "S1INT" "${WORK}/s1-int.log"
+S1A_RC=$?
+[ "${S1A_RC}" -eq 130 ] && ok "S1 INT：整段脚本退出码 130（约定值）" || bad "S1 INT：退出码 ${S1A_RC}，期望 130"
+[ "$(find "${S1A_ROOT}" -name '*.tar' 2>/dev/null | wc -l)" -eq 0 ] \
+    && ok "S1 INT：明文暂存 tar 已被 trap 清理" || bad "S1 INT：残留明文暂存 tar（敏感数据落盘）"
+[ "$(plaintext_hits "${S1A_ROOT}")" -eq 0 ] \
+    && ok "S1 INT：恢复根目录内无明文数据残留" || bad "S1 INT：恢复根目录仍含明文数据"
+[ ! -d "${S1A_ROOT}/pb_data-S1INT" ] \
+    && ok "S1 INT：本次新建的恢复目录已删除（SUCCESS 未置 1）" || bad "S1 INT：本次新建的恢复目录仍存在"
+grep -q '\[docker-stub\] docker stop' "${WORK}/s1-int.log" \
+    && bad "S1 INT：中断前已停止容器" || ok "S1 INT：中断发生在 docker stop 之前"
+[ "${S1A_BEFORE}" = "$(SIG_SNAP "${S1A_VOL}")" ] && ok "S1 INT：目标卷零改动" || bad "S1 INT：目标卷被改动"
+
+# S1b：SIGTERM，恢复目录为操作员预先创建 → rc=143，既有目录与内容不得被误删
+S1B_VOL="${WORK}/vol-s1-term"; mkdir -p "${S1B_VOL}/_data"
+cp -a "${SRC}/." "${S1B_VOL}/_data/"; printf 's1-term-live' > "${S1B_VOL}/_data/LIVE_ONLY.txt"
+S1B_BEFORE="$(SIG_SNAP "${S1B_VOL}")"
+S1B_ROOT="${WORK}/restore-s1-term"; mkdir -p "${S1B_ROOT}/pb_data-S1TERM"
+printf 'operator-owned-sentinel' > "${S1B_ROOT}/pb_data-S1TERM/OPERATOR.txt"
+run_block_signal TERM "${S1B_VOL}" "${S1B_ROOT}" "S1TERM" "${WORK}/s1-term.log"
+S1B_RC=$?
+[ "${S1B_RC}" -eq 143 ] && ok "S1 TERM：整段脚本退出码 143（约定值）" || bad "S1 TERM：退出码 ${S1B_RC}，期望 143"
+[ -f "${S1B_ROOT}/pb_data-S1TERM/OPERATOR.txt" ] \
+    && ok "S1 TERM：预先存在的恢复目录未被误删（RESTORE_DIR_CREATED=0）" || bad "S1 TERM：既有恢复目录被误删"
+[ "$(cat "${S1B_ROOT}/pb_data-S1TERM/OPERATOR.txt" 2>/dev/null)" = "operator-owned-sentinel" ] \
+    && ok "S1 TERM：既有目录内内容未被改动" || bad "S1 TERM：既有目录内容被改动"
+[ "$(find "${S1B_ROOT}" -name '*.tar' 2>/dev/null | wc -l)" -eq 0 ] \
+    && ok "S1 TERM：既有目录内的明文暂存 tar 也被清理" || bad "S1 TERM：残留明文暂存 tar"
+[ "$(plaintext_hits "${S1B_ROOT}")" -eq 0 ] && ok "S1 TERM：无明文数据残留" || bad "S1 TERM：仍有明文残留"
+[ "${S1B_BEFORE}" = "$(SIG_SNAP "${S1B_VOL}")" ] && ok "S1 TERM：目标卷零改动" || bad "S1 TERM：目标卷被改动"
+
+# S1c：SIGHUP（SSH 断连等价）→ 143（bash 默认给 129，必须由 trap 归一）
+S1C_VOL="${WORK}/vol-s1-hup"; mkdir -p "${S1C_VOL}/_data"
+cp -a "${SRC}/." "${S1C_VOL}/_data/"
+S1C_ROOT="${WORK}/restore-s1-hup"
+run_block_signal HUP "${S1C_VOL}" "${S1C_ROOT}" "S1HUP" "${WORK}/s1-hup.log"
+S1C_RC=$?
+[ "${S1C_RC}" -eq 143 ] && ok "S1 HUP：整段脚本退出码 143（SSH 断连等价）" || bad "S1 HUP：退出码 ${S1C_RC}，期望 143"
+[ "$(find "${S1C_ROOT}" -name '*.tar' 2>/dev/null | wc -l)" -eq 0 ] \
+    && ok "S1 HUP：明文暂存 tar 已清理" || bad "S1 HUP：残留明文暂存 tar"
+[ "$(plaintext_hits "${S1C_ROOT}")" -eq 0 ] && ok "S1 HUP：无明文数据残留" || bad "S1 HUP：仍有明文残留"
+
+set +m
+
+# S1d：SUCCESS 标志优先于退出码 —— 删掉 SUCCESS=1 的块跑完仍 rc=0，但必须删除本次新建目录
+NO_SUCCESS_BLOCK="${WORK}/block-no-success.sh"
+sed '/^SUCCESS=1$/d' "${BLOCK}" > "${NO_SUCCESS_BLOCK}"
+if [ "$(wc -l < "${NO_SUCCESS_BLOCK}")" -lt "$(wc -l < "${BLOCK}")" ]; then
+    ok "S1 SUCCESS：已构造「未置 SUCCESS 的块」（删掉 1 行）"
+else
+    bad "S1 SUCCESS：块内没有独立成行的 SUCCESS=1，无法构造用例"
+fi
+S1D_VOL="${WORK}/vol-s1-success"; mkdir -p "${S1D_VOL}/_data"
+cp -a "${SRC}/." "${S1D_VOL}/_data/"; printf 's1-success-live' > "${S1D_VOL}/_data/LIVE_ONLY.txt"
+S1D_ROOT="${WORK}/restore-s1-success"
+( cd "${WORK}" && VOL_DIR="${S1D_VOL}" BACKUP_PKG="${AGE_PKG}" AGE_KEY_FILE="${WORK}/age.key" \
+    STAMP="S1SUC" RESTORE_ROOT="${S1D_ROOT}" READY_WAIT=0 bash "${NO_SUCCESS_BLOCK}" ) > "${WORK}/s1-success.log" 2>&1
+S1D_RC=$?
+[ "${S1D_RC}" -eq 0 ] && ok "S1 SUCCESS：截断块退出码仍为 0（只是没走到 SUCCESS=1）" || bad "S1 SUCCESS：截断块退出码 ${S1D_RC}"
+[ ! -d "${S1D_ROOT}/pb_data-S1SUC" ] \
+    && ok "S1 SUCCESS：未置 SUCCESS 时新建目录被删（判定依据是标志而非退出码）" \
+    || bad "S1 SUCCESS：未置 SUCCESS 仍保留新建目录（判定仍依赖退出码）"
+[ "$(find "${S1D_ROOT}" -name '*.tar' 2>/dev/null | wc -l)" -eq 0 ] \
+    && ok "S1 SUCCESS：截断块同样不留明文 tar" || bad "S1 SUCCESS：残留明文 tar"
 
 # --------------------------------- 5. 历史缺陷回归（废弃命令必须仍失败） ----
 section "5. 历史缺陷回归：废弃命令必须仍然失败"

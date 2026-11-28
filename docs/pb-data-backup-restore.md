@@ -107,7 +107,8 @@ PB_VOLUME_SRC=/path/to/fake/_data BACKUP_ROOT=/path/to/fake/backups \
 > 该代码块由 `tests/recovery/o2-backup-restore-drill.sh` 与 `o2-doc-command-checks.sh` **逐字抽取执行**，
 > 演练已用同一份命令跑通；不要只改文档不改测试（改了两边一起跑）。
 > 块内已内置异常路径加固：G1 保留目录预检（停库前）、包成员预检（绝对路径/`..`/链接，类型白名单仅 `-`/`d`，依赖 GNU tar）、
-> G2 `trap` 失败清理（明文暂存 tar 与部分解包目录）、G3/G3b `cp` 失败自动回滚（删净失败则禁止 start，保留 cp 原退出码，`mv -T` 回位）。
+> G2 `trap` 失败清理（明文暂存 tar 与部分解包目录）、G3/G3b `cp` 失败自动回滚（删净失败则禁止 start，保留 cp 原退出码，`mv -T` 回位）、
+> S1 中断归一（`INT`→130、`TERM`/`HUP`→143，`SUCCESS` 标志决定是否删除本次新建的恢复目录）。
 
 <!-- o2:canonical-restore:start -->
 ```bash
@@ -144,13 +145,20 @@ STAGE_TAR="${RESTORE_DIR}/pb_data-${STAMP}.tar"
 MEMBER_LIST="${RESTORE_ROOT}/members-${STAMP}.txt"
 MEMBER_TYPES="${RESTORE_ROOT}/members-types-${STAMP}.txt"
 
-# G2：任何非零退出都删除明文暂存 tar；本次新建的恢复目录在失败时整体删除（不留部分解包明文）
+# G2/S1：任何非零退出都删除明文暂存 tar；本次新建的恢复目录只在「未成功」时整体删除（不留部分解包明文）
+#         SUCCESS=1 必须等整段流程跑完才设置；预先存在的恢复目录永不删除
+SUCCESS=0
 cleanup_stage() {
     local rc=$?
+    set +e   # 清理本身失败不得改变原始退出码
     rm -f "${STAGE_TAR}" "${MEMBER_LIST}" "${MEMBER_TYPES}" 2>/dev/null || true
-    if [ "${rc}" -ne 0 ] && [ "${RESTORE_DIR_CREATED}" = "1" ]; then rm -rf "${RESTORE_DIR}" 2>/dev/null || true; fi
+    if [ "${SUCCESS}" -ne 1 ] && [ "${RESTORE_DIR_CREATED}" = "1" ]; then rm -rf "${RESTORE_DIR}" 2>/dev/null || true; fi
     exit "${rc}"
 }
+# S1：中断信号转成约定退出码（INT→130，TERM/HUP→143），再交给 EXIT trap 清理明文。
+#     只认退出码不够用：被 SIGINT 打断时 bash 可能带着 $?=0 进 EXIT trap，会把本次新建的恢复目录留下。
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 trap cleanup_stage EXIT
 
 age -d -i "${AGE_KEY_FILE}" "${BACKUP_PKG}" > "${STAGE_TAR}"
@@ -207,17 +215,17 @@ rollback_swap() {
     # G3b：先删净半拷贝的新 _data；rm 失败或删后仍残留时，禁止启动并保留 cp 原码。
     #      否则 mv 会把保留目录嵌进残留的 _data（旧数据变成 _data/_data.pre-restore.*）。
     if ! rm -rf "${TARGET_DIR}" || [ -e "${TARGET_DIR}" ]; then
-        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按 §4.5 手工回滚" >&2
+        echo "[ERROR] 无法清理半拷贝的 ${TARGET_DIR}，禁止启动容器；旧数据仍在 ${PRESERVED_DIR}，按权威手册 §4.5 手工回滚" >&2
         exit "${cp_rc}"
     fi
     if mv -T "${PRESERVED_DIR}" "${TARGET_DIR}"; then
         if docker start "${CONTAINER}"; then
-            echo "[WARN] 已回滚旧 _data 并重启容器；按 §8 排查后重试（未发生任何数据替换）" >&2
+            echo "[WARN] 已回滚旧 _data 并重启容器；按权威手册 §8 排查后重试（未发生任何数据替换）" >&2
         else
-            echo "[ERROR] 自动回滚完成但 docker start 失败，立即按 §4.5/§8 手工处理" >&2
+            echo "[ERROR] 自动回滚完成但 docker start 失败，立即按权威手册 §4.5/§8 手工处理" >&2
         fi
     else
-        echo "[ERROR] 自动回滚失败：旧数据仍在 ${PRESERVED_DIR}，不要直接启动容器，按 §4.5 手工回滚" >&2
+        echo "[ERROR] 自动回滚失败：旧数据仍在 ${PRESERVED_DIR}，不要直接启动容器，按权威手册 §4.5 手工回滚" >&2
     fi
     exit "${cp_rc}"
 }
@@ -234,6 +242,9 @@ docker start "${CONTAINER}"
 sleep "${READY_WAIT}"
 docker ps --filter "name=${CONTAINER}" --format '{{.Status}}'
 docker logs --since 5m "${CONTAINER}" 2>&1 | grep -iE 'error|panic|migration' && echo "[WARN] 日志见上方，需人工确认" || true
+
+# ---- 6. 整段流程成功：标记 SUCCESS（此后 trap 不再删除本次恢复目录，留作 §4.4 复查后清理）----
+SUCCESS=1
 ```
 <!-- o2:canonical-restore:end -->
 
@@ -247,6 +258,40 @@ export BACKUP_PKG=/opt/hlydwz-blog/backups/pb_data/pb_data-20261128-0300.tar.gz.
 export AGE_KEY_FILE=/root/.age/pb-backup.key
 bash /opt/hlydwz-blog/scripts/restore-pb-data.sh
 ```
+
+### 4.1.1 执行方式与中断处置（S1，动手前先读）
+
+- **整段脚本执行，不要逐行粘贴**：§4.1 的代码块是一个完整脚本（`set -euo pipefail` + `SUCCESS` 标志 + `trap` + 函数），
+  逐行粘贴会丢掉 `trap` 与「失败即停」语义，失败后继续往下敲会把服务留在交换中间态。
+  正确做法：把代码块原样保存成 `/opt/hlydwz-blog/scripts/restore-pb-data.sh`（`chmod 700`），整段运行。
+- **放进 `tmux` 或 `systemd-run` 再执行**，避免 SSH 断连（`SIGHUP`）把恢复打断在交换窗口：
+  ```bash
+  tmux new -s pb-restore          # 断线后 tmux attach -t pb-restore 继续观察
+  # 或者：systemd-run --scope --unit=pb-restore \
+  #         bash /opt/hlydwz-blog/scripts/restore-pb-data.sh
+  ```
+  `systemd-run --scope` 把进程挂到独立 scope，登录会话挂断不会连带杀掉恢复进程。
+- **退出码约定**：`INT`（Ctrl-C）→ **130**；`TERM` / `HUP`（SSH 断连）→ **143**。
+  这两个码只表示「被中断」，真实失败仍返回原始错误码（`age` 的 1、`tar` 的 2、`cp` 的原始码）。
+- **中断后必查**（不要凭印象认为「应该没事」）：
+  ```bash
+  echo "rc=$?"                                            # 130 / 143 表示被中断
+  find "${RESTORE_ROOT}" -name '*.tar' -print             # 必须为空：明文暂存 tar 已被 trap 清理
+  ls -d "${RESTORE_ROOT}/pb_data-${STAMP}" 2>/dev/null     # 本次新建目录应已被删除
+  docker ps --filter "name=blog-pocketbase" --format '{{.Status}}'
+  ls -d /var/lib/docker/volumes/blog_pb_data/_data \
+        /var/lib/docker/volumes/blog_pb_data/_data.pre-restore.* 2>/dev/null
+  ```
+  - `_data` 在、且**没有**新的 `_data.pre-restore.<stamp>` → 中断发生在交换之前（解密/成员预检/解包/校验/停库前），
+    生产卷零改动：清理现场后按 §4.1 重跑即可。
+  - 出现 `_data.pre-restore.<stamp>` → 中断落在交换窗口内，**不要**直接 `docker start`
+    （PB 会在空或残缺的 `_data` 上重建空库），先按 §4.5 回滚，再重新恢复。
+  - 仍有 `*.tar` 残留 → 立刻手工 `rm -f`，并确认清理函数是否执行（`SIGKILL`、断电等不可捕获场景见 §9）。
+- **`SUCCESS` 标志的边界**：只有跑完全部步骤（含 `docker start`）才会 `SUCCESS=1`；
+  被中断或任何一步失败时，`trap` 删除的是**本次新建**的 `pb_data-<stamp>`，
+  操作员预建/复用的恢复目录（`RESTORE_DIR_CREATED=0`）**永不删除**，只删掉该目录里的明文暂存 tar。
+  判定依据是标志本身而非退出码：被 `SIGINT` 打断时 bash 可能带着 `$?=0` 进 `EXIT` trap，
+  只认退出码会把明文恢复目录留在磁盘上（演练已实测到该缺陷，见 §7）。
 
 ### 4.2 每一步在证明什么
 
@@ -410,9 +455,10 @@ rm -rf /tmp/wrong.key /tmp/truncated.tar.gz.age /tmp/should-not-exist*.tar \
 | 包体积 / SHA-256 | `56718 bytes` / `aefb38a291506e41f57587548f7b15e564cb957b8388ca1c82a9e390f5d4816c`（同一次运行；重复运行因 PB 随机 ID/时间戳会略有差异，实测 56641–56718 bytes） |
 | 工具版本 | age **v1.3.2** / sqlite3 **3.54.1** / GNU tar **1.35** / PocketBase **0.22.48** |
 | RTO（解密解包 + 交换 + 启动 PB + API 校验） | **638 ms**（canonical 恢复块 90 ms + 启动 PB 并 API 校验 548 ms；重复运行 605–638 ms） |
-| 校验结果 | **54/54** 检查通过（`bash tests/recovery/o2-backup-restore-drill.sh`）；文档契约 **149/149**（`o2-doc-command-checks.sh`）；备份脚本契约 **24/24** |
+| 校验结果 | **54/54** 检查通过（`bash tests/recovery/o2-backup-restore-drill.sh`）；文档契约 **195/195**（`o2-doc-command-checks.sh`）；备份脚本契约 **24/24** |
 | 负向 | 错误私钥 `age rc=1`、截断包 `age rc=1`、对 `.age` 直接 `tar xzf` 为 `rc=2`；真实 LNKTYPE（硬链接）包 `rc=1` 且命中「拒绝解包」、未停库；目标卷 SHA-256 快照前后一致 |
 | 异常路径（G1–G4） | G1 保留目录冲突 `rc=1` 且未调用 `docker stop`；G2 tar 失败 `rc=2` 且无明文 tar/部分解包残留；G3 cp 注入 `rc=28` → 整块 `rc=28`、旧数据回位并 `docker start`；G3b 新 `_data` 删不净（rm 返回 1 / 假成功残留）→ 整块仍 `rc=28`、**未调用** `docker start`、旧数据留在保留目录且无嵌套；G4 `..` 越界 / 绝对路径 / 符号链接 / 硬链接包全部 `rc=1`（拒绝解包）、目标卷零改动 |
+| 中断路径（S1） | 注入 `INT` → `rc=130`，`TERM` / `HUP` → `rc=143`；三种信号均无明文 `*.tar` 残留、本次新建的恢复目录被清理、操作员预建目录（`RESTORE_DIR_CREATED=0`）**未被删除**、目标卷 SHA-256 快照不变、**未调用** `docker stop`。另用「删掉 `SUCCESS=1` 行」的截断块验证：跑完 `rc=0` 仍会删除本次新建目录（判定看 `SUCCESS` 标志、不看退出码）——未修正前实测 `INT` 退出码虽为 130，但 `$?` 进 `EXIT` trap 时为 0，明文恢复目录会残留 |
 
 复跑命令：
 
@@ -448,3 +494,5 @@ bash tests/recovery/o2-backup-script-contract.test.sh
 8. **自动回滚只覆盖 cp 阶段（G3）**：`chown`/`chmod`/`docker start` 失败不自动回滚；未在真实 Docker volume 上制造 ENOSPC/权限错误，仅用 cp 桩注入 `rc=28` 验证。
 9. **保留目录冲突解除需人工**：G1 预检命中后不会自动删除或改名残留目录，必须人工确认后按 §4.4/§4.5 处理。
 10. **G3b 的「删不净则禁止启动」只做了桩注入验证**：用 `rm` 桩分别注入「返回 1（EPERM/EBUSY）」与「返回 0 但目录残留」两种不可删路径，未在真实 Docker volume 上制造 EPERM/EBUSY；`mv -T` 的跨文件系统行为（`EXDEV`）未验证（`_data` 与保留目录同卷，正常路径不触发）。
+11. **中断路径只在合成夹具上验证**：`SIGINT`/`SIGTERM`/`SIGHUP` 用「写出部分明文后挂起」的 `age` 桩注入实测（`rc=130`/`143`、明文暂存与本次新建恢复目录被清理、操作员预建目录未被误删）。**未验证** `SIGKILL`、OOM killer、断电等不可捕获场景——这些情况 `trap` 不会执行，明文暂存 tar 可能残留，必须按 §4.1.1 的清单人工清理；也未在真实 Docker volume 上验证「交换窗口内被中断」的实际现场（此时应直接走 §4.5）。
+12. **运维手册摘要块未独立演练**：`docs/OPERATIONS_MANUAL.md` §4.2 的 canonical-swap 块只做 `bash -n`、首行 `set -euo pipefail` 断言与逐字同步断言，未单独执行；演练与文档契约执行的始终是权威手册 §4.1 块。
