@@ -313,6 +313,60 @@ DOC_TAR_RC=$?
 set -e
 [ "${DOC_TAR_RC}" -ne 0 ] && ok "文档旧命令 tar xzf <.tar.gz.age> 失败（rc=${DOC_TAR_RC}）— 证实必须走 age 解密流程" || bad "tar 竟然能直接解开 age 包"
 
+# ------------- 6b. 异常路径加固：保留目录预检（G1）与恶意包成员预检（G4） -------------
+section "6b. 异常路径加固：保留目录预检（G1）与恶意包成员预检（G4）"
+
+encrypt_tar_gz() { # <plain.tar.gz> <out.age>
+    "${AGE_BIN}" -r "${RECIPIENT}" -o "$2" < "$1"
+}
+
+# G1：预存同名保留目录 → 必须在 docker stop 之前失败，目标卷零改动
+DUP_VOL="${WORK}/vol-dup"
+mkdir -p "${DUP_VOL}/_data" "${DUP_VOL}/_data.pre-restore.DUP"
+cp -a "${SRC_DIR}/." "${DUP_VOL}/_data/"
+printf 'dup-live-only' > "${DUP_VOL}/_data/LIVE_ONLY.txt"
+printf 'dup-stale' > "${DUP_VOL}/_data.pre-restore.DUP/SENTINEL"
+DUP_BEFORE="$(SNAPSHOT "${DUP_VOL}")"
+set +e
+( cd "${WORK}" && VOL_DIR="${DUP_VOL}" BACKUP_PKG="${ARCHIVE}" AGE_KEY_FILE="${KEY_FILE}" \
+    STAMP="DUP" RESTORE_ROOT="${WORK}/restore-dup" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/dup.log" 2>&1
+DUP_RC=$?
+set -e
+[ "${DUP_RC}" -ne 0 ] && ok "G1 保留目录已存在：提前失败（rc=${DUP_RC}）" || bad "G1 保留目录已存在却继续执行"
+if grep -q '\[docker-stub\] docker stop' "${WORK}/dup.log"; then
+    bad "G1 自动执行了 docker stop（检查仍在停库后）"
+else
+    ok "G1 失败发生在 docker stop 之前（未停机）"
+fi
+[ "${DUP_BEFORE}" = "$(SNAPSHOT "${DUP_VOL}")" ] && ok "G1 目标卷与预存保留目录零改动" || bad "G1 失败路径改动了目标卷/保留目录"
+
+# G4：真实恶意 tar（.. 越界成员）必须被成员预检拒绝，不得进入解包/停库
+python3 - "${WORK}/mal-traversal.tar" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w") as tf:
+    ti = tarfile.TarInfo("../G4_ESCAPE.txt")
+    data = b"TRAVERSAL-ESCAPED"
+    ti.size = len(data)
+    tf.addfile(ti, io.BytesIO(data))
+PY
+gzip -c "${WORK}/mal-traversal.tar" > "${WORK}/mal-traversal.tar.gz"
+encrypt_tar_gz "${WORK}/mal-traversal.tar.gz" "${WORK}/mal-traversal.tar.gz.age"
+MAL_VOL="${WORK}/vol-mal"
+mkdir -p "${MAL_VOL}/_data"
+cp -a "${SRC_DIR}/." "${MAL_VOL}/_data/"
+printf 'mal-live-only' > "${MAL_VOL}/_data/LIVE_ONLY.txt"
+MAL_BEFORE="$(SNAPSHOT "${MAL_VOL}")"
+set +e
+( cd "${WORK}" && VOL_DIR="${MAL_VOL}" BACKUP_PKG="${WORK}/mal-traversal.tar.gz.age" AGE_KEY_FILE="${KEY_FILE}" \
+    STAMP="DRILL-MAL" RESTORE_ROOT="${WORK}/restore-mal" READY_WAIT=0 bash "${BLOCK}" ) > "${WORK}/mal.log" 2>&1
+MAL_RC=$?
+set -e
+[ "${MAL_RC}" -ne 0 ] && ok "G4 恶意包（.. 越界）被拒绝（rc=${MAL_RC}）" || bad "G4 恶意包竟然被接受"
+grep -q '拒绝解包' "${WORK}/mal.log" && ok "G4 命中成员预检拒绝（不依赖 tar 默认保护）" || bad "G4 未命中成员预检"
+if grep -q '\[docker-stub\] docker stop' "${WORK}/mal.log"; then bad "G4 预检失败前已停止容器"; else ok "G4 拒绝发生在 docker stop 之前"; fi
+[ "${MAL_BEFORE}" = "$(SNAPSHOT "${MAL_VOL}")" ] && ok "G4 目标卷零改动" || bad "G4 目标卷被改动"
+[ -z "$(find "${WORK}" -name 'G4_ESCAPE.txt' 2>/dev/null)" ] && ok "G4 未写出越界文件（无路径逃逸）" || bad "G4 越界文件被写出"
+
 # ------------------------------------------------------------------ 汇总 ----
 section "演练汇总"
 printf 'checks: %d passed, %d failed\n' "${PASS}" "${FAIL}"

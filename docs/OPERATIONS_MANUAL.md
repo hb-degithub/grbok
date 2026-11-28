@@ -471,11 +471,33 @@ CONTAINER="${CONTAINER:-blog-pocketbase}"
 
 PB_UID="$(stat -c %u "${TARGET_DIR}")"
 PB_GID="$(stat -c %g "${TARGET_DIR}")"
+# G1：保留目录必须尚不存在——在停库前判定，避免停机后才发现冲突把服务留在停止态
+if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在（可能上次恢复残留）: ${PRESERVED_DIR}" >&2; exit 1; fi
 docker stop "${CONTAINER}"
-if [ -e "${PRESERVED_DIR}" ]; then echo "[ERROR] 保留目录已存在: ${PRESERVED_DIR}" >&2; exit 1; fi
 mv "${TARGET_DIR}" "${PRESERVED_DIR}"
 mkdir -p "${TARGET_DIR}"
-cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"
+# G3：cp 失败 → 自动回滚旧 _data 并尝试 docker start（退出码保留 cp 原码，不吞错误）
+#      注意：回滚失败时绝不 start，避免 PB 在空目录重建空库。
+rollback_swap() {
+    local cp_rc="$1"
+    echo "[ERROR] 拷贝恢复数据失败（cp rc=${cp_rc}），自动回滚旧 _data" >&2
+    rm -rf "${TARGET_DIR}" || true
+    if mv "${PRESERVED_DIR}" "${TARGET_DIR}"; then
+        if docker start "${CONTAINER}"; then
+            echo "[WARN] 已回滚旧 _data 并重启容器；按 §8 排查后重试（未发生任何数据替换）" >&2
+        else
+            echo "[ERROR] 自动回滚完成但 docker start 失败，立即按 §4.5/§8 手工处理" >&2
+        fi
+    else
+        echo "[ERROR] 自动回滚失败：旧数据仍在 ${PRESERVED_DIR}，不要直接启动容器，按 §4.5 手工回滚" >&2
+    fi
+    exit "${cp_rc}"
+}
+if cp -a "${RESTORE_DIR}/." "${TARGET_DIR}/"; then
+    :
+else
+    rollback_swap $?
+fi
 chown -R "${PB_UID}:${PB_GID}" "${TARGET_DIR}"
 chmod --reference="${PRESERVED_DIR}" "${TARGET_DIR}"
 docker start "${CONTAINER}"
@@ -484,6 +506,9 @@ docker start "${CONTAINER}"
 
 恢复后验收见权威手册 §4.3，启动失败回滚见 §4.5。交换前必须确认独立恢复目录**无
 `data.db-wal` / `data.db-shm`**，且 `PRAGMA integrity_check` 返回 `ok`。
+交换块与权威手册 §4.1 逐字同步，并已内置异常路径加固：**保留目录存在检查在 `docker stop` 之前**（G1）、
+**`cp` 失败自动回滚旧 `_data` 并尝试 `docker start`，退出码保留 cp 原码**（G3）。
+`chown`/`chmod`/`docker start` 失败不自动回滚，按权威手册 §4.5 手工处置；**回滚前不要直接 `docker start`**。
 **禁止**再使用 `mv _data _data.old` 后直接 `tar -xzf ... -C .../_data/` 的旧写法（目录已不存在，且未解密）。
 
 ---
