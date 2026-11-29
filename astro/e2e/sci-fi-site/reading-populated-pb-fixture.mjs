@@ -11,15 +11,22 @@
  * - 只服务 GET：posts（详情按 slug 过滤；列表按 status / page / perPage / sort /
  *   `id in` 过滤并真实分页）、public authors、tags、announcements（布局预取）、
  *   /api/realtime（真实 SSE 传输，避免 SDK 反复重连把 console.error 噪音带进断言）。
+ * - B16：模拟 `pb_hooks/public_author.pb.js` 的 `onRecordsListRequest`——posts 响应
+ *   在显式 `expand=author` 时给已发布文章补 `expand.author`（严格 id/name/avatar
+ *   白名单；作者不存在时保持为空）。详情页因此一次取数就能渲染作者名片。
  * - 浏览器侧的数据面（settings / public_comments / posts 列表）由
  *   reading-populated.spec.ts 的 route mock 提供；本进程只负责 SSR 与 SSE 传输。
- * - `/__requests` 暴露请求日志，供 Playwright 证明 SSR 真的走了这些分支
- *   （尤其是 expand=null 时的 /api/public/authors/:id 回退）。
- * - `/__control`（仅测试）用于注入一次性的取数故障，供 R2 验证「后端异常 → 503」：
+ * - `/__requests[?since=N]` 暴露请求日志（since 只返回基线后的新请求），供
+ *   Playwright 证明 SSR 真的走了这些分支、且 B16 后不再请求 public authors。
+ * - `/__control`（仅测试）用于注入故障/降级，供 R2 与 B16 用例验证真实分支：
  *     POST /__control {"failPostsList":1,"scope":"ssr"|"browser"|"any"}
  *     POST /__control {"failPostsList":0}   // 清零
+ *     POST /__control {"mergeAuthorCard":false}          // 模拟 hook 未补作者
+ *     POST /__control {"authorExists":false}             // 模拟作者记录不存在
+ *     POST /__control {"publicAuthorStatus":503}         // 模拟公开作者回退不可用
  *     GET  /__control                        // 读当前状态
- *   `scope` 按请求 UA 区分 SSR（node）与浏览器（Mozilla/…），互不影响。
+ *   `failPostsList` 的 `scope` 按请求 UA 区分 SSR（node）与浏览器（Mozilla/…），
+ *   互不影响；作者相关开关只影响 posts 响应合并与 public authors 路由。
  * - 请求日志按端口分文件：多个套件各起一个夹具进程时不会互相截断。
  *
  * 启动：READING_FIXTURE_PORT=8199 node e2e/sci-fi-site/reading-populated-pb-fixture.mjs
@@ -38,6 +45,89 @@ writeFileSync(LOG_FILE, '');
 const dataset = JSON.parse(
   readFileSync(path.join(import.meta.dirname, 'reading-populated-dataset.json'), 'utf8'),
 );
+
+/**
+ * B16：模拟 PocketBase `users` 集合里的公开作者记录。
+ *
+ * 内部记录故意带有 email / role / username / level，用来证明夹具（以及生产 hook
+ * 的同款白名单）只把 id/name/avatar 交出去；这些字段不会出现在任何响应里。
+ */
+const AUTHORS = new Map([
+  [
+    dataset.author.id,
+    {
+      id: dataset.author.id,
+      name: dataset.author.name,
+      username: 'huba-e2e-fixture',
+      avatar: dataset.author.avatar || '',
+      email: 'author-e2e-fixture@example.invalid',
+      role: 'author',
+      level: 9,
+    },
+  ],
+]);
+
+/** 作者名片相关的可注入状态；每个用例后由 spec 通过 `/__control` 复位。 */
+const authorState = {
+  /** false = 模拟旧 PB / hook 未生效，posts 响应不补 expand.author。 */
+  mergeAuthorCard: true,
+  /** false = 模拟 hook 找不到 users 记录（expand 保持为空）。 */
+  authorExists: true,
+  /** 非 200 时 public authors 路由返回该状态（用于「回退也不可用」）。 */
+  publicAuthorStatus: 200,
+};
+
+/**
+ * 生产 hook 的白名单投影：只产出 id / name / avatar。
+ *
+ * - 作者记录不存在（或开关模拟不存在）→ null，调用方保持 expand 为空；
+ * - name 为空（生产会回退 username）→ null，不出半张名片；
+ * - 不返回 email / role / level / username。
+ */
+function authorCardFor(authorId) {
+  if (!authorState.authorExists) return null;
+  const record = AUTHORS.get(String(authorId || '').trim());
+  if (!record) return null;
+  const name = String(record.name || record.username || '').trim().slice(0, 60);
+  if (!name) return null;
+  return { id: record.id, name, avatar: String(record.avatar || '') };
+}
+
+/**
+ * 详情 slug 测试别名：`<publishedSlug>--<variant>-<project>`。
+ *
+ * 为什么需要：SSR 进程内 `cachedFetchJson` 会按完整 PB URL 缓存 30s，同一 slug 的
+ * 第二次访问可能直接复用上一次响应，让「SSR 是否真的取数 / hook 是否补名片」的
+ * 证据消失。B16 的两个场景（正常名片 / hook 未补）用不同别名，Playwright 每个
+ * project 也各用一次，于是每次断言都对应一次真实取数；其它套件仍用原始 slug。
+ */
+const DETAIL_SLUG_ALIAS = new RegExp(
+  `^${dataset.publishedPost.slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}--[a-z0-9-]+$`,
+);
+
+/** 与生产 hook 一致：只认显式的 `expand=author`，不扩展到其它 expand 值。 */
+function wantsAuthorExpand(url) {
+  return String(url.searchParams.get('expand') || '')
+    .split(',')
+    .some((token) => token.trim() === 'author');
+}
+
+/**
+ * 模拟 `onRecordsListRequest` 为 posts 响应补 `expand.author`。
+ *
+ * 与生产 hook 对齐的边界：仅 posts、仅显式 expand=author、仅已发布文章；
+ * 已有展开不覆盖；作者缺失静默跳过；异常绝不弄坏正文响应。
+ */
+function mergeAuthorCards(items, url) {
+  if (!authorState.mergeAuthorCard || !wantsAuthorExpand(url)) return items;
+  return items.map((record) => {
+    if (!record || record.status !== 'published') return record;
+    if (record.expand && record.expand.author) return record;
+    const card = authorCardFor(record.author);
+    if (!card) return record;
+    return { ...record, expand: { ...(record.expand ?? {}), author: card } };
+  });
+}
 
 /**
  * R2 列表夹具：`feedPosts` 定义在 dataset 里（≥13 篇已发布，用于真实分页）。
@@ -205,7 +295,14 @@ function sseHandler(req, res) {
 }
 
 function controlState() {
-  return { failPostsList: failPlan.remaining, scope: failPlan.scope, port: PORT };
+  return {
+    failPostsList: failPlan.remaining,
+    scope: failPlan.scope,
+    port: PORT,
+    mergeAuthorCard: authorState.mergeAuthorCard,
+    authorExists: authorState.authorExists,
+    publicAuthorStatus: authorState.publicAuthorStatus,
+  };
 }
 
 async function handle(req, res) {
@@ -244,14 +341,33 @@ async function handle(req, res) {
           ? payload.scope
           : 'any';
     }
+    // B16 降级开关：只接受布尔/白名单状态码，避免测试把夹具改成不可解释的状态。
+    if (typeof payload.mergeAuthorCard === 'boolean') {
+      authorState.mergeAuthorCard = payload.mergeAuthorCard;
+    }
+    if (typeof payload.authorExists === 'boolean') {
+      authorState.authorExists = payload.authorExists;
+    }
+    if (
+      typeof payload.publicAuthorStatus === 'number' &&
+      [200, 404, 503].includes(payload.publicAuthorStatus)
+    ) {
+      authorState.publicAuthorStatus = payload.publicAuthorStatus;
+    }
     sendJson(res, 200, controlState());
     return;
   }
 
   if (pathname === '/__requests') {
+    // since=N 只返回基线之后的新请求：同一夹具进程跨项目/跨用例复用，
+    // 不切片会把上一个用例的请求算进「本用例 0 次」断言。
+    const sinceRaw = url.searchParams.get('since');
+    const since = sinceRaw === null ? 0 : Math.max(0, Math.trunc(Number(sinceRaw) || 0));
+    const start = Math.min(since, requestLog.length);
     sendJson(res, 200, {
       count: requestLog.length,
-      requests: requestLog,
+      since: start,
+      requests: requestLog.slice(start),
       unmatched: unmatchedRequests,
       injected: injectedFailures,
     });
@@ -295,9 +411,16 @@ async function handle(req, res) {
     const publishedOnly = /status\s*=\s*"published"/.test(filter);
 
     if (slug !== null) {
-      const items =
-        publishedOnly && slug === dataset.publishedPost.slug ? [dataset.publishedPost] : [];
-      sendJson(res, 200, listResponse(items, 1, 1));
+      // 原始 slug 与测试别名都映射到同一条已发布记录（别名只换 slug，方便
+      // Playwright 用独立 PB URL 避开 SSR 30s 缓存）。
+      const matched =
+        slug === dataset.publishedPost.slug
+          ? dataset.publishedPost
+          : DETAIL_SLUG_ALIAS.test(slug)
+            ? { ...dataset.publishedPost, slug }
+            : null;
+      const items = publishedOnly && matched ? [matched] : [];
+      sendJson(res, 200, listResponse(mergeAuthorCards(items, url), 1, 1));
       return;
     }
 
@@ -338,16 +461,33 @@ async function handle(req, res) {
       pool = pool.filter((post) => allowed.has(post.id));
     }
 
-    sendJson(res, 200, pageResponse(sortRecords(pool, url.searchParams.get('sort')), page, perPage));
+    const mergedPool = mergeAuthorCards(pool, url);
+    sendJson(
+      res,
+      200,
+      pageResponse(sortRecords(mergedPool, url.searchParams.get('sort')), page, perPage),
+    );
     return;
   }
 
-  // 作者回退：expand=null 时详情页会请求这里。
+  // 公开作者名片路由：保留与生产一致的 404/白名单语义；B16 后正常页面不再走这里，
+  // 只有「hook 未补作者」的降级路径会请求。publicAuthorStatus 用于注入回退失败。
   const authorMatch = pathname.match(/^\/api\/public\/authors\/([^/]+)$/);
   if (authorMatch) {
     const id = decodeURIComponent(authorMatch[1]);
-    if (id === dataset.author.id) {
-      sendJson(res, 200, { name: dataset.author.name, avatar: dataset.author.avatar });
+    if (authorState.publicAuthorStatus !== 200) {
+      sendJson(res, authorState.publicAuthorStatus, {
+        code: authorState.publicAuthorStatus,
+        message:
+          authorState.publicAuthorStatus === 503
+            ? 'injected public author failure (B16 fallback test)'
+            : 'The requested resource was not found.',
+      });
+      return;
+    }
+    const card = authorCardFor(id);
+    if (card) {
+      sendJson(res, 200, card);
     } else {
       sendJson(res, 404, { code: 404, message: 'The requested resource was not found.' });
     }
