@@ -36,9 +36,14 @@ test('@pb-state SSR PB 不可达：列表返回 503，首页保留可读入口�
   expect(postsHtml).toContain('加载失败，请稍后重试');
   expect(postsHtml).toContain('重新加载列表');
 
+  // B17：标签索引与关系快照都失败时必须 503 + 可读错误区，
+  // 旧实现把后端故障降级成「暂无标签」，读者会以为站点没有标签。
   const tags = await request.get('/tags');
-  expect(tags.status()).toBe(200);
-  expect(await tags.text(), '标签集合失败沿用现有空态降级').toContain('暂无标签');
+  expect(tags.status(), 'B17：标签取数故障必须是 503，不能伪装成空标签页').toBe(503);
+  const tagsHtml = await tags.text();
+  expect(tagsHtml, '标签故障态必须给出 role="alert"').toContain('role="alert"');
+  expect(tagsHtml, '标签故障态不得显示「暂无标签」').not.toContain('暂无标签');
+  expect(tagsHtml).toContain('重新加载');
 
   // R7：归档取数故障必须与「真实空归档」区分。旧实现把异常吞成 200 +
   // 「暂无归档文章」，既误导读者也让监控看不到故障。

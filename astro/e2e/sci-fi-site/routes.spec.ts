@@ -72,15 +72,23 @@ test('@route B2 /posts：SSR 503 错误契约（可见 + 可重试）→ 客户�
   expectCleanErrorsAllowingDocument503(errors, 'B2 /posts');
 });
 
-test('@route B3 /tags：标签分类 + 空态', async ({ page }, testInfo) => {
+test('@route B3 /tags：PB 不可达 → 503 故障态（不伪装成空态）', async ({ page }, testInfo) => {
   const errors = collectErrors(page);
   await mockPocketBase(page);
-  await openRoute(page, themeOf(testInfo.project.name), '/tags');
+  const response = await openRoute(page, themeOf(testInfo.project.name), '/tags');
 
+  // B17：标签索引与关系快照都失败时，服务端必须 503 + 可读错误区；
+  // 旧断言期待「200 + 暂无标签」会把后端故障伪装成「没有标签」。
+  expect(response?.status(), 'PB 不可达时标签页必须是 503').toBe(503);
   await expect(page.locator('h1:visible')).toHaveText('标签分类');
-  await expect(page.locator('main')).toContainText('暂无标签');
+  const alert = page.locator('main [role="alert"]').first();
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText(/503|不可用|失败/);
+  await expect(alert.getByRole('link', { name: /重新加载|重试/ })).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('暂无标签');
 
-  expectCleanErrors(errors, 'B3 /tags');
+  // 文档本身返回 503 会被 Chromium 记一条网络错误：这是 503 契约的自然后果。
+  expectCleanErrorsAllowingDocument503(errors, 'B3 /tags');
 });
 
 test('@route B4 /archive：文章归档（主套件 PB 不可达 → 503 故障态）', async ({ page }, testInfo) => {

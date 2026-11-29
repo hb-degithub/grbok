@@ -49,18 +49,22 @@ export default defineConfig({
     launchOptions: { args: ['--force-color-profile=srgb'] },
   },
   webServer: {
-    // 先校验 dist 不比 src 旧，避免验收对着旧构建「全绿」。
-    command: 'node scripts/assert-fresh-dist.mjs && node dist/server/entry.mjs',
+    // 主套件必须自建产物：专属套件（reading-ssr-feed / reading-populated /
+    // archive / reader-return…）会用各自的 PUBLIC_POCKETBASE_URL 重建共享 dist。
+    // 若直接复用它们的产物，浏览器会打到 8197/8198 等端口，而本套件的 PB mock
+    // 只匹配 8090/8199，导致「取数失败」而不是空态。构建后再校验新鲜度。
+    command:
+      'ALLOW_LOCALHOST_SITE=1 PUBLIC_POCKETBASE_URL=http://localhost:8090 npm run build && node scripts/assert-fresh-dist.mjs && node dist/server/entry.mjs',
     cwd: ASTRO_DIR,
     url: `${BASE_URL}/login`,
     reuseExistingServer: false,
-    timeout: 120_000,
+    timeout: 240_000,
     env: {
       NODE_ENV: 'production',
       HOST: '127.0.0.1',
       PORT: String(PORT),
       PB_SERVER_URL: 'http://127.0.0.1:8199',
-      PUBLIC_POCKETBASE_URL: 'http://127.0.0.1:8199',
+      PUBLIC_POCKETBASE_URL: 'http://localhost:8090',
     },
   },
   // 固定 4 个 project（桌面/移动 × 浅/深色），保持各 spec 的用例矩阵稳定。
