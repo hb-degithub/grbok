@@ -3,6 +3,7 @@ import { cn } from '../../lib/utils';
 import { getPocketBase } from '../../lib/pocketbase';
 import { postService } from '../../lib/services/postService';
 import { isAuthRequiredError, isRateLimitedError } from '../../lib/services/actionRequest';
+import { buildLoginRedirectUrl } from '../../lib/auth-redirect';
 
 interface PostActionsProps {
   /** 文章 ID */
@@ -40,6 +41,13 @@ export default function PostActions({ postId, initialLikes = 0 }: PostActionsPro
 
   const [authState, setAuthState] = useState<AuthState>('loading');
   const [needsLogin, setNeedsLogin] = useState(false);
+  // R5：游客点登录时带回跳（当前文章 + #post-actions），登录后回到这条互动条。
+  // SSR 首帧先给裸 /login，水合后再补参数，避免属性不一致。
+  const [loginHref, setLoginHref] = useState('/login');
+
+  useEffect(() => {
+    setLoginHref(buildLoginRedirectUrl(typeof window === 'undefined' ? null : window.location, '#post-actions'));
+  }, []);
 
   // 操作失败的可见反馈：仅写 console 时用户无感知，这里给出短暂内联提示
   const [actionError, setActionError] = useState<string | null>(null);
@@ -182,7 +190,7 @@ export default function PostActions({ postId, initialLikes = 0 }: PostActionsPro
       {needsLogin && (
         <p role="status" className="font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
           请先
-          <a href="/login" className="mx-0.5 text-[var(--sf-accent-ink)] no-underline hover:underline">
+          <a href={loginHref} className="mx-0.5 text-[var(--sf-accent-ink)] no-underline hover:underline">
             登录
           </a>
           后再操作

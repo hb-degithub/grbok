@@ -295,6 +295,9 @@ describe('科幻简约 · 登录控件与后台外壳设计契约', () => {
       'type="submit"',
       'variant="primary"',
       '忘记密码？',
+      // R5：成功后落点必须经过共用纯函数校验（读者回原文章，管理员仍回 /admin）。
+      'resolveSafePostLoginRedirect(rawRedirect, postLoginRole)',
+      'readLoginRedirectParam(',
     ]) {
       expect(src, `PasswordLoginForm 业务契约丢失：${token}`).toContain(token);
     }
@@ -308,7 +311,8 @@ describe('科幻简约 · 登录控件与后台外壳设计契约', () => {
       'requestOTP(email, captcha.payload ?? undefined)',
       'authWithOTP(otpId, normalizedCode)',
       'const isValidEmail = (value: string)',
-      'getPostLoginRedirect(data?.record?.role)',
+      // R5：回跳落点改由共用纯函数解析（redirect 参数必须校验后才能导航）。
+      'resolveSafePostLoginRedirect(rawRedirect, data?.record?.role)',
       "step === 'email'",
       "'请输入验证码'",
       "'验证码无效或已过期'",

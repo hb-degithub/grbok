@@ -4,6 +4,7 @@ import Button from '../ui/Button';
 import LoginRequiredNotice from './LoginRequiredNotice';
 import { RateLimiter } from '../../lib/security';
 import { authService } from '../../lib/services/authService';
+import { buildLoginRedirectUrl } from '../../lib/auth-redirect';
 import type { CommentFormData } from '../../types/pocketbase';
 import type { CommentSubmitHandler } from '../../hooks/useComments';
 
@@ -73,6 +74,12 @@ export default function ReplyForm({ isOpen, onClose, onSubmit, parentId = null, 
     parent_id: parentId,
   });
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  // R5：回复入口同样带回跳（当前文章 + #comments），登录后回到原评论区。
+  const [loginHref, setLoginHref] = useState('/login');
+
+  useEffect(() => {
+    setLoginHref(buildLoginRedirectUrl(typeof window === 'undefined' ? null : window.location, '#comments'));
+  }, []);
   const authedUserRef = useRef(false);
 
   useEffect(() => {
@@ -385,7 +392,7 @@ export default function ReplyForm({ isOpen, onClose, onSubmit, parentId = null, 
                       </span>
                       {authRequired && (
                         <a
-                          href="/login"
+                          href={loginHref}
                           className="focus-ring inline-flex min-h-9 items-center rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] no-underline transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
                         >
                           去登录

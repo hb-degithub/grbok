@@ -48,6 +48,8 @@ describe('PostActions（点赞/收藏必须登录）', () => {
     cleanup();
     vi.clearAllMocks();
     isAuthRequiredErrorMock.mockReturnValue(false);
+    // 文章详情页地址：互动区登录入口要带回跳锚点（R5）。
+    window.history.replaceState(null, '', '/posts/actions-fixture');
   });
 
   it('匿名访客点击点赞：不调用服务端，给出「请先登录」提示，计数不变', async () => {
@@ -65,6 +67,19 @@ describe('PostActions（点赞/收藏必须登录）', () => {
     expect(likePostMock).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '点赞' }).textContent).toContain('7');
     expect(screen.getByRole('button', { name: '点赞' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('匿名访客点击点赞：登录入口带回跳参数与 #post-actions 锚点', async () => {
+    setAuthState(false);
+    render(<PostActions postId="post-1" initialLikes={0} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '点赞' }));
+
+    const loginLink = await screen.findByRole('link', { name: '登录' });
+    expect(loginLink.getAttribute('href')).toBe(
+      `/login?redirect=${encodeURIComponent('/posts/actions-fixture#post-actions')}`,
+    );
+    expect(likePostMock).not.toHaveBeenCalled();
   });
 
   it('匿名访客点击收藏：不调用服务端，给出「请先登录」提示', async () => {

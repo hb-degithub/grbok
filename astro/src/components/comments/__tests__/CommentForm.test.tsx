@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
  * 评论提交表单行为契约（阅读路径 · 评论体验）。
  *
  * 2026-11 登录门禁改造后的契约：
- *   1. 未登录：不渲染 textarea / 提交按钮，显示「登录后可评论」+ /login，且不会调用 onSubmit；
+ *   1. 未登录：不渲染 textarea / 提交按钮，显示「登录后可评论」+ 带 redirect 的 /login，且不会调用 onSubmit；
  *   2. 已登录：不渲染昵称/邮箱输入，只读展示账号身份，payload 用账号信息；
  *   3. 提交结果（提交中/成功）写入一个**常驻** live region；
  *      失败文案只由内联 `role="alert"` 播报一次；
@@ -39,6 +39,10 @@ vi.mock('../../../lib/blog-auth-client', () => ({ requestVerification: vi.fn() }
 
 import CommentForm from '../CommentForm';
 
+/** 评论登录入口必须带回跳：文章位置 + 评论区锚点（R5）。 */
+const POST_LOCATION = '/posts/comment-fixture';
+const COMMENT_LOGIN_HREF = `/login?redirect=${encodeURIComponent(`${POST_LOCATION}#comments`)}`;
+
 const liveRegion = () => screen.getByRole('status');
 const liveText = () => liveRegion().textContent ?? '';
 const alertText = () => screen.queryAllByRole('alert').map((el) => el.textContent ?? '').join(' | ');
@@ -65,12 +69,14 @@ beforeEach(() => {
   limiter.allow = true;
   loginAs();
   cleanup();
+  // 详情页地址：登录入口要把当前位置带进 redirect，登录后才能回到这篇文章。
+  window.history.replaceState(null, '', POST_LOCATION);
 });
 
 afterEach(cleanup);
 
 describe('CommentForm · 登录门禁', () => {
-  it('未登录不渲染 textarea，显示「登录后可评论」与 /login 入口', async () => {
+  it('未登录不渲染 textarea，显示「登录后可评论」与带 redirect 的 /login 入口', async () => {
     loginAsGuest();
     const onSubmit = vi.fn();
     render(<CommentForm postId="post-1" onSubmit={onSubmit} />);
@@ -80,7 +86,7 @@ describe('CommentForm · 登录门禁', () => {
     expect(screen.queryByRole('button', { name: '发表评论' })).toBeNull();
 
     const loginLink = screen.getByRole('link', { name: '去登录' });
-    expect(loginLink.getAttribute('href')).toBe('/login');
+    expect(loginLink.getAttribute('href')).toBe(COMMENT_LOGIN_HREF);
   });
 
   it('未登录时不触发任何提交', async () => {
@@ -225,7 +231,7 @@ describe('CommentForm · live region', () => {
     expect(liveText()).not.toContain('提交失败，请重试');
   });
 
-  it('服务端要求登录（authRequired）时提示「请先登录」并给出 /login 入口', async () => {
+  it('服务端要求登录（authRequired）时提示「请先登录」并给出带 redirect 的 /login 入口', async () => {
     const onSubmit = vi.fn().mockResolvedValue({
       success: false,
       error: 'Only registered users can post comments.',
@@ -239,7 +245,7 @@ describe('CommentForm · live region', () => {
 
     await waitFor(() => expect(alertText()).toContain('请先登录后再发表评论'));
     const link = screen.getByRole('link', { name: '去登录' });
-    expect(link.getAttribute('href')).toBe('/login');
+    expect(link.getAttribute('href')).toBe(COMMENT_LOGIN_HREF);
   });
 });
 

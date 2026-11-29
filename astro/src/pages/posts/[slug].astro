@@ -195,7 +195,9 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
       {/* 互动条（点赞/收藏）不是阅读内容，但它是**交互**岛：必须自己独立水合。
           旧实现把 PostActions 放进 <ScrollReveal client:visible> 里形成嵌套岛，
           点赞/收藏要等外层装饰岛先水合，装饰壳对首帧可见性已无作用（R1 复审）。 */}
-      <div class="mb-10 border-y border-[var(--sf-line)] py-4">
+      {/* R5：稳定锚点。登录回跳 `?redirect=<文章>#post-actions` 落在这里，
+          只定位到互动条，不触发任何点赞/收藏写操作。 */}
+      <div id="post-actions" class="mb-10 border-y border-[var(--sf-line)] py-4">
         <div class="flex flex-wrap items-center justify-between gap-4">
           <p class="font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">React / 03</p>
           <PostActions postId={post.id} initialLikes={post.likes ?? 0} client:visible />
@@ -204,7 +206,9 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
 
       {/* 评论区标题与文末导航是阅读路径的一部分：不包 ScrollReveal，无 JS 也可见（R1）。 */}
       <footer>
-        <div class="mb-10 border-t border-[var(--sf-line)] pt-8">
+        {/* R5：评论区锚点。登录回跳 `#comments` 只把评论框带进视口，
+            绝不自动重放登录前未完成的评论/回复。 */}
+        <div id="comments" class="mb-10 border-t border-[var(--sf-line)] pt-8">
           <p class="mb-6 font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">Comments / 04</p>
           <CommentSection postId={post.id} client:visible />
         </div>
@@ -285,6 +289,46 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
   )}
 </BaseLayout>
 
+{/* R5 登录回跳定位兜底：只处理互动区 / 评论区两个受控锚点。
+    浏览器对「跨文档 + #fragment」的平滑滚动在部分路径（例如从登录页
+    window.location.href 回跳）会因布局变化中途取消，读者停在文章顶部而看不到
+    评论区。这里只在目标不在视口上部时做一次立即定位；已经定位就不动。
+    绝不读写业务数据、绝不提交任何写操作 —— 回跳只负责「回到原位看到入口」。 */}
+<script>
+  const LOGIN_RETURN_ANCHORS = new Set(['comments', 'post-actions']);
+
+  function positionLoginReturnAnchor() {
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (!rawHash) return;
+
+    let id = rawHash;
+    try {
+      id = decodeURIComponent(rawHash);
+    } catch {
+      /* 非法转义：按原始值匹配 */
+    }
+    if (!LOGIN_RETURN_ANCHORS.has(id)) return;
+
+    const target = document.getElementById(id);
+    if (!target) return;
+
+    // 已经在视口上部：浏览器（或用户）已定位，不重复滚动。
+    const top = target.getBoundingClientRect().top;
+    if (top >= -8 && top <= Math.min(window.innerHeight * 0.5, 480)) return;
+
+    // 'instant' 明确绕过全局 html { scroll-behavior: smooth }：
+    // 回跳要的是「立刻站在原位」，不是一段可以被布局变化打断的动画。
+    target.scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+  }
+
+  function scheduleLoginReturnPositioning() {
+    requestAnimationFrame(() => requestAnimationFrame(positionLoginReturnAnchor));
+  }
+
+  if (document.readyState === 'complete') scheduleLoginReturnPositioning();
+  else window.addEventListener('load', scheduleLoginReturnPositioning, { once: true });
+</script>
+
 <style is:global>
   /* 正文滚动揭示：默认完全可见，禁用 JS 时正文照常可读。
      只有脚本给容器加上 .is-reveal-ready 之后，才进入「隐藏 → 揭示」流程； */
@@ -321,6 +365,12 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
   }
   .reveal-content.prose a {
     color: var(--sf-accent-ink);
+  }
+
+  /* R5 稳定锚点：登录回跳后定位到互动区 / 评论区，同样不能压在固定页头下面 */
+  #post-actions,
+  #comments {
+    scroll-margin-top: calc(var(--header-offset, 4rem) + 1.5rem);
   }
 
   /* 目录锚点跳转时给固定页头留出空间，标题不会被压在导航下面 */
