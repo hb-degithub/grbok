@@ -2,93 +2,267 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import PageShell from "../components/layout/PageShell.astro";
 import SectionHeading from "../components/layout/SectionHeading.astro";
-import { cachedFetchJson } from '../lib/pb-cache';
-import { pbBaseUrl } from '../lib/pb-base-url';
-// SSR 取数走服务端回环地址，浏览器侧仍用公网域名（见 pb-base-url.ts）
-const PB_URL = pbBaseUrl();
-interface ArchivePost {
-  id: string;
-  title: string;
-  slug: string;
-  published_at: string;
+import {
+  buildArchiveHref,
+  buildArchivePageTokens,
+  fetchArchive,
+  formatArchiveMonthDay,
+} from "../lib/archive";
+
+// R7：归档是纯 SSR 页面，URL（?year=YYYY&page=N）是唯一状态来源。
+// 刷新、分享、禁用 JS 都从同一份参数还原；页码非法在 fetchArchive 内收敛到第 1 页。
+const snapshot = await fetchArchive({
+  year: Astro.url.searchParams.get("year"),
+  page: Astro.url.searchParams.get("page"),
+});
+
+// 取数失败必须是 503，让监控/代理/读者区分「后端故障」与「真实空归档」；
+// 页面继续渲染唯一 h1 与 role="alert" 错误区，绝不显示 0 篇或「暂无归档文章」。
+if (snapshot.state === "error") {
+  Astro.response.status = 503;
 }
-interface ArchiveGroup {
-  year: number;
-  months: { month: number; posts: ArchivePost[] }[];
-}
-let posts: ArchivePost[] = [];
-try {
-  // perPage=500：缺省 perPage 只返回前 30 条，会漏掉更早的文章
-  const url = PB_URL + "/api/collections/posts/records?sort=-published_at" + "&filter=" + encodeURIComponent('status="published"') + "&fields=id,title,slug,published_at&perPage=500";
-  const data = await cachedFetchJson<{ items?: ArchivePost[] }>(url, { signal: AbortSignal.timeout(3000) }, 60_000);
-  posts = data.items ?? [];
-} catch {}
-const groups: ArchiveGroup[] = [];
-for (const post of posts) {
-  const d = new Date(post.published_at);
-  const y = d.getFullYear(); const m = d.getMonth() + 1;
-  let yg = groups.find(g => g.year === y);
-  if (!yg) { yg = { year: y, months: [] }; groups.push(yg); }
-  let mg = yg.months.find(x => x.month === m);
-  if (!mg) { mg = { month: m, posts: [] }; yg.months.push(mg); }
-  mg.posts.push(post);
-}
+
+const retryHref = Astro.url.pathname + Astro.url.search;
+const latestYear = snapshot.years[0]?.year ?? null;
+const selectedYear = snapshot.selectedYear;
+const totalPages = snapshot.totalPages;
+const pageTokens = totalPages > 1 ? buildArchivePageTokens(snapshot.page, totalPages) : [];
+const pageLabel = (page: number) => (page === 1 ? "第 1 页" : `第 ${page} 页`);
+
+const description =
+  snapshot.state === "error"
+    ? "归档数据暂时不可用，请稍后重试。"
+    : `共 ${snapshot.totalItems} 篇已发布文章，按年份与月份分组。`;
+
+const controlClass =
+  "flex h-11 min-w-11 items-center justify-center rounded-[3px] border px-3 font-mono text-sm no-underline transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:h-9 sm:min-w-9";
+const controlActiveClass =
+  "border-[var(--sf-line)] bg-transparent text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]";
+const controlCurrentClass =
+  "border-[var(--sf-accent)] bg-[var(--sf-accent)] text-[var(--sf-canvas)]";
+const controlDisabledClass =
+  "border-[var(--sf-line-soft)] text-[var(--sf-ink-3)] opacity-50";
 ---
 
-<BaseLayout title="文章归档" description="按时间归档">
+<BaseLayout title="文章归档" description={description}>
   {/* 页头与时间轴共用同一个阅读列宽：PageShell 负责页头与 gutter，外层只收敛行宽。 */}
   <div class="mx-auto w-full max-w-3xl">
     <PageShell
       eyebrow="Archive / 01"
       title="文章归档"
-      description={`共 ${posts.length} 篇已发布文章，按年份与月份分组。`}
+      description={description}
     >
-      {groups.length === 0 ? (
+      {snapshot.state === "error" ? (
+        <div role="alert" class="mt-8 border-y border-[var(--sf-danger)] px-1 py-10">
+          <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-danger)]">
+            Error / 503
+          </p>
+          <p class="mt-3 text-[var(--sf-ink)]">归档加载失败：暂时无法连接内容服务。</p>
+          <p class="mt-2 text-sm text-[var(--sf-ink-3)]">
+            这是取数故障，不是没有文章；数据服务恢复后可以重试。
+          </p>
+          <a
+            href={retryHref}
+            class="mt-4 inline-flex h-11 items-center rounded-[3px] border border-[var(--sf-accent)] px-4 font-mono text-sm no-underline text-[var(--sf-accent-ink)] transition-colors duration-200 hover:border-[var(--sf-line-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:h-9"
+          >
+            重试加载归档
+          </a>
+        </div>
+      ) : snapshot.state === "empty" ? (
         <div class="border-y border-[var(--sf-line)] px-1 py-16 text-center">
-          <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Empty / 0</p>
+          <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">
+            Empty / 0
+          </p>
           <p class="mt-3 text-[var(--sf-ink-2)]">暂无归档文章</p>
         </div>
+      ) : snapshot.state === "undated" ? (
+        <div role="status" class="mt-8 border-y border-[var(--sf-line)] px-1 py-10">
+          <p class="text-[var(--sf-ink)]">
+            共 {snapshot.totalItems} 篇已发布文章，但缺少有效发布时间，暂时无法按年份归档。
+          </p>
+          <a
+            href="/posts"
+            class="mt-3 inline-flex text-sm text-[var(--sf-accent-ink)] no-underline hover:underline"
+          >
+            改为浏览全部文章
+          </a>
+        </div>
       ) : (
-        groups.map((yearGroup) => (
-          <section aria-labelledby={`archive-year-${yearGroup.year}`}>
-            <SectionHeading id={`archive-year-${yearGroup.year}`} level="h2" title={String(yearGroup.year)}>
-              <span
-                slot="action"
-                class="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]"
-              >
-                {yearGroup.months.length} 个月
-              </span>
-            </SectionHeading>
+        <>
+          <nav aria-label="归档年份" class="mt-6 border-y border-[var(--sf-line)] py-3">
+            <ul class="m-0 flex list-none flex-wrap gap-2 p-0">
+              {snapshot.years.map((entry) => (
+                <li>
+                  <a
+                    href={buildArchiveHref(entry.year, 1)}
+                    aria-current={entry.year === selectedYear ? "page" : undefined}
+                    class:list={[
+                      "inline-flex items-baseline gap-2 rounded-[3px] border px-3 py-1.5 font-mono text-sm no-underline transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]",
+                      entry.year === selectedYear
+                        ? "border-[var(--sf-accent)] text-[var(--sf-accent-ink)]"
+                        : "border-[var(--sf-line)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]",
+                    ]}
+                  >
+                    <span>{entry.year}</span>
+                    <span class="text-caption text-[var(--sf-ink-3)]">{entry.totalItems} 篇</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
 
-            {yearGroup.months.map((monthGroup) => (
-              <div class="archive-month mt-5">
-                <h3 class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
-                  {monthGroup.month} 月
-                </h3>
-                <ul class="mt-2 list-none p-0">
-                  {monthGroup.posts.map((post) => (
-                    <li>
-                      <a
-                        href={"/posts/" + post.slug}
-                        class="archive-entry group flex items-baseline gap-4 py-1.5 text-sm no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
-                      >
-                        <time
-                          datetime={post.published_at}
-                          class="shrink-0 font-mono text-caption tabular-nums tracking-[0.08em] text-[var(--sf-ink-3)]"
-                        >
-                          {new Date(post.published_at).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })}
-                        </time>
-                        <span class="min-w-0 flex-1 text-[var(--sf-ink-2)] transition-colors duration-200 [overflow-wrap:anywhere] group-hover:text-[var(--sf-accent-ink)]">
-                          {post.title}
-                        </span>
-                      </a>
-                    </li>
+          {snapshot.undatedCount > 0 && (
+            <p class="mt-3 text-sm text-[var(--sf-ink-3)]" role="note">
+              另有 {snapshot.undatedCount} 篇已发布文章缺少有效发布时间，未纳入年份归档。
+            </p>
+          )}
+
+          {selectedYear !== null && (
+            <section class="mt-8" aria-labelledby={`archive-year-${selectedYear}`}>
+              <SectionHeading
+                id={`archive-year-${selectedYear}`}
+                level="h2"
+                title={String(selectedYear)}
+              >
+                <span
+                  slot="action"
+                  class="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]"
+                >
+                  {snapshot.yearTotalItems} 篇
+                  {snapshot.state === "ok" ? ` · Page ${snapshot.page} / ${totalPages}` : ""}
+                </span>
+              </SectionHeading>
+
+              {snapshot.state === "year-empty" ? (
+                <div role="status" class="mt-5 border-y border-[var(--sf-line)] px-1 py-10">
+                  <p class="text-[var(--sf-ink)]">{selectedYear} 年暂无已发布文章。</p>
+                  {latestYear !== null && (
+                    <a
+                      href={buildArchiveHref(latestYear, 1)}
+                      class="mt-3 inline-flex text-sm text-[var(--sf-accent-ink)] no-underline hover:underline"
+                    >
+                      回到 {latestYear} 年
+                    </a>
+                  )}
+                </div>
+              ) : snapshot.state === "out-of-range" ? (
+                <div role="status" class="mt-5 border-y border-[var(--sf-line)] px-1 py-10">
+                  <p class="text-[var(--sf-ink)]">
+                    第 {snapshot.page} 页不存在（{selectedYear} 年共 {totalPages} 页）。
+                  </p>
+                  <a
+                    href={buildArchiveHref(selectedYear, 1)}
+                    class="mt-3 inline-flex text-sm text-[var(--sf-accent-ink)] no-underline hover:underline"
+                  >
+                    回到第 1 页
+                  </a>
+                </div>
+              ) : (
+                <>
+                  {snapshot.groups.map((yearGroup) => (
+                    <div>
+                      {yearGroup.months.map((monthGroup) => (
+                        <div class="archive-month mt-5">
+                          <h3 class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+                            {monthGroup.month} 月
+                          </h3>
+                          <ul class="mt-2 list-none p-0">
+                            {monthGroup.posts.map((post) => (
+                              <li>
+                                <a
+                                  href={"/posts/" + post.slug}
+                                  class="archive-entry group flex items-baseline gap-4 py-1.5 text-sm no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                                >
+                                  <time
+                                    datetime={post.published_at}
+                                    class="shrink-0 font-mono text-caption tabular-nums tracking-[0.08em] text-[var(--sf-ink-3)]"
+                                  >
+                                    {formatArchiveMonthDay(post.published_at)}
+                                  </time>
+                                  <span class="min-w-0 flex-1 text-[var(--sf-ink-2)] transition-colors duration-200 [overflow-wrap:anywhere] group-hover:text-[var(--sf-accent-ink)]">
+                                    {post.title}
+                                  </span>
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
                   ))}
-                </ul>
-              </div>
-            ))}
-          </section>
-        ))
+
+                  {pageTokens.length > 0 && (
+                    <nav aria-label="归档分页" class="mt-8 flex flex-wrap items-center gap-2">
+                      <span class="mr-auto font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
+                        PAGE / {snapshot.page} / {totalPages}
+                      </span>
+                      {snapshot.page > 1 ? (
+                        <a
+                          href={buildArchiveHref(selectedYear, snapshot.page - 1)}
+                          aria-label="上一页"
+                          class:list={[controlClass, controlActiveClass]}
+                        >
+                          ←
+                        </a>
+                      ) : (
+                        <span
+                          aria-label="上一页"
+                          aria-disabled="true"
+                          class:list={[controlClass, controlDisabledClass]}
+                        >
+                          ←
+                        </span>
+                      )}
+                      {pageTokens.map((token) =>
+                        token === "gap" ? (
+                          <span
+                            aria-hidden="true"
+                            class="px-1 font-mono text-sm text-[var(--sf-ink-3)]"
+                          >
+                            …
+                          </span>
+                        ) : token === snapshot.page ? (
+                          <span
+                            aria-current="page"
+                            aria-label={pageLabel(token)}
+                            class:list={[controlClass, controlCurrentClass]}
+                          >
+                            {token}
+                          </span>
+                        ) : (
+                          <a
+                            href={buildArchiveHref(selectedYear, token)}
+                            aria-label={pageLabel(token)}
+                            class:list={[controlClass, controlActiveClass]}
+                          >
+                            {token}
+                          </a>
+                        ),
+                      )}
+                      {snapshot.page < totalPages ? (
+                        <a
+                          href={buildArchiveHref(selectedYear, snapshot.page + 1)}
+                          aria-label="下一页"
+                          class:list={[controlClass, controlActiveClass]}
+                        >
+                          →
+                        </a>
+                      ) : (
+                        <span
+                          aria-label="下一页"
+                          aria-disabled="true"
+                          class:list={[controlClass, controlDisabledClass]}
+                        >
+                          →
+                        </span>
+                      )}
+                    </nav>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+        </>
       )}
     </PageShell>
   </div>

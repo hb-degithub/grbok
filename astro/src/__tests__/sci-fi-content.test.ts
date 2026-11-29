@@ -93,13 +93,15 @@ describe('内容页科幻简约改造（静态断言）', () => {
     expect(src).toContain('暂无标签');
   });
 
-  it('归档页保留 published 过滤、500 条上限与按月分组', () => {
+  it('归档页保留 SSR 取数、真实空态与年份分页入口（R7）', () => {
     const src = readSource('pages/archive.astro');
-    expect(src).toContain('cachedFetchJson');
-    expect(src).toContain('perPage=500');
-    expect(src).toContain('status="published"');
-    expect(src).toContain('groups');
+    expect(src).toContain('fetchArchive');
+    expect(src).toContain('buildArchiveHref');
+    expect(src).toContain('role="alert"');
+    expect(src).toContain('暂无归档文章');
     expect(src).toContain('文章归档');
+    // R7：perPage 硬截断让 500 篇之后的更早文章永远不可达，已改为按年份真实分页。
+    expect(src).not.toContain('perPage=500');
   });
 
   it('友链页保留友链网格、排行榜与邮件申请入口', () => {

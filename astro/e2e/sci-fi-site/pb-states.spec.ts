@@ -40,9 +40,13 @@ test('@pb-state SSR PB 不可达：列表返回 503，首页保留可读入口�
   expect(tags.status()).toBe(200);
   expect(await tags.text(), '标签集合失败沿用现有空态降级').toContain('暂无标签');
 
+  // R7：归档取数故障必须与「真实空归档」区分。旧实现把异常吞成 200 +
+  // 「暂无归档文章」，既误导读者也让监控看不到故障。
   const archive = await request.get('/archive');
-  expect(archive.status()).toBe(200);
-  expect(await archive.text(), '归档页沿用既有错误降级契约').toContain('暂无归档文章');
+  expect(archive.status(), 'R7：归档取数故障必须是 503，不能伪装成空归档').toBe(503);
+  const archiveHtml = await archive.text();
+  expect(archiveHtml, '归档故障态必须给出 role="alert" 错误区').toContain('role="alert"');
+  expect(archiveHtml, '归档故障态不得显示空归档文案').not.toContain('暂无归档文章');
 });
 
 test('@pb-state 浏览器真实空数据：首页客户端 mock 收敛为空态，而不是故障', async ({ page }, testInfo) => {
