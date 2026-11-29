@@ -32,6 +32,8 @@ interface Post {
   published_at: string;
   views: number;
   likes?: number;
+  /** PocketBase 用户 id；名片数据缺失时交给作者名片组件水合后补取。 */
+  author?: string;
   expand?: {
     author?: {
       name: string;
@@ -77,23 +79,11 @@ if (isFetchError) {
 }
 
 // 2026-11-16：users 的 viewRule 只允许本人/管理员读，匿名 expand=author 恒为空
-// （实测 items[0].expand === null），文章页因此一直不显示作者。这里在 expand 缺失时
-// 回退到只返回 name/avatar 的公开接口，避免为了展示作者而放开整张 users 表。
-if (post && !post.expand?.author && typeof (post as { author?: string }).author === 'string' && (post as { author?: string }).author) {
-  try {
-    const authorId = encodeURIComponent(String((post as { author?: string }).author).replace(/["\\]/g, ''));
-    const author = await cachedFetchJson<{ name?: string; avatar?: string }>(
-      `${PB_URL}/api/public/authors/${authorId}`,
-      { signal: AbortSignal.timeout(3000) },
-      60_000,
-    );
-    if (author && author.name) {
-      post.expand = { author: { name: author.name, avatar: author.avatar || '' } };
-    }
-  } catch {
-    // 作者信息只是装饰，取不到不影响正文
-  }
-}
+// （实测 items[0].expand === null）。B16 起改由 pb_hooks/public_author.pb.js 在
+// 同一次 posts 查询的响应里补 expand.author（record.mergeExpand）—— 页面只读
+// post.expand?.author，不再串行 await 第二次公开作者请求，后端抖动不拖正文。
+// 合并数据缺失（旧 PB / 钩子未生效）时，由作者名片组件在水合后补取一次；
+// 失败 / 超时只落在名片自己的固定占位里。
 
 const formattedDate = post?.published_at
   ? new Date(post.published_at).toLocaleDateString('zh-CN', {
@@ -112,6 +102,12 @@ const readingTime = post?.content ? Math.max(1, Math.ceil(post.content.length / 
 // marked → hljs/KaTeX → DOMPurify → stripDuplicateTitleHeading → injectHeadingIds
 // （见 src/lib/markdown-cache.ts），与 R6 的稳定锚点行为完全一致。
 const renderedPost = post ? renderPostWithCache(post) : null;
+
+// B16：作者名片是独立水合的装饰岛。正文渲染决策（上面 renderPostWithCache）之后才
+// 接线；import 放在此处是为了让「正文先渲染、名片后补取」的顺序在源码上可见
+// （ESM 声明本身会被提升，不影响运行）。
+import PostAuthorCard from '../../components/posts/PostAuthorCard';
+
 const safeContent = renderedPost?.safeHtml ?? '';
 const headings = renderedPost?.headings ?? [];
 const hasMermaid = renderedPost?.hasMermaid ?? false;
@@ -152,14 +148,7 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
             )}
 
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-caption tracking-[0.06em] text-[var(--sf-ink-3)]">
-              {post.expand?.author && (
-                <span class="flex items-center gap-2">
-                  <span class="flex h-6 w-6 items-center justify-center border border-[var(--sf-line)] text-caption text-[var(--sf-ink-2)]" aria-hidden="true">
-                    {post.expand.author.name.charAt(0)}
-                  </span>
-                  <span class="text-[var(--sf-ink-2)]">{post.expand.author.name}</span>
-                </span>
-              )}
+              <PostAuthorCard author={post.expand?.author} authorId={post.author} client:visible />
               {formattedDate && <time datetime={post.published_at}>{formattedDate}</time>}
               <span aria-hidden="true" class="hidden text-[var(--sf-line-strong)] sm:inline">/</span>
               <span>{readingTime} 分钟阅读</span>
