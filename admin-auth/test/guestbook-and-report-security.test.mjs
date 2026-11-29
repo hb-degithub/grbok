@@ -34,10 +34,14 @@ test('F22/F39: validate_comment_report.pb.js 校验目标评论存在未删除�
   assert.match(reportHook, /目标评论不存在或不可举报/);
 });
 
-test('F22/F39: validate_comment.pb.js 使用不动点清洗并在登录态强绑定 author_email', () => {
+test('F22/F39: validate_comment 经共享审核模块使用不动点清洗并在登录态强绑定 author_email', () => {
   const commentHook = fs.readFileSync(path.join(ROOT, 'pb_hooks/validate_comment.pb.js'), 'utf8');
-  assert.match(commentHook, /text_sanitize\.js/);
-  assert.match(commentHook, /stripHtmlToFixedPoint/);
+  // A4（2026-11-29）把清洗/审核收敛到 comment_moderation.js，validate_comment 只负责
+  // 身份绑定与调用；清洗仍必须是 text_sanitize 的不动点实现，因此校验整条调用链。
+  assert.match(commentHook, /comment_moderation\.js/);
+  const moderation = fs.readFileSync(path.join(ROOT, 'pb_hooks/lib/comment_moderation.js'), 'utf8');
+  assert.match(moderation, /text_sanitize\.js/);
+  assert.match(moderation, /stripHtmlToFixedPoint/);
   assert.match(commentHook, /authedEmail/);
 });
 
