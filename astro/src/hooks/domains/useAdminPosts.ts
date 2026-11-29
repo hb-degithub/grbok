@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { adminPostService, type Post } from '../../lib/services/adminPostService';
+import { adminPostService, toUtcIso, type Post } from '../../lib/services/adminPostService';
 import { showToast } from '../../components/ui/Toast';
 import { describePbError } from '../../lib/pb-error';
 import { notifyStepUpExpired } from '../../lib/step-up-recovery';
@@ -193,6 +193,18 @@ export function useAdminPosts() {
       return;
     }
 
+    // 排期只对草稿有意义：立即发布、归档、撤稿/取消排期都显式写空字符串。
+    // 时间统一转成 UTC ISO（业务时区 Asia/Shanghai → UTC），展示由 UI 负责。
+    let scheduledAt = '';
+    if (editing.status === 'draft' && editing.scheduled_at) {
+      try {
+        scheduledAt = toUtcIso(editing.scheduled_at);
+      } catch {
+        showToast('排期时间无效，请重新选择', 'error');
+        return;
+      }
+    }
+
     // 同步防重入：保存进行中时重复点击/重复调用直接忽略
     if (savingRef.current) return;
     savingRef.current = true;
@@ -238,6 +250,7 @@ export function useAdminPosts() {
         seo_title: editing.seo_title || '',
         seo_description: editing.seo_description || '',
         seo_keywords: editing.seo_keywords || '',
+        scheduled_at: scheduledAt,
       };
       const publishedAt = 'published_at' in editing ? editing.published_at : '';
       if (editing.status === 'published' && !publishedAt) {
