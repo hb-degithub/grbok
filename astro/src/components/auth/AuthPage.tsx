@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import AuthTabs, { authPanelId, authTabId } from './AuthTabs';
 import MagicLinkForm from './MagicLinkForm';
 import PasswordLoginForm from './PasswordLoginForm';
 import RegisterForm from './RegisterForm';
+import { DURATION_BASE, EASE_OUT_EXPO } from '../../lib/motion';
 
 type AuthMode = 'password' | 'otp' | 'register';
 
@@ -30,15 +31,16 @@ export default function AuthPage() {
   const [mode, setMode] = useState<AuthMode>('password');
 
   return (
-    <section aria-labelledby="auth-heading" className="relative min-w-0">
-      <div className="pointer-events-none absolute inset-0" style={gridStyle} aria-hidden="true" />
+    <MotionConfig reducedMotion="user">
+      <section aria-labelledby="auth-heading" className="relative min-w-0">
+        <div className="pointer-events-none absolute inset-0" style={gridStyle} aria-hidden="true" />
 
-      <div className="relative">
-        <motion.header
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-        >
+        <div className="relative">
+          <motion.header
+            initial={false}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: DURATION_BASE, ease: EASE_OUT_EXPO }}
+          >
           <p className="font-mono text-caption uppercase tracking-[0.24em] text-[var(--sf-ink-3)]">
             Secure Access / 身份验证
           </p>
@@ -108,7 +110,8 @@ export default function AuthPage() {
             返回首页
           </a>
         </div>
-      </div>
-    </section>
+        </div>
+      </section>
+    </MotionConfig>
   );
 }

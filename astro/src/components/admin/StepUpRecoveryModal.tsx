@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { verifyAdminTotp, describeTotpError } from '../../lib/admin-totp';
 import { onStepUpRequired } from '../../lib/step-up-recovery';
+import { modalOverlayVariants, modalPanelVariants } from '../../lib/motion';
 import { showToast } from '../ui/Toast';
 
 /* step-up 内联重验模态（科幻简约 · 批次 C5）
@@ -54,19 +55,26 @@ export default function StepUpRecoveryModal() {
   };
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--sf-scrim)] p-4"
-          onClick={() => setOpen(false)}
-        >
+    <MotionConfig reducedMotion="user">
+      <AnimatePresence>
+        {open && (
           <motion.div
-            initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-6"
-            role="dialog" aria-modal="true" aria-label="重新验证动态口令"
+            variants={modalOverlayVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-[var(--sf-scrim)] p-4"
+            onClick={() => setOpen(false)}
           >
+            <motion.div
+              variants={modalPanelVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-6 will-change-transform"
+              role="dialog" aria-modal="true" aria-label="重新验证动态口令"
+            >
             <div className="mb-3 flex items-center gap-2">
               <span className="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Step-up / Re-auth</span>
               <span className="h-px flex-1 bg-[var(--sf-line)]" aria-hidden="true" />
@@ -98,7 +106,8 @@ export default function StepUpRecoveryModal() {
             </div>
           </motion.div>
         </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+    </MotionConfig>
   );
 }

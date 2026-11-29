@@ -1,8 +1,9 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, MotionConfig } from 'framer-motion';
 import { useSiteCounts } from '../../hooks/domains/useSiteCounts';
 import { useAuthStatus, getUserDisplayName, getUserInitial } from '../../hooks/useAuthStatus';
 import { SITE_CONFIG } from '../../config/site';
+import { DURATION_BASE, EASE_OUT_EXPO } from '../../lib/motion';
 import CountUp from '../reactbits/CountUp';
 
 /**
@@ -49,71 +50,75 @@ export default function ProfileCard({ postsCount, tagsCount }: ProfileCardProps)
   // 已登录：显示当前用户信息
   if (isAuthenticated && user) {
     return (
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
-        className="flex h-full min-w-0 flex-col"
-      >
-        <div className="flex items-center gap-4">
-          <div className={AVATAR_CLASS}>
-            <span className="font-mono text-xl font-bold text-[var(--sf-accent-ink)]">
-              {getUserInitial(user)}
-            </span>
+      <MotionConfig reducedMotion="user">
+        <motion.div
+          initial={false}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: DURATION_BASE, ease: EASE_OUT_EXPO }}
+          className="flex h-full min-w-0 flex-col"
+        >
+          <div className="flex items-center gap-4">
+            <div className={AVATAR_CLASS}>
+              <span className="font-mono text-xl font-bold text-[var(--sf-accent-ink)]">
+                {getUserInitial(user)}
+              </span>
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className={EYEBROW_CLASS}>ACCOUNT / ONLINE</p>
+              <h3 className={TITLE_CLASS}>{getUserDisplayName(user)}</h3>
+              <p className={META_CLASS}>{user.email || '已登录用户'}</p>
+            </div>
           </div>
-          <div className="min-w-0 flex-1">
-            <p className={EYEBROW_CLASS}>ACCOUNT / ONLINE</p>
-            <h3 className={TITLE_CLASS}>{getUserDisplayName(user)}</h3>
-            <p className={META_CLASS}>{user.email || '已登录用户'}</p>
+          {mounted && (
+            <div className="mt-6 grid grid-cols-3 gap-2 border-y border-[var(--sf-line-soft)] py-4">
+              {stats.map((stat) => (
+                <div key={stat.label} className="flex flex-col items-center gap-0.5">
+                  {Number.isFinite(Number(stat.value)) ? (
+                    <CountUp to={Number(stat.value)} duration={1.5} className={STAT_VALUE_CLASS} />
+                  ) : (
+                    // 取数失败/尚未返回时保留占位符，避免把 NaN 交给滚动动画。
+                    <span className={STAT_VALUE_CLASS}>{stat.value}</span>
+                  )}
+                  <span className={STAT_LABEL_CLASS}>{stat.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-auto flex gap-2 pt-6">
+            <a href="/admin" className={PRIMARY_ACTION_CLASS}>用户中心</a>
+            <button type="button" onClick={() => logout('/')} className={GHOST_BUTTON_CLASS}>退出登录</button>
           </div>
-        </div>
-        {mounted && (
-          <div className="mt-6 grid grid-cols-3 gap-2 border-y border-[var(--sf-line-soft)] py-4">
-            {stats.map((stat) => (
-              <div key={stat.label} className="flex flex-col items-center gap-0.5">
-                {Number.isFinite(Number(stat.value)) ? (
-                  <CountUp to={Number(stat.value)} duration={1.5} className={STAT_VALUE_CLASS} />
-                ) : (
-                  // 取数失败/尚未返回时保留占位符，避免把 NaN 交给滚动动画。
-                  <span className={STAT_VALUE_CLASS}>{stat.value}</span>
-                )}
-                <span className={STAT_LABEL_CLASS}>{stat.label}</span>
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="mt-auto flex gap-2 pt-6">
-          <a href="/admin" className={PRIMARY_ACTION_CLASS}>用户中心</a>
-          <button type="button" onClick={() => logout('/')} className={GHOST_BUTTON_CLASS}>退出登录</button>
-        </div>
-      </motion.div>
+        </motion.div>
+      </MotionConfig>
     );
   }
 
   // 未登录：显示作者与登录提示
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5 }}
-      className="flex h-full min-w-0 flex-col"
-    >
-      <div className="flex items-center gap-4">
-        <div className={AVATAR_CLASS}>
-          <svg className="h-8 w-8 text-[var(--sf-ink-3)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-          </svg>
+    <MotionConfig reducedMotion="user">
+      <motion.div
+        initial={false}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: DURATION_BASE, ease: EASE_OUT_EXPO }}
+        className="flex h-full min-w-0 flex-col"
+      >
+        <div className="flex items-center gap-4">
+          <div className={AVATAR_CLASS}>
+            <svg className="h-8 w-8 text-[var(--sf-ink-3)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+            </svg>
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className={EYEBROW_CLASS}>AUTHOR / {SITE_CONFIG.author}</p>
+            <h3 className={TITLE_CLASS}>未登录</h3>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--sf-ink-3)]">登录后可评论、点赞、管理内容</p>
+          </div>
         </div>
-        <div className="min-w-0 flex-1">
-          <p className={EYEBROW_CLASS}>AUTHOR / {SITE_CONFIG.author}</p>
-          <h3 className={TITLE_CLASS}>未登录</h3>
-          <p className="mt-1 text-xs leading-relaxed text-[var(--sf-ink-3)]">登录后可评论、点赞、管理内容</p>
+        <div className="mt-auto flex gap-2 pt-6">
+          <a href="/login" className={PRIMARY_ACTION_CLASS}>登录</a>
+          <a href="/about" className={GHOST_ACTION_CLASS}>关于</a>
         </div>
-      </div>
-      <div className="mt-auto flex gap-2 pt-6">
-        <a href="/login" className={PRIMARY_ACTION_CLASS}>登录</a>
-        <a href="/about" className={GHOST_ACTION_CLASS}>关于</a>
-      </div>
-    </motion.div>
+      </motion.div>
+    </MotionConfig>
   );
 }

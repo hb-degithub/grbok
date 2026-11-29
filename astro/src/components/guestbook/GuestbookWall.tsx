@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, MotionConfig } from 'framer-motion';
 import { fadeUp, staggerContainer } from '../../lib/motion';
 
 interface GuestbookMessage {
@@ -142,30 +142,32 @@ export default function GuestbookWall({
         </div>
       )}
 
-      <motion.ol variants={staggerContainer(0.06)} initial="hidden" animate="visible" className="grid gap-4">
-        {messages.map((msg) => (
-          <motion.li
-            key={msg.id}
-            variants={fadeUp}
-            className="flex items-start gap-3 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 transition-colors hover:border-[var(--sf-line-strong)]"
-          >
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] bg-[var(--sf-canvas)] font-mono text-sm font-semibold text-[var(--sf-ink)]" aria-hidden="true">
-              {Array.from(msg.nickname)[0] ?? ''}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="truncate text-sm font-semibold text-[var(--sf-ink)]">{msg.nickname}</span>
-                <time dateTime={msg.created} className="shrink-0 font-mono text-caption text-[var(--sf-ink-3)]">
-                  {relativeTime(msg.created)}
-                </time>
+      <MotionConfig reducedMotion="user">
+        <motion.ol variants={staggerContainer(0.04)} initial="hidden" animate="visible" className="grid gap-4">
+          {messages.map((msg) => (
+            <motion.li
+              key={msg.id}
+              variants={fadeUp}
+              className="flex items-start gap-3 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 transition-colors hover:border-[var(--sf-line-strong)]"
+            >
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-[var(--sf-line-control)] bg-[var(--sf-canvas)] font-mono text-sm font-semibold text-[var(--sf-ink)]" aria-hidden="true">
+                {Array.from(msg.nickname)[0] ?? ''}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-sm font-semibold text-[var(--sf-ink)]">{msg.nickname}</span>
+                  <time dateTime={msg.created} className="shrink-0 font-mono text-caption text-[var(--sf-ink-3)]">
+                    {relativeTime(msg.created)}
+                  </time>
+                </div>
+                <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
+                  {msg.content}
+                </p>
               </div>
-              <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-6 text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
-                {msg.content}
-              </p>
-            </div>
-          </motion.li>
-        ))}
-      </motion.ol>
+            </motion.li>
+          ))}
+        </motion.ol>
+      </MotionConfig>
 
       {/* 底部只留一个动作：刷新失败 > 加载更多失败 > 正常加载更多。 */}
       {refreshError ? null : loadMoreError ? (

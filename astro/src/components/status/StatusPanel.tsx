@@ -168,8 +168,8 @@ function Gauge({ label, value, unit = '%' }: { label: string; value: number | nu
         aria-hidden="true"
       >
         <div
-          className={cn('h-full transition-[width] duration-700 motion-reduce:transition-none', tone)}
-          style={{ width: `${pct}%` }}
+          className={cn('h-full w-full origin-left will-change-transform transition-transform duration-500 ease-out motion-reduce:transition-none', tone)}
+          style={{ transform: `scaleX(${pct / 100})` }}
         />
       </div>
     </div>

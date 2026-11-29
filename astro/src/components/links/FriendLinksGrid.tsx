@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, MotionConfig } from 'framer-motion';
 import { useFriendLinks } from '../../hooks/domains/useFriendLinks';
 import { trackLinkClick } from '../../lib/track';
 import { fadeUp, staggerContainer } from '../../lib/motion';
@@ -64,43 +64,45 @@ export default function FriendLinksGrid() {
   }
 
   return (
-    <motion.div variants={staggerContainer(0.06)} initial="hidden" animate="visible" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {visibleLinks.map((link) => (
-        <motion.a
-          key={link.id}
-          variants={fadeUp}
-          href={link.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => trackLinkClick(link.url)}
-          className="group focus-ring flex items-start gap-3 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 no-underline transition-colors duration-200 hover:border-[var(--sf-accent)]"
-        >
-          {link.avatar ? (
-            <img
-              src={link.avatar}
-              alt=""
-              width={40}
-              height={40}
-              loading="lazy"
-              decoding="async"
-              className="h-10 w-10 shrink-0 rounded-[2px] border border-[var(--sf-line)] object-cover"
-            />
-          ) : (
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] font-mono text-sm font-semibold text-[var(--sf-ink-2)]">
-              {link.name.charAt(0)}
-            </span>
-          )}
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-semibold text-[var(--sf-ink)] transition-colors group-hover:text-[var(--sf-accent-ink)]">
-              {link.name}
-            </span>
-            {link.description && (
-              <span className="mt-0.5 block truncate text-xs text-[var(--sf-ink-3)]">{link.description}</span>
+    <MotionConfig reducedMotion="user">
+      <motion.div variants={staggerContainer(0.04)} initial="hidden" animate="visible" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {visibleLinks.map((link) => (
+          <motion.a
+            key={link.id}
+            variants={fadeUp}
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => trackLinkClick(link.url)}
+            className="group focus-ring flex items-start gap-3 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 no-underline transition-colors duration-200 hover:border-[var(--sf-accent)]"
+          >
+            {link.avatar ? (
+              <img
+                src={link.avatar}
+                alt=""
+                width={40}
+                height={40}
+                loading="lazy"
+                decoding="async"
+                className="h-10 w-10 shrink-0 rounded-[2px] border border-[var(--sf-line)] object-cover"
+              />
+            ) : (
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] font-mono text-sm font-semibold text-[var(--sf-ink-2)]">
+                {link.name.charAt(0)}
+              </span>
             )}
-            <span className="mt-1 block truncate font-mono text-caption text-[var(--sf-ink-3)]">{hostname(link.url)}</span>
-          </span>
-        </motion.a>
-      ))}
-    </motion.div>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-[var(--sf-ink)] transition-colors group-hover:text-[var(--sf-accent-ink)]">
+                {link.name}
+              </span>
+              {link.description && (
+                <span className="mt-0.5 block truncate text-xs text-[var(--sf-ink-3)]">{link.description}</span>
+              )}
+              <span className="mt-1 block truncate font-mono text-caption text-[var(--sf-ink-3)]">{hostname(link.url)}</span>
+            </span>
+          </motion.a>
+        ))}
+      </motion.div>
+    </MotionConfig>
   );
 }
