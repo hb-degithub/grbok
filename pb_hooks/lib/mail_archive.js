@@ -15,7 +15,9 @@ function dependencies() {
   if (testDependencies) return testDependencies;
   return {
     dao: function () { return $app.dao(); },
-    runInTransaction: function (callback) { return $app.runInTransaction(callback); },
+    // PB 0.22 的 DAO 事务：回调运行在 txDao 上，回调返回值仅用于表示错误（必须为空），
+    // 事务结果通过外层变量带出，事务提交成功后再返回给调用方。
+    runInTransaction: function (callback) { return $app.dao().runInTransaction(callback); },
     randomBatchId: function () { return $security.randomStringWithAlphabet(32, 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-'); },
   };
 }
@@ -25,11 +27,26 @@ function boundedLimit(value) { var number = Math.floor(Number(value)); return Ma
 function enumValue(values, value, code) { var text = String(value || ''); if (values.indexOf(text) === -1) throw archiveError(code); return text; }
 function boundedInteger(value, min, max, code) { var number = Number(value); if (!isFinite(number) || Math.floor(number) !== number || number < min || number > max) throw archiveError(code); return number; }
 function requiredEventId(record) { var value = String(record.get('event_id') || ''); if (!/^[A-Za-z0-9_-]{8,100}$/.test(value)) throw archiveError('ARCHIVE_INVALID_EVENT_ID'); return value; }
+function normalizedCursor(value) {
+  var text = String(value || '');
+  var parsed = null;
+  try { parsed = JSON.parse(text); } catch (_) { return text; }
+  if (!parsed || typeof parsed !== 'object') return text;
+  var createdMs = Date.parse(String(parsed.created_at || ''));
+  if (!isFinite(createdMs)) return text;
+  return JSON.stringify({ created_at: iso(createdMs), event_id: String(parsed.event_id || '') });
+}
 function validHash(value) { return /^[a-f0-9]{64}$/.test(String(value || '')); }
 function requireHash(value, code) { if (!validHash(value)) throw archiveError(code); return String(value); }
 function requireBatchId(value) { var text = String(value || ''); if (!/^[A-Za-z0-9_-]{16,100}$/.test(text)) throw archiveError('ARCHIVE_BATCH_ID_INVALID'); return text; }
 function requireObjectKey(value) { var text = String(value || ''); if (!/^\d{4}-\d{2}\/[A-Za-z0-9_-]+\.jsonl\.gz\.age$/.test(text)) throw archiveError('ARCHIVE_OBJECT_KEY_INVALID'); return text; }
-function requireIso(value, code) { var text = String(value || ''); var parsed = Date.parse(text); if (!/^\d{4}-\d{2}-\d{2}T/.test(text) || !isFinite(parsed)) throw archiveError(code); return iso(parsed); }
+function requireIso(value, code) {
+  var text = String(value || '');
+  var parsed = Date.parse(text);
+  // PB 的 date 字段序列化为 "YYYY-MM-DD HH:MM:SS.sssZ"，同时兼容 ISO 的 "T" 分隔。
+  if (!/^\d{4}-\d{2}-\d{2}[T ]/.test(text) || !isFinite(parsed)) throw archiveError(code);
+  return iso(parsed);
+}
 
 function requireRecipientFingerprints(value, allowMissing) {
   var parsed = value;
@@ -43,9 +60,32 @@ function requireRecipientFingerprints(value, allowMissing) {
   return normalized;
 }
 
+function normalizeJsonArray(value) {
+  if (value == null || value === '') return null;
+  if (Array.isArray(value) && value.length && typeof value[0] === 'number') {
+    // PB 0.22 的 JSON 字段在 JSVM 中以 JsonRaw 字节数组暴露，需要先还原成文本再解析。
+    try { return JSON.parse(String(value)); } catch (_) { return value; }
+  }
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') {
+    try { return JSON.parse(value); } catch (_) { return value; }
+  }
+  if (typeof value === 'object' && typeof value.string === 'function') {
+    try { return JSON.parse(value.string()); } catch (_) { return value; }
+  }
+  return value;
+}
+
+function emptyRecipientFingerprints(value) {
+  if (value == null || value === '') return true;
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
 function batchRecipientFingerprints(batch, allowMissing) {
-  var plural = batch.get('age_recipient_fingerprints');
-  if (plural != null && plural !== '') return requireRecipientFingerprints(plural, allowMissing);
+  var plural = normalizeJsonArray(batch.get('age_recipient_fingerprints'));
+  // PB 的 JSON 字段在未写入时返回空数组（而不是 null/空串），视同“尚未密封”。
+  if (!emptyRecipientFingerprints(plural)) return requireRecipientFingerprints(plural, allowMissing);
   var legacy = String(batch.get('age_recipient_fingerprint') || '').toLowerCase();
   if (legacy) return requireRecipientFingerprints([legacy], false);
   return requireRecipientFingerprints(null, allowMissing);
@@ -90,20 +130,21 @@ function findPendingBatch(dao) {
 
 function prepareBatch(nowMs, limit) {
   var deps = dependencies();
+  var result = null;
   try {
-    return deps.runInTransaction(function (txDao) {
+    deps.runInTransaction(function (txDao) {
       var existing = findPendingBatch(txDao);
-      if (existing) return batchDescriptor(existing);
+      if (existing) { result = batchDescriptor(existing); return; }
       var cutoff = iso(Number(nowMs) - 7 * DAY_MS);
       var rows = txDao.findRecordsByFilter('mail_delivery_logs', 'archive_batch_id = null && created < {:cutoff}', 'created,event_id', boundedLimit(limit), 0, { cutoff: cutoff }) || [];
-      if (!rows.length) return null;
+      if (!rows.length) { result = null; return; }
       var batchId = deps.randomBatchId();
       var batch = newRecord(txDao, txDao.findCollectionByNameOrId('mail_archive_batches'));
       var first = rows[0]; var last = rows[rows.length - 1];
       batch.set('batch_id', batchId);
       batch.set('status', 'prepared');
       batch.set('active_slot', 'active');
-      batch.set('cursor', JSON.stringify({ created_at: last.get('created'), event_id: last.get('event_id') }));
+      batch.set('cursor', normalizedCursor(JSON.stringify({ created_at: last.get('created'), event_id: last.get('event_id') })));
       batch.set('row_count', rows.length);
       batch.set('min_created_at', iso(Date.parse(String(first.get('created')))));
       batch.set('max_created_at', iso(Date.parse(String(last.get('created')))));
@@ -111,13 +152,14 @@ function prepareBatch(nowMs, limit) {
       batch.set('last_error_class', '');
       txDao.saveRecord(batch);
       for (var i = 0; i < rows.length; i++) { rows[i].set('archive_batch_id', batchId); txDao.saveRecord(rows[i]); }
-      return batchDescriptor(batch);
+      result = batchDescriptor(batch);
     });
   } catch (error) {
     var raced = getPendingBatch();
     if (raced) return raced;
     throw error;
   }
+  return result;
 }
 
 function exportBatch(batchId) {
@@ -126,7 +168,7 @@ function exportBatch(batchId) {
   var logs = dao.findRecordsByFilter('mail_delivery_logs', 'archive_batch_id = {:batch}', 'created,event_id', MAX_ROWS, 0, { batch: String(batchId) }) || [];
   if (logs.length !== Number(batch.get('row_count'))) throw archiveError('ARCHIVE_ROW_COUNT_MISMATCH');
   return {
-    batch_id: String(batchId), status: String(batch.get('status')), cursor: String(batch.get('cursor')),
+    batch_id: String(batchId), status: String(batch.get('status')), cursor: normalizedCursor(batch.get('cursor')),
     min_created_at: String(batch.get('min_created_at')), max_created_at: String(batch.get('max_created_at')),
     rows: logs.map(projectLog),
   };
@@ -150,7 +192,8 @@ function getBatchStatus(batchId) {
 }
 
 function sealBatch(batchId, input, nowMs) {
-  return dependencies().runInTransaction(function (txDao) {
+  var result = null;
+  dependencies().runInTransaction(function (txDao) {
     var batch = findBatch(txDao, batchId);
     if (String(batch.get('status')) !== 'prepared') throw archiveError('ARCHIVE_INVALID_TRANSITION');
     var objectKey = String(input.object_key || '');
@@ -164,8 +207,9 @@ function sealBatch(batchId, input, nowMs) {
     batch.set('age_recipient_fingerprint', recipientFingerprints.length === 1 ? recipientFingerprints[0] : '');
     batch.set('object_key', objectKey);
     batch.set('status', 'sealed'); batch.set('sealed_at', iso(nowMs)); txDao.saveRecord(batch);
-    return { batch_id: String(batchId), status: 'sealed' };
+    result = { batch_id: String(batchId), status: 'sealed' };
   });
+  return result;
 }
 
 function confirmedValuesMatch(batch, input) {
@@ -175,30 +219,34 @@ function confirmedValuesMatch(batch, input) {
 }
 
 function markUploaded(batchId, input, nowMs) {
-  return dependencies().runInTransaction(function (txDao) {
+  var result = null;
+  dependencies().runInTransaction(function (txDao) {
     var batch = findBatch(txDao, batchId);
-    if (String(batch.get('status')) === 'uploaded' && confirmedValuesMatch(batch, input)) return { batch_id: String(batchId), status: 'uploaded', idempotent: true };
+    if (String(batch.get('status')) === 'uploaded' && confirmedValuesMatch(batch, input)) { result = { batch_id: String(batchId), status: 'uploaded', idempotent: true }; return; }
     if (String(batch.get('status')) !== 'sealed') throw archiveError('ARCHIVE_INVALID_TRANSITION');
     if (String(batch.get('cipher_sha256')) !== String(input.cipher_sha256 || '') || String(batch.get('object_key')) !== String(input.object_key || '')) throw archiveError('ARCHIVE_COMMIT_MISMATCH');
     batch.set('manifest_sha256', requireHash(input.manifest_sha256, 'ARCHIVE_MANIFEST_HASH_INVALID'));
     batch.set('status', 'uploaded'); batch.set('uploaded_at', iso(nowMs)); txDao.saveRecord(batch);
-    return { batch_id: String(batchId), status: 'uploaded' };
+    result = { batch_id: String(batchId), status: 'uploaded' };
   });
+  return result;
 }
 
 function commitBatch(batchId, input, nowMs) {
-  return dependencies().runInTransaction(function (txDao) {
+  var result = null;
+  dependencies().runInTransaction(function (txDao) {
     var batch = findBatch(txDao, batchId);
     var status = String(batch.get('status'));
     if ((status === 'uploaded' || status === 'committed') && !confirmedValuesMatch(batch, input)) throw archiveError('ARCHIVE_COMMIT_MISMATCH');
-    if (status === 'committed') return { batch_id: String(batchId), status: 'committed', deleted: Number(batch.get('row_count')), idempotent: true };
+    if (status === 'committed') { result = { batch_id: String(batchId), status: 'committed', deleted: Number(batch.get('row_count')), idempotent: true }; return; }
     if (status !== 'uploaded') throw archiveError('ARCHIVE_INVALID_TRANSITION');
     var logs = txDao.findRecordsByFilter('mail_delivery_logs', 'archive_batch_id = {:batch}', 'created,event_id', MAX_ROWS, 0, { batch: String(batchId) }) || [];
     if (logs.length !== Number(batch.get('row_count'))) throw archiveError('ARCHIVE_ROW_COUNT_MISMATCH');
     for (var i = 0; i < logs.length; i++) txDao.deleteRecord(logs[i]);
     batch.set('status', 'committed'); batch.set('active_slot', ''); batch.set('committed_at', iso(nowMs)); batch.set('last_error_class', ''); txDao.saveRecord(batch);
-    return { batch_id: String(batchId), status: 'committed', deleted: logs.length, idempotent: false };
+    result = { batch_id: String(batchId), status: 'committed', deleted: logs.length, idempotent: false };
   });
+  return result;
 }
 
 function restoreDescriptor(batchId) {
@@ -211,7 +259,7 @@ function restoreDescriptor(batchId) {
     manifestSha256: requireHash(batch.get('manifest_sha256'), 'ARCHIVE_MANIFEST_HASH_INVALID'),
     ageRecipientFingerprints: batchRecipientFingerprints(batch, false),
     rowCount: boundedInteger(batch.get('row_count'), 1, MAX_ROWS, 'ARCHIVE_ROW_COUNT_INVALID'),
-    cursor: String(batch.get('cursor') || ''),
+    cursor: normalizedCursor(batch.get('cursor')),
   };
 }
 
@@ -250,8 +298,9 @@ function confirmRetention(input, nowMs) {
   var batchId = requireBatchId(input && input.batchId);
   var objectKey = requireObjectKey(input && input.objectKey);
   var cipherHash = requireHash(input && input.cipherSha256, 'ARCHIVE_CIPHER_HASH_INVALID');
-  return dependencies().runInTransaction(function (txDao) {
-    if (findRetentionTombstone(txDao, batchId)) return { batchId: batchId, status: 'retention_confirmed', idempotent: true };
+  var result = null;
+  dependencies().runInTransaction(function (txDao) {
+    if (findRetentionTombstone(txDao, batchId)) { result = { batchId: batchId, status: 'retention_confirmed', idempotent: true }; return; }
     var batch = findBatch(txDao, batchId);
     if (String(batch.get('status')) !== 'committed') throw archiveError('ARCHIVE_RETENTION_NOT_COMMITTED');
     if (String(batch.get('object_key')) !== objectKey || String(batch.get('cipher_sha256')) !== cipherHash) throw archiveError('ARCHIVE_RETENTION_MISMATCH');
@@ -264,18 +313,21 @@ function confirmRetention(input, nowMs) {
     tombstone.set('expires_at', iso(currentMs + 7 * DAY_MS));
     txDao.saveRecord(tombstone);
     txDao.deleteRecord(batch);
-    return { batchId: batchId, status: 'retention_confirmed', idempotent: false };
+    result = { batchId: batchId, status: 'retention_confirmed', idempotent: false };
   });
+  return result;
 }
 
 function cleanupRetentionTombstones(nowMs, limit) {
-  return dependencies().runInTransaction(function (txDao) {
+  var deleted = 0;
+  dependencies().runInTransaction(function (txDao) {
     var rows = txDao.findRecordsByFilter(
       'mail_archive_retention_tombstones', 'expires_at <= {:now}', 'expires_at,batch_id', boundedLimit(limit), 0, { now: iso(nowMs) }
     ) || [];
     for (var i = 0; i < rows.length; i++) txDao.deleteRecord(rows[i]);
-    return rows.length;
+    deleted = rows.length;
   });
+  return deleted;
 }
 
 function setDependenciesForTests(value) { testDependencies = value; }

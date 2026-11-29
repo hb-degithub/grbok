@@ -6,6 +6,12 @@ var testDependencies = null;
 
 function iso(value) { return new Date(value).toISOString(); }
 
+// PB 0.22 的 date 字段在 JSVM 中是 DateTime 对象：空值也 truthy，必须按文本判空。
+function hasDateValue(value) {
+  if (value == null || value === '') return false;
+  return String(value) !== '';
+}
+
 function recordId(record) {
   if (!record) return '';
   return String(record.id || (typeof record.get === 'function' ? record.get('id') : '') || '');
@@ -91,7 +97,9 @@ function dependencies() {
   if (testDependencies) return testDependencies;
   return {
     dao: function () { return $app.dao(); },
-    runInTransaction: function (callback) { return $app.runInTransaction(callback); },
+    // PB 0.22 的 DAO 事务：回调在 txDao 上执行，返回值只能是空（非空会被当作事务错误），
+    // 因此业务结果先存入外层变量，等事务提交成功后再返回。
+    runInTransaction: function (callback) { return $app.dao().runInTransaction(callback); },
     mailOutbox: require('./mail_outbox.js'),
     siteUrl: String($os.getenv('PUBLIC_SITE_URL') || ''),
   };
@@ -152,15 +160,16 @@ function runDueReminders(nowMs, limit) {
 
   for (var i = 0; i < due.length; i++) {
     (function (stateId) {
+      var outcome = null;
       try {
         deps.runInTransaction(function (txDao) {
           var state = loadById(txDao, 'account_retention_state', stateId);
-          if (state.get('reminder_sent_at') || Number(state.get('reminder_attempts') || 0) >= 3) return;
+          if (hasDateValue(state.get('reminder_sent_at')) || Number(state.get('reminder_attempts') || 0) >= 3) return;
           if (Date.parse(String(state.get('reminder_due_at'))) > nowMs) return;
           var user = loadById(txDao, 'users', String(state.get('user')));
           if (recordVerified(user) || hasBusinessRelationship(txDao, user)) {
             txDao.deleteRecord(state);
-            summary.cancelled++;
+            outcome = { status: 'cancelled' };
             return;
           }
 
@@ -180,13 +189,12 @@ function runDueReminders(nowMs, limit) {
             state.set('cleanup_eligible_at', extendedCleanupAt);
             state.set('next_attempt_at', null);
             state.set('last_error_class', '');
-            summary.queued++;
+            outcome = { status: 'queued' };
           } else {
             var errorClass = stableErrorClass(result && result.error_class, 'RETENTION_REMINDER_FAILED');
             state.set('last_error_class', errorClass);
             state.set('next_attempt_at', attempt < 3 ? iso(nowMs + retryDelay(attempt)) : null);
-            summary.failed++;
-            summary.error_classes[errorClass] = (summary.error_classes[errorClass] || 0) + 1;
+            outcome = { status: 'failed', errorClass: errorClass };
           }
           txDao.saveRecord(state);
         });
@@ -200,7 +208,13 @@ function runDueReminders(nowMs, limit) {
             txDao.saveRecord(failedState);
           });
         } catch (_) {}
+        return;
       }
+      if (!outcome) return;
+      if (outcome.status === 'cancelled') { summary.cancelled++; return; }
+      if (outcome.status === 'queued') { summary.queued++; return; }
+      summary.failed++;
+      summary.error_classes[outcome.errorClass] = (summary.error_classes[outcome.errorClass] || 0) + 1;
     })(recordId(due[i]));
   }
   return summary;
@@ -222,24 +236,24 @@ function runDueCleanup(nowMs, limit) {
 
   for (var i = 0; i < due.length; i++) {
     (function (stateId) {
+      var outcome = null;
       try {
         deps.runInTransaction(function (txDao) {
           var state = loadById(txDao, 'account_retention_state', stateId);
           if (Date.parse(String(state.get('cleanup_eligible_at'))) > nowMs) return;
-          if (!state.get('reminder_sent_at')) {
-            summary.not_notified++;
-            summary.error_classes.RETENTION_REMINDER_NOT_SENT = (summary.error_classes.RETENTION_REMINDER_NOT_SENT || 0) + 1;
+          if (!hasDateValue(state.get('reminder_sent_at'))) {
+            outcome = { status: 'not_notified' };
             return;
           }
           var user = loadById(txDao, 'users', String(state.get('user')));
           if (recordVerified(user) || hasBusinessRelationship(txDao, user)) {
             txDao.deleteRecord(state);
-            summary.protected++;
+            outcome = { status: 'protected' };
             return;
           }
           txDao.deleteRecord(state);
           txDao.deleteRecord(user);
-          summary.deleted++;
+          outcome = { status: 'deleted' };
         });
       } catch (_) {
         summary.failed++;
@@ -251,7 +265,16 @@ function runDueCleanup(nowMs, limit) {
             txDao.saveRecord(failedState);
           });
         } catch (_) {}
+        return;
       }
+      if (!outcome) return;
+      if (outcome.status === 'not_notified') {
+        summary.not_notified++;
+        summary.error_classes.RETENTION_REMINDER_NOT_SENT = (summary.error_classes.RETENTION_REMINDER_NOT_SENT || 0) + 1;
+        return;
+      }
+      if (outcome.status === 'protected') { summary.protected++; return; }
+      if (outcome.status === 'deleted') { summary.deleted++; }
     })(recordId(due[i]));
   }
   return summary;
