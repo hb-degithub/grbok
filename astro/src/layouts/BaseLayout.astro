@@ -103,6 +103,8 @@ if (showChrome) {
     {image && <meta property="og:image" content={new URL(image, Astro.url)} />}
 
     <link rel="sitemap" href="/sitemap-index.xml" />
+    {/* R4：RSS 自动发现。缺少这个 <link> 时阅读器/浏览器无法从任意页面订阅，只能手动粘贴 /feed.xml。 */}
+    <link rel="alternate" type="application/rss+xml" title="胡巴的博客 RSS" href="/feed.xml" />
 
     <script is:inline>
       (() => {

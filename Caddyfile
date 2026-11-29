@@ -213,6 +213,24 @@ http://img.hlydwz.com {
     redir /sitemap.xml /sitemap-index.xml 301
     redir /rss.xml /feed.xml 301
 
+    # R4（2026-11）：sitemap 与 RSS 由 Astro SSR 动态生成（PB 文章发布/撤稿实时反映；
+    # PB 故障时子地图与入口都返回 503，绝不发布 200 空地图）。
+    # 旧 SSG 时代残留的 dist/client/sitemap-*.xml 会命中下方 catch-all handle 里的
+    # @existing_file 被 file_server 直接返回（陈旧 URL 集合 + PB 故障也 200），
+    # 部署时 /srv 里也可能残留同名文件。Caddy 的 handle 按路径特异性排序，path 匹配器
+    # 的 handle 一定优先于 catch-all，因此这些入口永远走 SSR，静态残骸无法遮蔽。
+    # 注意：`handle` 只接受一个匹配器参数，多个路径必须写在命名 path 匹配器里
+    # （直接写 `handle /a /b` 会被 caddy validate 拒绝）。
+    # 上游（Astro）自带 Cache-Control：成功 60s，503 为 no-store，这里不改写。
+    @ssr_sitemap_and_feed path /sitemap-index.xml /sitemap-*.xml /feed.xml
+    handle @ssr_sitemap_and_feed {
+        reverse_proxy 10.255.0.1:4321 {
+            header_up X-Real-IP {client_ip}
+            header_up X-Forwarded-For {client_ip}
+            header_up Host {host}
+        }
+    }
+
     header {
         # X-Frame-Options / X-Content-Type-Options / Referrer-Policy 由 ESA 边缘层统一注入
         # （2026-08-31 起）：此前 Caddy 与 ESA 双层重复注入导致
