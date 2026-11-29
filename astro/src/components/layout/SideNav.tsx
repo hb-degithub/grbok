@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { SITE_CONFIG } from '../../config/site';
 import { useAuthStatus } from '../../hooks/useAuthStatus';
 import useBreakpoint from '../../hooks/useBreakpoint';
+import { EASE_OUT_EXPO, SPRING_DRAWER } from '../../lib/motion';
 
 interface SideNavProps {
   id?: string;
@@ -33,9 +34,7 @@ const moreNavItems = [
 const adminNavItem = { href: '/admin', label: '管理后台', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' };
 const loginNavItem = { href: '/login', label: '登录', icon: 'M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1' };
 
-const DRAWER_TRANSITION = { type: 'spring', damping: 28, stiffness: 260 } as const;
-
-const STAGGER_EASE = [0.16, 1, 0.3, 1] as const;
+const DRAWER_TRANSITION = SPRING_DRAWER;
 
 function getStaggerVariants(reduced: boolean) {
   if (reduced) {
@@ -53,11 +52,11 @@ function getStaggerVariants(reduced: boolean) {
   return {
     container: {
       hidden: { opacity: 0 },
-      visible: { opacity: 1, transition: { staggerChildren: 0.05, delayChildren: 0.1 } },
+      visible: { opacity: 1, transition: { staggerChildren: 0.03, delayChildren: 0.05 } },
     },
     item: {
-      hidden: { opacity: 0, x: -20 },
-      visible: { opacity: 1, x: 0, transition: { duration: 0.3, ease: STAGGER_EASE } },
+      hidden: { opacity: 0, x: -10 },
+      visible: { opacity: 1, x: 0, transition: { duration: 0.22, ease: EASE_OUT_EXPO } },
     },
   };
 }
@@ -165,7 +164,7 @@ export default function SideNav({ id, isOpen, onClose, currentPath }: SideNavPro
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.3, ease: 'easeInOut' }}
+            transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.2, ease: EASE_OUT_EXPO }}
             onClick={onClose}
             className="fixed inset-0 z-50 bg-black/40"
             aria-hidden="true"
@@ -177,13 +176,13 @@ export default function SideNav({ id, isOpen, onClose, currentPath }: SideNavPro
             role="dialog"
             aria-modal="true"
             aria-label="移动端侧边导航"
-            initial={{ x: '-100%' }}
+            initial={prefersReducedMotion ? { x: 0 } : { x: '-100%' }}
             animate={{ x: 0 }}
-            exit={{ x: '-100%' }}
-            transition={DRAWER_TRANSITION}
+            exit={prefersReducedMotion ? { x: 0 } : { x: '-100%' }}
+            transition={prefersReducedMotion ? { duration: 0 } : DRAWER_TRANSITION}
             onClick={handleDrawerClick}
             onKeyDown={handleDrawerKeyDown}
-            className="fixed inset-y-0 left-0 z-50 flex h-auto max-h-none w-[min(288px,88dvw)] max-w-[calc(100dvw-env(safe-area-inset-right))] flex-col overflow-hidden border-r border-[var(--sf-line)] bg-[var(--sf-canvas)] focus-ring"
+            className="fixed inset-y-0 left-0 z-50 flex h-auto max-h-none w-[min(288px,88dvw)] max-w-[calc(100dvw-env(safe-area-inset-right))] flex-col overflow-hidden border-r border-[var(--sf-line)] bg-[var(--sf-canvas)] will-change-transform focus-ring"
           >
             <div className="flex min-h-[56px] shrink-0 items-center justify-between gap-3 border-b border-[var(--sf-line)] px-3 py-2 pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-5">
               <a href="/" className="flex min-h-[40px] min-w-0 items-center gap-2.5">

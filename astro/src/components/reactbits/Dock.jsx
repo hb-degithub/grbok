@@ -1,5 +1,6 @@
 import { motion, useMotionValue, useSpring, useTransform, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Children, cloneElement, useEffect, useMemo, useRef, useState } from 'react';
+import { EASE_OUT_EXPO, SPRING_DOCK } from '../../lib/motion';
 
 import './Dock.css';
 
@@ -49,13 +50,13 @@ function DockItem({ children, className = '', href, onClick, mouseX, spring, dis
       aria-expanded={expanded}
       onKeyDown={handleKeyDown}
     >
-      {Children.map(children, child => cloneElement(child, { isHovered }))}
+      {Children.map(children, child => cloneElement(child, { isHovered, prefersReducedMotion }))}
     </Component>
   );
 }
 
 function DockLabel({ children, className = '', ...rest }) {
-  const { isHovered } = rest;
+  const { isHovered, prefersReducedMotion } = rest;
   const [isVisible, setIsVisible] = useState(false);
 
   useEffect(() => {
@@ -70,10 +71,10 @@ function DockLabel({ children, className = '', ...rest }) {
     <AnimatePresence>
       {isVisible && (
         <motion.div
-          initial={{ opacity: 0, y: 0 }}
-          animate={{ opacity: 1, y: 10 }}
-          exit={{ opacity: 0, y: 0 }}
-          transition={{ duration: 0.2 }}
+          initial={prefersReducedMotion ? { opacity: 1, y: 10, scale: 1 } : { opacity: 0, y: 4, scale: 0.96 }}
+          animate={{ opacity: 1, y: 10, scale: 1 }}
+          exit={prefersReducedMotion ? { opacity: 0, y: 10, scale: 1 } : { opacity: 0, y: 4, scale: 0.96 }}
+          transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.15, ease: EASE_OUT_EXPO }}
           className={`dock-label ${className}`}
           role="tooltip"
           style={{ x: '-50%' }}
@@ -92,7 +93,7 @@ function DockIcon({ children, className = '' }) {
 export default function Dock({
   items,
   className = '',
-  spring = { mass: 0.1, stiffness: 150, damping: 12 },
+  spring = SPRING_DOCK,
   magnification = 70,
   distance = 200,
   panelHeight = 68,

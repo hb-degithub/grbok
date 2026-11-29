@@ -85,10 +85,12 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .orbital-scene__spin {
+      will-change: transform;
       animation: orbital-drift 120s linear infinite;
     }
 
     .orbital-scene__beam {
+      will-change: opacity;
       animation: orbital-glow 18s ease-in-out infinite;
     }
   }

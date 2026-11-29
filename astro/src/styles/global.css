@@ -764,13 +764,13 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
    =========================== */
 
 @keyframes fadeInUp {
-  from { opacity: 0; transform: translateY(20px); }
+  from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
-.animate-fade-in-up { animation: fadeInUp 0.6s var(--ease-out-expo) forwards; }
-.animate-fade-in-up-delay-1 { animation: fadeInUp 0.6s var(--ease-out-expo) 0.1s forwards; opacity: 0; }
-.animate-fade-in-up-delay-2 { animation: fadeInUp 0.6s var(--ease-out-expo) 0.2s forwards; opacity: 0; }
+.animate-fade-in-up { animation: fadeInUp 0.38s var(--ease-out-expo) forwards; }
+.animate-fade-in-up-delay-1 { animation: fadeInUp 0.38s var(--ease-out-expo) 0.06s forwards; opacity: 0; }
+.animate-fade-in-up-delay-2 { animation: fadeInUp 0.38s var(--ease-out-expo) 0.12s forwards; opacity: 0; }
 
 /* ===========================
    Scrollbar
@@ -794,17 +794,17 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
    =========================== */
 
 @keyframes enter {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes enter-subtle {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
-.animate-enter { animation: enter 0.45s var(--ease-out-expo) forwards; }
-.animate-enter-subtle { animation: enter-subtle 0.3s var(--ease-out-expo) forwards; }
+@keyframes enter-subtle {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-enter { animation: enter 0.32s var(--ease-out-expo) forwards; }
+.animate-enter-subtle { animation: enter-subtle 0.24s var(--ease-out-expo) forwards; }
 
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
@@ -814,7 +814,11 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .animate-enter, .animate-enter-subtle, .animate-fade-in-up { opacity: 1; transform: none; }
+  .animate-enter,
+  .animate-enter-subtle,
+  .animate-fade-in-up,
+  .animate-fade-in-up-delay-1,
+  .animate-fade-in-up-delay-2 { opacity: 1; transform: none; }
   html, body { transition: none !important; }
 }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
+import { modalOverlayVariants, modalPanelVariants } from '../../lib/motion';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -111,54 +112,58 @@ export default function ConfirmDialog({ open, title, message, confirmLabel, canc
   }, [open]);
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/45 p-4"
-          onClick={onCancel}
-        >
+    <MotionConfig reducedMotion="user">
+      <AnimatePresence>
+        {open && (
           <motion.div
-            ref={dialogRef}
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby={titleId}
-            aria-describedby={descId}
-            tabIndex={-1}
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.95 }}
-            onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5"
+            variants={modalOverlayVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/45 p-4"
+            onClick={onCancel}
           >
-            <h3 id={titleId} className="break-words text-sm font-semibold leading-snug text-[var(--sf-ink)]">{title}</h3>
-            <p id={descId} className="mt-2 break-words text-sm leading-6 text-[var(--sf-ink-2)]">{message}</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={onCancel}
-                className="min-h-10 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-4 text-xs text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
-              >
-                {cancelLabel || '取消'}
-              </button>
-              <button
-                type="button"
-                onClick={onConfirm}
-                className={
-                  'min-h-10 rounded-[3px] px-4 text-xs font-medium text-[var(--sf-on-accent)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ' +
-                  (danger
-                    ? 'bg-[var(--sf-danger)] hover:opacity-90'
-                    : 'bg-[var(--sf-accent)] hover:bg-[var(--sf-accent-ink)]')
-                }
-              >
-                {confirmLabel || '确认'}
-              </button>
-            </div>
+            <motion.div
+              ref={dialogRef}
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby={titleId}
+              aria-describedby={descId}
+              tabIndex={-1}
+              variants={modalPanelVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-sm rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 will-change-transform"
+            >
+              <h3 id={titleId} className="break-words text-sm font-semibold leading-snug text-[var(--sf-ink)]">{title}</h3>
+              <p id={descId} className="mt-2 break-words text-sm leading-6 text-[var(--sf-ink-2)]">{message}</p>
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="min-h-10 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-4 text-xs text-[var(--sf-ink-2)] transition-colors hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                >
+                  {cancelLabel || '取消'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onConfirm}
+                  className={
+                    'min-h-10 rounded-[3px] px-4 text-xs font-medium text-[var(--sf-on-accent)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] ' +
+                    (danger
+                      ? 'bg-[var(--sf-danger)] hover:opacity-90'
+                      : 'bg-[var(--sf-accent)] hover:bg-[var(--sf-accent-ink)]')
+                  }
+                >
+                  {confirmLabel || '确认'}
+                </button>
+              </div>
+            </motion.div>
           </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+    </MotionConfig>
   );
 }

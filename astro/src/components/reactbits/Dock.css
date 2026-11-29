@@ -39,7 +39,15 @@
   color: var(--sf-ink-2);
   font: inherit;
   text-decoration: none;
-  transition: border-color 200ms ease, background-color 200ms ease, color 200ms ease;
+  transition:
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dock-item:active {
+  transform: scale(0.95);
 }
 
 .dock-item:hover {

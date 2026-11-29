@@ -65,47 +65,44 @@ const requiredRoleLabel: Record<AdminRole, string> = {
 
 <style is:global>
   @keyframes admin-rise {
-    from { opacity: 0; transform: translateY(10px); }
+    from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: translateY(0); }
   }
 
   /* 页面主体入场（topbar 除外，保持定位稳定） */
   .admin-shell main .mx-auto > :not(.admin-topbar) {
-    animation: admin-rise 0.4s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    animation: admin-rise 0.24s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
 
-  /* 表格行错峰入场（12 行封顶，避免长列表拖延） */
+  /* 表格行错峰入场（10 行封顶、总延迟 ≤140ms，保持操作响应利落） */
   .admin-shell table tbody tr {
-    animation: admin-rise 0.35s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    animation: admin-rise 0.22s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
-  .admin-shell table tbody tr:nth-child(1) { animation-delay: 30ms; }
-  .admin-shell table tbody tr:nth-child(2) { animation-delay: 60ms; }
-  .admin-shell table tbody tr:nth-child(3) { animation-delay: 90ms; }
-  .admin-shell table tbody tr:nth-child(4) { animation-delay: 120ms; }
-  .admin-shell table tbody tr:nth-child(5) { animation-delay: 150ms; }
-  .admin-shell table tbody tr:nth-child(6) { animation-delay: 180ms; }
-  .admin-shell table tbody tr:nth-child(7) { animation-delay: 210ms; }
-  .admin-shell table tbody tr:nth-child(8) { animation-delay: 240ms; }
-  .admin-shell table tbody tr:nth-child(9) { animation-delay: 270ms; }
-  .admin-shell table tbody tr:nth-child(10) { animation-delay: 300ms; }
-  .admin-shell table tbody tr:nth-child(11) { animation-delay: 330ms; }
-  .admin-shell table tbody tr:nth-child(n+12) { animation-delay: 360ms; }
+  .admin-shell table tbody tr:nth-child(1) { animation-delay: 14ms; }
+  .admin-shell table tbody tr:nth-child(2) { animation-delay: 28ms; }
+  .admin-shell table tbody tr:nth-child(3) { animation-delay: 42ms; }
+  .admin-shell table tbody tr:nth-child(4) { animation-delay: 56ms; }
+  .admin-shell table tbody tr:nth-child(5) { animation-delay: 70ms; }
+  .admin-shell table tbody tr:nth-child(6) { animation-delay: 84ms; }
+  .admin-shell table tbody tr:nth-child(7) { animation-delay: 98ms; }
+  .admin-shell table tbody tr:nth-child(8) { animation-delay: 112ms; }
+  .admin-shell table tbody tr:nth-child(9) { animation-delay: 126ms; }
+  .admin-shell table tbody tr:nth-child(n+10) { animation-delay: 140ms; }
 
   /* 侧边导航链接错峰入场 */
   .admin-shell aside nav .space-y-1 a {
-    animation: admin-rise 0.3s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    animation: admin-rise 0.2s cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
-  .admin-shell aside nav .space-y-1 a:nth-child(1) { animation-delay: 20ms; }
-  .admin-shell aside nav .space-y-1 a:nth-child(2) { animation-delay: 40ms; }
-  .admin-shell aside nav .space-y-1 a:nth-child(3) { animation-delay: 60ms; }
-  .admin-shell aside nav .space-y-1 a:nth-child(4) { animation-delay: 80ms; }
-  .admin-shell aside nav .space-y-1 a:nth-child(5) { animation-delay: 100ms; }
-  .admin-shell aside nav .space-y-1 a:nth-child(n+6) { animation-delay: 120ms; }
+  .admin-shell aside nav .space-y-1 a:nth-child(1) { animation-delay: 15ms; }
+  .admin-shell aside nav .space-y-1 a:nth-child(2) { animation-delay: 30ms; }
+  .admin-shell aside nav .space-y-1 a:nth-child(3) { animation-delay: 45ms; }
+  .admin-shell aside nav .space-y-1 a:nth-child(4) { animation-delay: 60ms; }
+  .admin-shell aside nav .space-y-1 a:nth-child(n+5) { animation-delay: 75ms; }
 
   /* 按钮统一 hover / 按压反馈 */
   .admin-shell button:not(:disabled) {
-    transition: transform 0.18s ease, background-color 0.18s ease, color 0.18s ease,
-      border-color 0.18s ease;
+    transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, color 0.15s ease,
+      border-color 0.15s ease;
   }
   .admin-shell button:not(:disabled):hover {
     transform: translateY(-1px);

@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
+import { EASE_OUT_EXPO, modalOverlayVariants } from '../../lib/motion';
 
 interface GalleryItem {
   id: string;
@@ -167,20 +168,22 @@ export default function GalleryLightbox({ items, urls, index, onClose, onNavigat
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <AnimatePresence>
-      {open && index !== null && (
-        <motion.div
-          ref={dialogRef}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/85 p-4"
-          onClick={onClose}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          tabIndex={-1}
-        >
+    <MotionConfig reducedMotion="user">
+      <AnimatePresence>
+        {open && index !== null && (
+          <motion.div
+            ref={dialogRef}
+            variants={modalOverlayVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/85 p-4"
+            onClick={onClose}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            tabIndex={-1}
+          >
           <h2 id={titleId} className="sr-only">
             {dialogTitle}
           </h2>
@@ -220,39 +223,42 @@ export default function GalleryLightbox({ items, urls, index, onClose, onNavigat
             </div>
           )}
 
-          <motion.figure
-            key={items[index].id}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="max-h-[90dvh] max-w-5xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* 当前图是交互焦点：不懒加载，但用 async 解码避免阻塞主线程 */}
-            <img
-              src={urls[index]}
-              alt={items[index].title || '相册图片'}
-              decoding="async"
-              fetchPriority="high"
-              className="max-h-[76dvh] w-auto max-w-full rounded-[3px] border border-white/15 object-contain"
-            />
-            <figcaption className="mt-3 flex items-baseline justify-between gap-4">
-              <span className="min-w-0">
-                {items[index].title && <span className="block truncate text-sm font-medium text-white">{items[index].title}</span>}
-                {items[index].description && <span className="mt-0.5 block truncate text-xs text-white/70">{items[index].description}</span>}
-              </span>
-              <span
-                className="shrink-0 font-mono text-caption uppercase tracking-[0.14em] text-white/60"
-                aria-live="polite"
-              >
-                {index + 1} / {items.length}
-              </span>
-            </figcaption>
-          </motion.figure>
-        </motion.div>
-      )}
-    </AnimatePresence>,
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.figure
+              key={items[index].id}
+              initial={{ opacity: 0, scale: 0.985 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.985 }}
+              transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+              className="max-h-[90dvh] max-w-5xl will-change-transform"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* 当前图是交互焦点：不懒加载，但用 async 解码避免阻塞主线程 */}
+              <img
+                src={urls[index]}
+                alt={items[index].title || '相册图片'}
+                decoding="async"
+                fetchPriority="high"
+                className="max-h-[76dvh] w-auto max-w-full rounded-[3px] border border-white/15 object-contain"
+              />
+              <figcaption className="mt-3 flex items-baseline justify-between gap-4">
+                <span className="min-w-0">
+                  {items[index].title && <span className="block truncate text-sm font-medium text-white">{items[index].title}</span>}
+                  {items[index].description && <span className="mt-0.5 block truncate text-xs text-white/70">{items[index].description}</span>}
+                </span>
+                <span
+                  className="shrink-0 font-mono text-caption uppercase tracking-[0.14em] text-white/60"
+                  aria-live="polite"
+                >
+                  {index + 1} / {items.length}
+                </span>
+              </figcaption>
+            </motion.figure>
+          </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </MotionConfig>,
     document.body
   );
 }
