@@ -20,8 +20,13 @@ var aiModeration = require('./ai_moderation.js');
 var MODERATION_LIMIT = 10;   // 每轮最多审核条数
 var REPLY_LIMIT = 5;         // 每轮最多生成回复条数
 var BACKLOG_HOURS = 72;      // 更早的历史评论只标记不生成，防 backlog 洪水
-var MAX_ANCESTOR_SCAN = 6;   // 父链最多向上 6 层
-var MAX_NESTING_DEPTH = 5;   // 评论自身深度 ≥5 时不再生成 AI 回复
+// 评论楼层深度策略的**唯一来源**（validate_comment.pb.js 通过 require 复用）：
+//   顶层评论 = 第 1 层；子评论深度 = 父评论深度 + 1；最深 MAX_NESTING_DEPTH 层。
+// 注意：不能把该常量放在 validate_comment.pb.js 的 IIFE 顶层——PB 0.22 的
+// onRecord*Request 回调在独立 runtime 里执行，读不到文件级 const，会抛
+// ReferenceError（2026-11-29 A3 实测，表现为所有回复 400）。因此两个入口都必须
+// 从本模块取常量与父链解析。
+var MAX_NESTING_DEPTH = 5;
 var REPLY_CONTENT_MAX = 500;
 var EXCERPT_MAX = 200;
 var REPLY_TEXT_MAX = 480;
@@ -184,8 +189,16 @@ function processOneReply(dao, cfg, comment, stats, cutoffMs) {
     return { outcome: 'skipped', reason: 'existing-ai-child' };
   }
 
-  // 3./4. 父链检查：AI↔AI 循环防护 + 嵌套深度
-  var scan = ancestorScan(dao, comment);
+  // 3./4. 父链检查：循环/断链 → 跳过；AI 父链防循环；嵌套深度
+  var scan = resolveCommentThread(dao, comment);
+  if (scan.cycle) {
+    markHandled(dao, comment, 'cycle');
+    return { outcome: 'skipped', reason: 'cycle' };
+  }
+  if (scan.missingId) {
+    markHandled(dao, comment, 'broken-chain');
+    return { outcome: 'skipped', reason: 'broken-chain' };
+  }
   if (scan.hasAi) {
     markHandled(dao, comment, 'ai-ancestor');
     return { outcome: 'skipped', reason: 'ai-ancestor' };
@@ -246,23 +259,58 @@ function hasAiChild(dao, commentId) {
   }
 }
 
-// 沿 parent_id 向上最多 MAX_ANCESTOR_SCAN 层，返回 { hasAi, depth }。
-// depth 为该评论自身的嵌套层级（顶层 = 1，与 validate_comment 的计数口径一致：
-// 沿父链逐层累加），因此 depth >= MAX_NESTING_DEPTH 时不再生成回复，
-// 避免 AI 回复本身把楼层推到超过 5 层的上限。
-function ancestorScan(dao, comment) {
-  var result = { hasAi: false, depth: 1 };
+// 解析评论自身的 parent_id 父链。**validate_comment.pb.js 与 worker 共用的唯一实现**：
+// 两处都必须用这里的 depth 口径，禁止各自再写一套逐层计数。
+//
+// 返回：
+//   depth     —— 该评论自身的楼层（顶层 = 1；第 N 层 = 父评论 N-1 层 + 1）。
+//                超过 MAX_NESTING_DEPTH 时收敛为 MAX_NESTING_DEPTH + 1（不再无限向上）。
+//   hasAi     —— 父链中出现 AI 评论（worker 防 AI↔AI 循环用；遇到即停止上溯）。
+//   cycle     —— 父链成环（含 parent_id 指向自身）；在深度上限内用 visited 集合检测，
+//                因此畸形数据不会造成无限循环。
+//   cycleId   —— 成环时重复出现的评论 id。
+//   missingId —— 父链中缺失的记录 id（硬删除/数据损坏），调用方按断链处理。
+//   truncated —— 父链比深度上限更深；depth 只保证 > MAX_NESTING_DEPTH。
+function resolveCommentThread(dao, comment) {
+  var result = { depth: 1, hasAi: false, cycle: false, cycleId: '', missingId: '', truncated: false };
+  if (!comment) return result;
+
+  // visited 以“已访问的评论 id”为键（含起点），任何重复出现的 id 都是环。
+  var visited = {};
+  var selfId = String(comment.id || '');
+  if (selfId) visited[selfId] = true;
+
   var currentId = String(comment.getString('parent_id') || '');
-  var guard = 0;
-  while (currentId && guard < MAX_ANCESTOR_SCAN) {
+  while (currentId) {
+    if (visited[currentId]) {
+      result.cycle = true;
+      result.cycleId = currentId;
+      return result;
+    }
+    // 已经超过楼层上限：只需证明“比上限更深”，无需继续读库，也不会无限循环。
+    if (result.depth > MAX_NESTING_DEPTH) {
+      result.truncated = true;
+      return result;
+    }
     var parent = findOrNull('comments', currentId);
-    if (!parent) break;
+    if (!parent) {
+      result.missingId = currentId;
+      return result;
+    }
+    visited[currentId] = true;
     result.depth++;
-    if (parent.getBool('is_ai')) { result.hasAi = true; break; }
+    if (parent.getBool('is_ai')) {
+      result.hasAi = true;
+      break;
+    }
     currentId = String(parent.getString('parent_id') || '');
-    guard++;
   }
   return result;
+}
+
+// 兼容旧内部名（历史上只有 worker 使用）：返回结构包含 resolveCommentThread 的全部字段。
+function ancestorScan(dao, comment) {
+  return resolveCommentThread(dao, comment);
 }
 
 function createReply(dao, cfg, comment, text) {
@@ -348,6 +396,9 @@ module.exports = {
   run: run,
   moderateOne: moderateOne,
   processOneReply: processOneReply,
+  // 评论楼层深度策略（validate_comment.pb.js 复用，唯一来源）
+  MAX_NESTING_DEPTH: MAX_NESTING_DEPTH,
+  resolveCommentThread: resolveCommentThread,
   _internal: {
     processModeration: processModeration,
     processReplies: processReplies,

@@ -1,5 +1,11 @@
 (function () {
-const MAX_NESTING_DEPTH = 5;
+// 评论楼层深度策略（顶层 = 第 1 层，最深 5 层）由 pb_hooks/lib/ai_comment_worker.js
+// 独占维护：validate_comment 与 AI worker 必须使用同一个常量与同一套父链解析。
+//
+// 不要在文件级声明 MAX_NESTING_DEPTH：PB 0.22 的 onRecord*Request 回调在独立
+// runtime 里执行，读不到本 IIFE 的文件级 const，会让每条回复都抛
+// ReferenceError → 400「Something went wrong」（2026-11-29 A3 实测）。
+// 同理，父链遍历也不要在这里再写第二套计数逻辑。
 
 onRecordBeforeCreateRequest((e) => {
   const sanitize = require(__hooks + '/lib/text_sanitize.js');
@@ -18,6 +24,16 @@ onRecordBeforeCreateRequest((e) => {
       data.retryAfter = new ValidationError('COMMENT_RETRY_AFTER', String(retryAfter));
     }
     return new ApiError(status, code, data);
+  };
+
+  // 业务规则拒绝：HTTP 400 + 稳定错误码 + 可读中文信息。
+  // 与 detailedError 的区别是 message 用可读文案（前端 response.message 直接展示），
+  // 错误码放在 data.code.code 供客户端/测试稳定匹配。
+  const businessError = (code, message) => {
+    const data = {
+      code: new ValidationError(code, message),
+    };
+    return new ApiError(400, message, data);
   };
 
   const boolSetting = (key, fallback) => {
@@ -190,21 +206,43 @@ onRecordBeforeCreateRequest((e) => {
   }
 
   if (parentId) {
+    // 单一来源：楼层上限 + 父链解析都从 AI worker 模块取（见文件顶部说明）。
+    // require 放在请求回调内：PB 0.22 的钩子回调在独立 runtime 执行，只有
+    // 回调内加载的模块引用才可靠。
+    const commentThread = require(__hooks + '/lib/ai_comment_worker.js');
+    const maxDepth = commentThread.MAX_NESTING_DEPTH;
+
     const parent = findRecord('comments', parentId);
-    if (!parent || parent.get('post_id') !== postId || parent.get('status') !== 'approved') {
-      throw new BadRequestError('Replies must target an approved comment on the same post.');
+    if (!parent) {
+      throw businessError('COMMENT_PARENT_NOT_FOUND', '要回复的评论不存在');
+    }
+    // 父评论必须属于同一篇文章：跨文章的 parent_id 会撕裂评论区与计数。
+    if (String(parent.get('post_id') || '') !== postId) {
+      throw businessError('COMMENT_PARENT_CROSS_POST', '只能回复同一篇文章下的评论');
+    }
+    // 软删除的评论仍保留 status=approved，必须单独看 deleted 标记。
+    if (parent.getBool('deleted')) {
+      throw businessError('COMMENT_PARENT_DELETED', '该评论已被删除，无法回复');
+    }
+    if (parent.get('status') === 'spam') {
+      throw businessError('COMMENT_PARENT_SPAM', '该评论已被标记为垃圾内容，无法回复');
+    }
+    if (parent.get('status') !== 'approved') {
+      throw businessError('COMMENT_PARENT_NOT_APPROVED', '只能回复已审核通过的评论');
     }
 
-    let depth = 1;
-    let ancestorId = parent.get('parent_id');
-    while (ancestorId) {
-      depth++;
-      if (depth > MAX_NESTING_DEPTH) break;
-      const ancestor = findRecord('comments', ancestorId);
-      ancestorId = ancestor ? ancestor.get('parent_id') : null;
+    // 父链在深度上限内遍历并检测环/断链，杜绝递归 parent_id 卡死。
+    const thread = commentThread.resolveCommentThread($app.dao(), parent);
+    if (thread.cycle) {
+      throw businessError('COMMENT_PARENT_CYCLE', '父评论链存在循环引用，无法回复');
     }
-    if (depth > MAX_NESTING_DEPTH) {
-      throw new BadRequestError('评论嵌套深度不能超过5层');
+    if (thread.missingId) {
+      throw businessError('COMMENT_PARENT_CHAIN_BROKEN', '父评论链不完整，无法回复');
+    }
+    // 子评论深度 = 父评论深度 + 1；超过上限即是第 6 层及更深。
+    const replyDepth = thread.depth + 1;
+    if (replyDepth > maxDepth) {
+      throw businessError('COMMENT_DEPTH_LIMIT', '评论嵌套深度不能超过' + maxDepth + '层');
     }
   }
 
