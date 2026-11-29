@@ -7,6 +7,7 @@ import { useAltchaGate } from '../../hooks/useAltchaGate';
 import { captchaErrorMessage } from '../../lib/captcha';
 import { RateLimiter } from '../../lib/security';
 import { authService } from '../../lib/services/authService';
+import { buildLoginRedirectUrl } from '../../lib/auth-redirect';
 import { requestVerification } from '../../lib/blog-auth-client';
 import type { CommentFormData } from '../../types/pocketbase';
 import type { CommentSubmitHandler } from '../../hooks/useComments';
@@ -95,6 +96,12 @@ export default function CommentForm({ postId, onSubmit, moderationEnabled = true
   });
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const authedUserRef = useRef(false);
+  // R5：登录入口带回跳（当前文章 + #comments）。SSR 先给裸 /login，水合后补参数。
+  const [loginHref, setLoginHref] = useState('/login');
+
+  useEffect(() => {
+    setLoginHref(buildLoginRedirectUrl(typeof window === 'undefined' ? null : window.location, '#comments'));
+  }, []);
 
   useEffect(() => {
     const syncAuth = () => {
@@ -414,7 +421,7 @@ export default function CommentForm({ postId, onSubmit, moderationEnabled = true
                 </span>
                 {authRequired && (
                   <a
-                    href="/login"
+                    href={loginHref}
                     className="focus-ring inline-flex min-h-9 items-center rounded-[3px] border border-[var(--sf-line-control)] px-3 py-1 font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-2)] no-underline transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
                   >
                     去登录

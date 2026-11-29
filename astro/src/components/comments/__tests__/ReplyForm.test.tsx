@@ -38,6 +38,10 @@ vi.mock('../../../lib/services/authService', () => ({ authService: auth }));
 
 import ReplyForm from '../ReplyForm';
 
+/** 回复登录入口必须带回跳：文章位置 + 评论区锚点（R5）。 */
+const POST_LOCATION = '/posts/comment-fixture';
+const COMMENT_LOGIN_HREF = `/login?redirect=${encodeURIComponent(`${POST_LOCATION}#comments`)}`;
+
 const liveRegion = () => screen.getByRole('status');
 const liveText = () => liveRegion().textContent ?? '';
 const alertText = () => screen.queryAllByRole('alert').map((el) => el.textContent ?? '').join(' | ');
@@ -56,19 +60,21 @@ beforeEach(() => {
   auth.isAuthenticated.mockReturnValue(true);
   auth.getCurrentUser.mockReturnValue({ id: 'u1', name: '读者', email: 'reader@example.com' });
   cleanup();
+  // 详情页地址：回复入口同样带回跳（R5）。
+  window.history.replaceState(null, '', POST_LOCATION);
 });
 
 afterEach(cleanup);
 
 describe('ReplyForm · 登录门禁', () => {
-  it('未登录不渲染 textarea，显示「登录后可回复」与 /login 入口', () => {
+  it('未登录不渲染 textarea，显示「登录后可回复」与带 redirect 的 /login 入口', () => {
     loginAsGuest();
     render(<ReplyForm isOpen onClose={vi.fn()} onSubmit={vi.fn()} parentId="c1" />);
 
     expect(screen.getByText('登录后可回复')).toBeTruthy();
     expect(screen.queryByLabelText('回复内容')).toBeNull();
     expect(screen.queryByRole('button', { name: '发送回复' })).toBeNull();
-    expect(screen.getByRole('link', { name: '去登录' }).getAttribute('href')).toBe('/login');
+    expect(screen.getByRole('link', { name: '去登录' }).getAttribute('href')).toBe(COMMENT_LOGIN_HREF);
   });
 
   it('未登录时不触发提交', () => {
@@ -205,7 +211,7 @@ describe('ReplyForm · 提交反馈', () => {
     expect(screen.getByLabelText('回复内容').getAttribute('aria-invalid')).toBe('true');
   });
 
-  it('服务端要求登录时提示「请先登录」并给出 /login 入口', async () => {
+  it('服务端要求登录时提示「请先登录」并给出带 redirect 的 /login 入口', async () => {
     const onSubmit = vi.fn().mockResolvedValue({ success: false, error: 'Only registered users', authRequired: true });
     render(<ReplyForm isOpen onClose={vi.fn()} onSubmit={onSubmit} parentId="c1" />);
 
@@ -213,7 +219,7 @@ describe('ReplyForm · 提交反馈', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送回复' }));
 
     await waitFor(() => expect(alertText()).toContain('请先登录后再回复'));
-    expect(screen.getByRole('link', { name: '去登录' }).getAttribute('href')).toBe('/login');
+    expect(screen.getByRole('link', { name: '去登录' }).getAttribute('href')).toBe(COMMENT_LOGIN_HREF);
   });
 
   it('提交中取消：迟到的结果不会在下一次展开时残留', async () => {

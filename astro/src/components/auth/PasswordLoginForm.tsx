@@ -19,9 +19,9 @@ import {
   withAuthRequestHeaders,
 } from '../../lib/security';
 import { authService } from '../../lib/services/authService';
+import { readLoginRedirectParam, resolveSafePostLoginRedirect } from '../../lib/auth-redirect';
 
 const loginLimiter = new RateLimiter(5, 1 / 12);
-const adminRoles = new Set(['author', 'admin', 'super_admin']);
 // 强制 TOTP 二次验证的角色：仅 admin / super_admin；author 登录后直接进入后台
 const totpEnforcedRoles = new Set(['admin', 'super_admin']);
 
@@ -44,10 +44,6 @@ const itemVariants: Variants = {
   hidden: { opacity: 0, y: 12 },
   visible: { opacity: 1, y: 0, transition: { duration: 0.4, ease: [0.16, 1, 0.3, 1] } },
 };
-
-function getPostLoginRedirect(role: unknown) {
-  return typeof role === 'string' && adminRoles.has(role) ? '/admin' : '/';
-}
 
 function getErrorResponse(error: unknown): Record<string, unknown> {
   if (!error || typeof error !== 'object') return {};
@@ -87,15 +83,23 @@ export default function PasswordLoginForm() {
   const [errorMessage, setErrorMessage] = useState('');
   const [errorCode, setErrorCode] = useState('');
   const [success, setSuccess] = useState(false);
-  // 登录响应的真实角色：决定成功后跳 /admin 还是 /，不能在跳转时假定为 undefined。
+  // 登录响应的真实角色：决定成功后跳 /admin 还是回原文章，不能在跳转时假定为 undefined。
   const [postLoginRole, setPostLoginRole] = useState<string | null>(null);
+  // 登录页 URL 上的原始 redirect：未信任，必须交给纯函数校验后才能导航。
+  // 初始为空串 = 直接访问 /login，保持既有默认落点；挂载后再读地址栏，避免 SSR/水合不一致。
+  const [rawRedirect, setRawRedirect] = useState('');
   const { login } = useAuth();
 
   useEffect(() => {
+    setRawRedirect(readLoginRedirectParam(typeof window === 'undefined' ? null : window.location));
+  }, []);
+
+  useEffect(() => {
     if (!success) return;
-    const timer = setTimeout(() => { window.location.href = getPostLoginRedirect(postLoginRole); }, 500);
+    const target = resolveSafePostLoginRedirect(rawRedirect, postLoginRole);
+    const timer = setTimeout(() => { window.location.href = target; }, 500);
     return () => clearTimeout(timer);
-  }, [success, postLoginRole]);
+  }, [success, postLoginRole, rawRedirect]);
 
   const failWithCooldown = (key: string, fallbackSeconds = 30 * 60) => {
     const seconds = setAuthLock(key, fallbackSeconds);

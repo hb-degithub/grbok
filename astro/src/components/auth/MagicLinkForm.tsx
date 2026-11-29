@@ -7,15 +7,10 @@ import Input from '../ui/Input';
 import FormStatus from './FormStatus';
 import AltchaField from './AltchaField';
 import { captchaErrorMessage } from '../../lib/captcha';
+import { readLoginRedirectParam, resolveSafePostLoginRedirect } from '../../lib/auth-redirect';
 
 type OTPStatus = 'idle' | 'requesting' | 'verifying' | 'error';
 type OTPStep = 'email' | 'code';
-
-const adminRoles = new Set(['author', 'admin', 'super_admin']);
-
-function getPostLoginRedirect(role: unknown) {
-  return typeof role === 'string' && adminRoles.has(role) ? '/admin' : '/';
-}
 
 export default function MagicLinkForm() {
   const [email, setEmail] = useState('');
@@ -27,7 +22,13 @@ export default function MagicLinkForm() {
   const [formError, setFormError] = useState('');
   const [success, setSuccess] = useState(false);
   const [successRedirect, setSuccessRedirect] = useState('/');
+  // 与 PasswordLoginForm 共用同一份解析：原始 redirect 不信任，登录成功后才校验。
+  const [rawRedirect, setRawRedirect] = useState('');
   const { requestOTP, authWithOTP } = usePocketBase();
+
+  useEffect(() => {
+    setRawRedirect(readLoginRedirectParam(typeof window === 'undefined' ? null : window.location));
+  }, []);
   // ALTCHA 人机验证：只拦截「发送验证码」这类会触发邮件的动作，
   // 校验验证码（authWithOTP）不发邮件，不被人机验证阻塞。
   const captcha = useAltchaGate();
@@ -121,7 +122,7 @@ export default function MagicLinkForm() {
     const { success: authSuccess, data, error } = await authWithOTP(otpId, normalizedCode);
 
     if (authSuccess) {
-      setSuccessRedirect(getPostLoginRedirect(data?.record?.role));
+      setSuccessRedirect(resolveSafePostLoginRedirect(rawRedirect, data?.record?.role));
       setSuccess(true);
       return;
     }
