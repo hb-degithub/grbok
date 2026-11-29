@@ -37,6 +37,9 @@ export type GeoObservatoryStatus = 'ready' | 'empty' | 'unavailable' | 'error';
 export interface GeoObservatoryProps {
   countries?: ReadonlyArray<GeoObservatoryCountry> | null;
   /** 服务端因样本过小而省略的国家 / 地区数量；只用于提示存在，不展示数字。 */
+  /** 是否存在样本过小的国家/地区（公开接口布尔字段，防跨窗口差分）。 */
+  hasSmallCountries?: boolean;
+  /** 兼容旧调用与管理端视角：>0 时提示存在小样本国家，不展示精确个数。 */
   smallCountryCount?: number;
   status?: GeoObservatoryStatus | string;
   /** 管理员可从选中地区进入详情；公开视图没有入口。 */
@@ -118,6 +121,7 @@ const controlClass =
 
 export default function GeoObservatory({
   countries,
+  hasSmallCountries,
   smallCountryCount = 0,
   status = 'ready',
   canDrilldown = false,
@@ -193,7 +197,7 @@ export default function GeoObservatory({
               地图仅绘制可定位区域，其余国家 / 地区仍计入排行。
             </p>
           ) : null}
-          {smallCountryCount > 0 ? (
+          {(hasSmallCountries ?? smallCountryCount > 0) ? (
             <p data-testid="geo-small-note" className="mt-1 text-xs leading-relaxed text-[var(--sf-ink-3)]">
               另有样本过小的国家 / 地区未在此展示，不公开任何计数。
             </p>

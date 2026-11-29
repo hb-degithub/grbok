@@ -101,3 +101,88 @@ onRecordBeforeCreateRequest(function (e) {
   }
   if (typeof e.next === 'function') e.next();
 }, 'guestbook_messages');
+
+// 2026-11-29 #49 修复：PocketBase listRule/viewRule 仅作行级过滤，不做字段级投影；
+// 对非管理员的 guestbook_messages 列表/单条读取彻底剥离 ai_moderated/ai_verdict/ai_reason，
+// 防止未来启用留言 AI 审核后将内部审核理由与结论泄露给匿名访客。
+onRecordsListRequest(function (e) {
+  try {
+    if (!e || !e.collection || e.collection.name !== 'guestbook_messages') return;
+    var isAdmin = false;
+    try {
+      var reqInfo = typeof $apis !== 'undefined' && e.httpContext ? $apis.requestInfo(e.httpContext) : null;
+      if (reqInfo && reqInfo.admin) {
+        isAdmin = true;
+      } else {
+        var authed = (reqInfo && (reqInfo.auth || reqInfo.authRecord)) || null;
+        if (authed) {
+          var role = String(authed.get('role') || '').trim();
+          isAdmin = role === 'admin' || role === 'super_admin';
+        }
+      }
+    } catch (_) {}
+    if (isAdmin) return;
+
+    var records = e.records || [];
+    var strippedItems = [];
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      if (!rec) continue;
+      try {
+        rec.set('ai_moderated', false);
+        rec.set('ai_verdict', '');
+        rec.set('ai_reason', '');
+      } catch (_) {}
+      if (typeof rec.publicExport === 'function') {
+        var exported = rec.publicExport();
+        delete exported.ai_moderated;
+        delete exported.ai_verdict;
+        delete exported.ai_reason;
+        strippedItems.push(exported);
+      }
+    }
+    if (e.result && strippedItems.length === records.length) {
+      e.result.items = strippedItems;
+    }
+  } catch (err) {
+    console.error('[guestbook] strip ai fields on list failed', err);
+  }
+}, 'guestbook_messages');
+
+onRecordViewRequest(function (e) {
+  try {
+    if (!e || !e.collection || e.collection.name !== 'guestbook_messages' || !e.record) return;
+    var isAdmin = false;
+    try {
+      var reqInfo = typeof $apis !== 'undefined' && e.httpContext ? $apis.requestInfo(e.httpContext) : null;
+      if (reqInfo && reqInfo.admin) {
+        isAdmin = true;
+      } else {
+        var authed = (reqInfo && (reqInfo.auth || reqInfo.authRecord)) || null;
+        if (authed) {
+          var role = String(authed.get('role') || '').trim();
+          isAdmin = role === 'admin' || role === 'super_admin';
+        }
+      }
+    } catch (_) {}
+    if (isAdmin) return;
+
+    try {
+      e.record.set('ai_moderated', false);
+      e.record.set('ai_verdict', '');
+      e.record.set('ai_reason', '');
+    } catch (_) {}
+    if (typeof e.record.publicExport === 'function' && e.httpContext && typeof e.httpContext.json === 'function') {
+      var exported = e.record.publicExport();
+      delete exported.ai_moderated;
+      delete exported.ai_verdict;
+      delete exported.ai_reason;
+      e.httpContext.json(200, exported);
+      if (typeof hook !== 'undefined' && hook && hook.StopPropagation) {
+        return hook.StopPropagation;
+      }
+    }
+  } catch (err) {
+    console.error('[guestbook] strip ai fields on view failed', err);
+  }
+}, 'guestbook_messages');

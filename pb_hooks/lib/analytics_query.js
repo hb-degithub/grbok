@@ -1516,13 +1516,18 @@ function buildPayload(query, plan, kind, scope) {
     // 上一周期逐日序列：与 series 同形、等长、同源；不可用时恒为 []（绝不伪造 0）。
     previousSeries: [],
     countries: [],
-    smallCountryCount: 0,
+    // 2026-11-29 #51 修复：公开匿名响应禁止携带可跨窗口差分的小样本国家精确计数；
+    // 公开视角仅返回布尔 hasSmallCountries，精确 smallCountryCount 仅限非公开（admin/author）视角。
+    hasSmallCountries: false,
     geo: { status: 'empty' },
     availability: { views: true, interactions: true, geo: false },
     topPosts: [],
     topReferrers: [],
     topDevices: scope === 'public' ? null : [],
   };
+  if (scope !== 'public') {
+    payload.smallCountryCount = 0;
+  }
   if (kind !== 'overview') {
     payload.items = [];
     payload.pagination = paginate(0, query.page, query.limit);
@@ -1581,10 +1586,16 @@ function buildPayload(query, plan, kind, scope) {
     });
     var countries = publicCountryLevels(countryRanking.items);
     payload.countries = countries.countries;
-    payload.smallCountryCount = countries.smallCountryCount;
+    payload.hasSmallCountries = countries.smallCountryCount > 0;
+    if (scope !== 'public') {
+      payload.smallCountryCount = countries.smallCountryCount;
+    }
   } catch (_) {
     payload.countries = [];
-    payload.smallCountryCount = 0;
+    payload.hasSmallCountries = false;
+    if (scope !== 'public') {
+      payload.smallCountryCount = 0;
+    }
   }
 
   // 对象下钻（drilldown / export）与 overview 排行使用同一来源矩阵。

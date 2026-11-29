@@ -215,7 +215,10 @@ export interface AnalyticsOverview {
    */
   previousSeries?: AnalyticsSeriesPoint[] | null;
   countries: AnalyticsCountryLevel[];
-  smallCountryCount: number;
+  /** 是否存在低于展示门槛的小样本国家/地区（公开视角只给布尔值，防跨窗口差分）。 */
+  hasSmallCountries?: boolean;
+  /** 仅管理端视角返回的精确小样本国家计数；公开视角不再下发。 */
+  smallCountryCount?: number;
   geo: AnalyticsGeoStatus;
   availability: AnalyticsAvailability;
   topPosts: AnalyticsPostRankingItem[];

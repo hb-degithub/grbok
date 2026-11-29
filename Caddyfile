@@ -389,12 +389,10 @@ http://img.hlydwz.com {
 
     handle /api/* {
         header X-Robots-Tag "noindex, nofollow, noarchive"
-        # API 响应永不缓存：CDN（ESA）曾缓存过 /api/blog-admin/* 的 403，
-        # 导致后续请求命中陈旧响应、绕过源站鉴权状态。
-        header Cache-Control "no-store"
 
         @preflight method OPTIONS
         handle @preflight {
+            header Cache-Control "no-store"
             header Access-Control-Allow-Origin "https://hlydwz.com"
             header Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
             header Access-Control-Allow-Headers "Content-Type, Authorization, X-Admin-Step-Up, X-Admin-Session, X-Browser-Fingerprint, X-Admin-Recovery-Code"
@@ -418,6 +416,9 @@ http://img.hlydwz.com {
             header_up -Ali-Geo-Region
             header_up -Ali-Geo-City
 
+            # 2026-11-29 #50 修复：使用 header_down 覆盖（而非前置 header 追加）上游
+            # Cache-Control，避免 /api/post-engagement 等路由下发两条冲突的 Cache-Control。
+            header_down Cache-Control "no-store"
             header_down Access-Control-Allow-Origin "https://hlydwz.com"
             header_down Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
             header_down Access-Control-Allow-Headers "Content-Type, Authorization, X-Admin-Step-Up, X-Admin-Session, X-Browser-Fingerprint, X-Admin-Recovery-Code"

@@ -1608,7 +1608,8 @@ async function runAnalyticsApiFlow(pb) {
     JSON.stringify(overview30.countries) === JSON.stringify(e30.countries),
     `30d countries=${JSON.stringify(overview30.countries)}, expected ${JSON.stringify(e30.countries)}`,
   );
-  assert(overview30.smallCountryCount === e30.smallCountryCount, `smallCountryCount=${overview30.smallCountryCount}, expected ${e30.smallCountryCount}`);
+  assert(overview30.smallCountryCount === undefined, `public 30d overview must not expose smallCountryCount (got ${overview30.smallCountryCount})`);
+  assert(overview30.hasSmallCountries === (e30.smallCountryCount > 0), `30d hasSmallCountries=${overview30.hasSmallCountries}, expected ${e30.smallCountryCount > 0}`);
   assert(overview30.topDevices === null, 'anonymous overview must not expose the device distribution');
   assert(Array.isArray(overview30.topPosts) && overview30.topPosts.length > 0, '30d topPosts is empty');
   assert(overview30.topPosts[0].key === e30.topPostKey, `30d topPosts[0].key=${overview30.topPosts[0].key}, expected ${e30.topPostKey}`);
@@ -1691,7 +1692,8 @@ async function runAnalyticsApiFlow(pb) {
     JSON.stringify(overview90.countries) === JSON.stringify(e90.countries),
     `90d countries=${JSON.stringify(overview90.countries)}, expected ${JSON.stringify(e90.countries)}`,
   );
-  assert(overview90.smallCountryCount === e90.smallCountryCount, `90d smallCountryCount=${overview90.smallCountryCount}`);
+  assert(overview90.smallCountryCount === undefined, `public 90d overview must not expose smallCountryCount (got ${overview90.smallCountryCount})`);
+  assert(overview90.hasSmallCountries === (e90.smallCountryCount > 0), `90d hasSmallCountries=${overview90.hasSmallCountries}`);
   // 90d 的上周期必然越过 raw 保留边界：不能给出任何伪上一周期。
   assert(Array.isArray(overview90.previousSeries) && overview90.previousSeries.length === 0, `90d previousSeries=${JSON.stringify(overview90.previousSeries)} (must be empty)`);
   assert(overview90.compare.reason === 'RANGE_90D_NOT_COMPARABLE', `90d compare reason=${overview90.compare.reason}`);
@@ -1717,7 +1719,8 @@ async function runAnalyticsApiFlow(pb) {
     JSON.stringify(overview1y.countries) === JSON.stringify(e1y.countries),
     `1y countries=${JSON.stringify(overview1y.countries)}, expected ${JSON.stringify(e1y.countries)}`,
   );
-  assert(overview1y.smallCountryCount === e1y.smallCountryCount, `1y smallCountryCount=${overview1y.smallCountryCount}`);
+  assert(overview1y.smallCountryCount === undefined, `public 1y overview must not expose smallCountryCount (got ${overview1y.smallCountryCount})`);
+  assert(overview1y.hasSmallCountries === (e1y.smallCountryCount > 0), `1y hasSmallCountries=${overview1y.hasSmallCountries}`);
   assert(overview1y.topPosts[0].key === posts.p1, `1y topPosts[0].key=${overview1y.topPosts[0].key}`);
   assert(overview1y.topPosts[0].views === e1y.topPostViews, `1y topPosts[0].views=${overview1y.topPosts[0].views}, expected ${e1y.topPostViews}`);
   let monthlySum = 0;

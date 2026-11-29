@@ -149,6 +149,31 @@ describe('B9 留言审核字段（真实 PB 0.22.48）', () => {
       `/api/collections/guestbook_messages/records/${encodeURIComponent(created.id)}`,
     );
     assert.equal(anonymous.status, 200, 'approve 后必须可匿名读取');
+    // #49 回归：匿名单条与列表视图绝不得暴露 ai_moderated / ai_verdict / ai_reason
+    assert.equal('ai_moderated' in anonymous.json, false, '匿名详情不得暴露 ai_moderated');
+    assert.equal('ai_verdict' in anonymous.json, false, '匿名详情不得暴露 ai_verdict');
+    assert.equal('ai_reason' in anonymous.json, false, '匿名详情不得暴露 ai_reason');
+
+    const anonymousList = await h.request(
+      'GET',
+      `/api/collections/guestbook_messages/records?filter=${encodeURIComponent(`id = "${created.id}"`)}`,
+    );
+    assert.equal(anonymousList.status, 200, anonymousList.text);
+    assert.equal(anonymousList.json.items.length, 1);
+    assert.equal('ai_moderated' in anonymousList.json.items[0], false, '匿名列表不得暴露 ai_moderated');
+    assert.equal('ai_verdict' in anonymousList.json.items[0], false, '匿名列表不得暴露 ai_verdict');
+    assert.equal('ai_reason' in anonymousList.json.items[0], false, '匿名列表不得暴露 ai_reason');
+
+    // 管理员视角仍需看到完整 AI 审核字段
+    const adminList = await h.request(
+      'GET',
+      `/api/collections/guestbook_messages/records?filter=${encodeURIComponent(`id = "${created.id}"`)}`,
+      { token: h.users.superAdmin.token },
+    );
+    assert.equal(adminList.status, 200, adminList.text);
+    assert.equal(adminList.json.items[0].ai_moderated, true);
+    assert.equal(adminList.json.items[0].ai_verdict, 'approve');
+    assert.equal(adminList.json.items[0].ai_reason, '正常交流');
   });
 
   test('管理员审核入口写入真实 spam 结论并隐藏留言', async () => {

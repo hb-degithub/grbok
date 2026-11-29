@@ -612,6 +612,7 @@ function PublicObservatory() {
       ) : (
         <GeoObservatory
           countries={overview?.countries ?? []}
+          hasSmallCountries={overview?.hasSmallCountries ?? ((overview?.smallCountryCount ?? 0) > 0)}
           smallCountryCount={overview?.smallCountryCount ?? 0}
           status={geoStatus}
           onRetry={retryOverview}
