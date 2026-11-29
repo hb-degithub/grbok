@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import { useComments } from '../../hooks/useComments';
 import type { CommentSubmitHandler } from '../../hooks/useComments';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
@@ -269,7 +269,8 @@ export default function CommentSection({ postId }: CommentSectionProps) {
   }
 
   return (
-    <section className="space-y-6">
+    <MotionConfig reducedMotion="user">
+      <section className="space-y-6">
       {/* 评论区标题 */}
       <SectionHeading>
         <span
@@ -331,5 +332,6 @@ export default function CommentSection({ postId }: CommentSectionProps) {
         )}
       </AnimatePresence>
     </section>
+    </MotionConfig>
   );
 }

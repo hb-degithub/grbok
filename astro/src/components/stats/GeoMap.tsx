@@ -253,7 +253,7 @@ function GeoMap({ worldData, chinaData, maxViews }: GeoMapProps) {
                 fillOpacity={getRegionOpacity(regionId, mode)}
                 stroke={isHovered ? 'var(--sf-accent)' : 'var(--sf-line)'}
                 strokeWidth={isHovered ? 2 : 0.5}
-                className="cursor-pointer transition-all duration-150"
+                className="cursor-pointer transition-colors duration-150"
                 style={{
                   filter: isHovered ? 'brightness(1.1)' : undefined,
                 }}

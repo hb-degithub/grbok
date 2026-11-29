@@ -320,11 +320,11 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
 
 <style is:global>
   /* 正文滚动揭示：默认完全可见，禁用 JS 时正文照常可读。
-     只有脚本给容器加上 .is-reveal-ready 之后，才进入「隐藏 → 揭示」流程； */
+     只有脚本给容器加上 .is-reveal-ready 之后，才对视口之下的段落启用轻柔揭示； */
   .reveal-content.is-reveal-ready > div > * {
     opacity: 0;
-    transform: translateY(10px);
-    transition: opacity 0.45s ease, transform 0.45s ease;
+    transform: translateY(6px);
+    transition: opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   }
   .reveal-content.is-reveal-ready > div > *.revealed {
     opacity: 1;
@@ -390,7 +390,7 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
     background: var(--sf-accent);
     transform: scaleY(0);
     transform-origin: top;
-    transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 0.32s cubic-bezier(0.16, 1, 0.3, 1);
   }
   .reveal-content h2.revealed::before {
     transform: scaleY(1);
@@ -471,22 +471,37 @@ const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {},
       children.forEach((child) => child.classList.add('revealed'));
     } else {
       try {
-        // threshold 用 0：超长代码块/列表的高度可能远超视口，用比例阈值会永不触发。
-        const observer = new IntersectionObserver((entries) => {
-          for (const entry of entries) {
-            if (entry.isIntersecting) {
-              const el = entry.target as HTMLElement;
-              const idx = children.indexOf(el);
-              el.style.transitionDelay = `${Math.min(idx * 40, 400)}ms`;
-              el.classList.add('revealed');
-              observer.unobserve(el);
-            }
+        // 先把首屏内及已滚过的段落标记为已揭示，避免首屏或锚点回跳时正文闪白/不可见。
+        const viewportCutoff = window.innerHeight + 60;
+        const pending: HTMLElement[] = [];
+        for (const child of children) {
+          if (child.getBoundingClientRect().top <= viewportCutoff) {
+            child.classList.add('revealed');
+          } else {
+            pending.push(child);
           }
-        }, { rootMargin: '0px 0px -40px 0px', threshold: 0 });
-        // observer 构建成功后才解锁隐藏样式：构造失败时正文保持默认可见，
-        // 不会出现「已 opacity:0 且永不揭示」的死路。
-        revealRoot.classList.add('is-reveal-ready');
-        children.forEach((child) => observer.observe(child));
+        }
+
+        if (pending.length > 0) {
+          // threshold 用 0 + 正向底边距预触发：快滚或长代码块也能提前进入揭示，不留空白洞。
+          // 延迟按“本批次新进入视口序号”计算（≤96ms），修复旧版按全篇 idx 累加 400ms 拖延的问题。
+          const observer = new IntersectionObserver((entries) => {
+            let batchIndex = 0;
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                const el = entry.target as HTMLElement;
+                el.style.transitionDelay = `${Math.min(batchIndex * 24, 96)}ms`;
+                batchIndex += 1;
+                el.classList.add('revealed');
+                observer.unobserve(el);
+              }
+            }
+          }, { rootMargin: '80px 0px 40px 0px', threshold: 0 });
+          // observer 构建成功后才解锁隐藏样式：构造失败时正文保持默认可见，
+          // 不会出现「已 opacity:0 且永不揭示」的死路。
+          revealRoot.classList.add('is-reveal-ready');
+          pending.forEach((child) => observer.observe(child));
+        }
       } catch {
         // 极端环境（老浏览器/扩展破坏 IO）下退回「全部直接显示」，不让正文消失。
         children.forEach((child) => child.classList.add('revealed'));

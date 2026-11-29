@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion, MotionConfig } from 'framer-motion';
-import { EASE_OUT_EXPO, fadeUp, staggerContainer } from '../../lib/motion';
+import { EASE_OUT_EXPO, SPRING_CRISP, fadeUp, staggerContainer } from '../../lib/motion';
 
 const NAV_ITEMS = [
   { id: 'top', href: '/', label: '首页', num: '01' },
@@ -42,8 +42,8 @@ export default function HomeSideNav() {
   return (
     <MotionConfig reducedMotion="user">
       <motion.nav
-        variants={staggerContainer(0.06, 0.1)}
-        initial="hidden"
+        variants={staggerContainer(0.05, 0)}
+        initial={false}
         animate="visible"
         aria-label="分区导航"
         className="grid gap-2 text-sm"
@@ -57,7 +57,7 @@ export default function HomeSideNav() {
               href={item.href}
               whileHover={{ x: 4 }}
               whileTap={{ scale: 0.98 }}
-              transition={{ type: 'spring', stiffness: 400, damping: 25 }}
+              transition={SPRING_CRISP}
               className={`group relative flex items-center justify-between rounded-[2px] px-3 py-3 font-semibold no-underline transition-colors ${
                 isActive
                   ? 'text-[var(--sf-on-accent)]'
