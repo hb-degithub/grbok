@@ -5,6 +5,7 @@ import { runAfterAdminCredentialRevoked } from '../lib/admin-auth-lifecycle';
 import { clearAdminStepUp } from '../lib/admin-step-up';
 import { registerReader as registerReaderRequest, requestReaderOtp, requestVerification as requestVerificationRequest, verifyReaderOtp } from '../lib/blog-auth-client';
 import { authService } from '../lib/services/authService';
+import { toFeedItem, type PostFeedItem } from '../lib/posts-feed';
 import type { Post, ReaderRegisterData } from '../types/pocketbase';
 
 /**
@@ -97,8 +98,28 @@ export function usePocketBase() {
   };
 }
 
+/**
+ * 列表取数的字段投影（B14）：只取卡片真正渲染的字段。
+ *
+ * - `id,title,slug,excerpt,cover,published_at` —— 标题、链接、摘要、封面、日期；
+ * - `status` —— 列表标识（当前恒为 `published`，过滤之外仍保留，便于排查越权记录）；
+ * - `content` —— **只为量阅读时长**：既有口径是 JS 字符串 `.length / 300` 向上取整、
+ *   最少 1 分钟（中文 1、emoji 2 个码元），PocketBase 的 `fields` 又不能返回长度，
+ *   不取正文就无法在不改变显示的前提下算分钟数。取回后立即由 `toFeedItem`
+ *   剥成 `contentLength`，正文不会进入组件状态 / 岛屿 props / 首份 HTML。
+ *
+ * 故意不取的字段：`views`、`seo_*`、`is_pinned`、`created/updated` 等卡片不显示的大字段；
+ * 也不展开作者（`expand=author`）—— `users` 的 viewRule 只允许本人/管理员读取，
+ * 公开列表里展开恒为空，白占请求参数与解析开销。
+ */
+export const POST_CARD_FIELDS = 'id,title,slug,excerpt,cover,status,published_at,content';
+
 export interface UsePostsResult {
-  posts: Post[];
+  /**
+   * 卡片投影后的当前页文章（B14）：正文已剥掉，只留 `contentLength`，
+   * 与 SSR 首屏 `fetchPostFeed` 用的是同一个 `toFeedItem` 投影。
+   */
+  posts: PostFeedItem[];
   loading: boolean;
   error: Error | null;
   totalPages: number;
@@ -128,7 +149,9 @@ export interface UsePostsOptions {
  *   不会把新页码的数据覆盖回旧页；
  * - 标签不存在、标签下没有关联文章都是真实空态（posts 为空、无 error），
  *   不当成失败，也不去查文章；
- * - 数据契约不变：仍是 tags → post_tags → posts 的既有关系查询与字段；
+ * - 标签筛选仍走既有的 tags → post_tags → posts 关系查询（不改数据契约）；
+ * - 返回条目是卡片投影（`POST_CARD_FIELDS` + `toFeedItem`），与 SSR 首屏同一套字段
+ *   与同一份投影：水合后翻页不会因为「字段变多/变少」而出现卡片闪变；
  * - 排序与服务端列表口径一致（`-published_at,-id`），保证 SSR 首屏与水合后
  *   翻页落在同一套稳定分页边界上。
  */
@@ -139,7 +162,7 @@ export function usePosts(
   options: UsePostsOptions = {},
 ): UsePostsResult {
   const { enabled = true } = options;
-  const [posts, setPosts] = useState<Post[]>([]);
+  const [posts, setPosts] = useState<PostFeedItem[]>([]);
   // SSR 直出的首帧不取数：初始 loading 跟随 enabled，避免闪一次骨架。
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<Error | null>(null);
@@ -213,12 +236,13 @@ export function usePosts(
         const result = await pb.collection('posts').getList<Post>(page, perPage, {
           filter,
           sort: '-published_at,-id',
-          expand: 'author',
+          fields: POST_CARD_FIELDS,
         });
         if (!isCurrent()) return;
 
         loadedKeyRef.current = requestKey;
-        setPosts(result.items);
+        // 与 SSR 首屏同一个投影：正文剥成 contentLength，卡片不再接触整篇正文。
+        setPosts(result.items.map(toFeedItem));
         setTotalPages(result.totalPages);
         setError(null);
       } catch (err) {

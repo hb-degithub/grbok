@@ -5,6 +5,7 @@ import React from 'react';
 
 import PostCard from './PostCard';
 import type { Post, PostTag } from '../../types/pocketbase';
+import type { PostCardPost } from '../../types/pocketbase';
 
 /**
  * PostCard 回归测试：阅读路径改造后卡片收敛为「编号行 + 细线分隔」。
@@ -18,7 +19,9 @@ import type { Post, PostTag } from '../../types/pocketbase';
  * 这里锁定的都是「改造后仍必须成立」的行为契约，而不是像素级样式。
  */
 
-function makePost(overrides: Partial<Post> = {}): Post {
+function makePost(
+  overrides: Partial<Post> & { contentLength?: number } = {},
+): Post & { contentLength?: number } {
   return {
     id: 'post-1',
     title: '编号行里的真实标题',
@@ -202,5 +205,93 @@ describe('PostCard（编号行）', () => {
     expect(opacities.filter((value) => !(value > 0)), 'SSR 首份 HTML 不得出现 opacity:0').toEqual(
       [],
     );
+  });
+});
+
+/**
+ * B14：阅读时长口径必须与既有显示逐字一致。
+ *
+ * 既有规则（改造前）：`Math.max(1, Math.ceil(content.length / 300))`，
+ * `.length` 是 JS UTF-16 码元数（中文 1 / emoji 2），空正文兜底 1 分钟。
+ * 列表投影只带 `contentLength`（正文被剥掉），所以卡片必须先读投影值，
+ * 再回退到完整的 `content`，两条路径对同一篇文章必须给出相同分钟数。
+ */
+describe('PostCard · 阅读时长口径（B14）', () => {
+  beforeEach(() => {
+    cleanup();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  /** 投影条目：只有卡片字段 + contentLength，没有正文。 */
+  function projected(contentLength: number): PostCardPost {
+    return {
+      id: 'post-1',
+      title: '编号行里的真实标题',
+      slug: 'numbered-row-post',
+      excerpt: '这是文章摘要，用于确认摘要仍然渲染。',
+      cover: '',
+      published_at: '2026-01-02T03:04:05.000Z',
+      contentLength,
+    };
+  }
+
+  it.each([
+    [0, 1],
+    [1, 1],
+    [299, 1],
+    [300, 1],
+    [301, 2],
+    [600, 2],
+    [601, 3],
+  ])('contentLength=%i → %i 分钟（不足 1 分钟按 1 计）', (length, minutes) => {
+    render(<PostCard post={projected(length)} />);
+    expect(screen.getByText(`${minutes} 分钟阅读`)).toBeTruthy();
+  });
+
+  it('中文正文按字符计：300 字 1 分钟，301 字 2 分钟', () => {
+    render(<PostCard post={projected('中'.repeat(300).length)} />);
+    expect(screen.getByText('1 分钟阅读')).toBeTruthy();
+
+    cleanup();
+
+    render(<PostCard post={projected('中'.repeat(301).length)} />);
+    expect(screen.getByText('2 分钟阅读')).toBeTruthy();
+  });
+
+  it('emoji 按 JS 字符串长度（UTF-16 码元）计，与改造前一致', () => {
+    // 😀 的 .length 是 2：150 个 = 300 码元 → 1 分钟；151 个 = 302 → 2 分钟。
+    expect('😀'.repeat(150)).toHaveLength(300);
+    render(<PostCard post={projected('😀'.repeat(150).length)} />);
+    expect(screen.getByText('1 分钟阅读')).toBeTruthy();
+
+    cleanup();
+
+    render(<PostCard post={projected('😀'.repeat(151).length)} />);
+    expect(screen.getByText('2 分钟阅读')).toBeTruthy();
+  });
+
+  it('空正文（完整记录 content 为空）仍是 1 分钟', () => {
+    render(<PostCard post={makePost({ content: '' })} />);
+    expect(screen.getByText('1 分钟阅读')).toBeTruthy();
+  });
+
+  it('投影条目与完整记录对同一篇文章给出相同分钟数', () => {
+    const content = '文'.repeat(900);
+    const full = makePost({ content });
+    render(<PostCard post={full} />);
+    expect(screen.getByText('3 分钟阅读')).toBeTruthy();
+
+    cleanup();
+
+    render(<PostCard post={{ ...projected(content.length) }} />);
+    expect(screen.getByText('3 分钟阅读')).toBeTruthy();
+  });
+
+  it('contentLength 优先于残留的 content（投影是唯一数据源）', () => {
+    render(<PostCard post={makePost({ content: 'x'.repeat(300), contentLength: 600 })} />);
+    expect(screen.getByText('2 分钟阅读')).toBeTruthy();
   });
 });

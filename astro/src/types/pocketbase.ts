@@ -45,6 +45,33 @@ export interface Post {
   };
 }
 
+/**
+ * 列表卡片（PostCard）实际读取的文章字段（B14）。
+ *
+ * 列表请求按 `POST_CARD_FIELDS` 投影后，记录里只有这些字段：
+ * 封面、标题、slug、摘要、发布日期，以及阅读时长口径需要的信息。
+ * 正文本身会在投影时被剥掉，只留 `contentLength`；`content` 仅作为
+ * 完整记录的兼容回退（`PostList` 把 SSR 投影转成卡片时仍用它）。
+ *
+ * 不要在这里加 `views` / `seo_*` / `author` 等卡片不显示的字段：
+ * 列表请求的字段集由 `hooks/usePocketBase.ts` 的 `POST_CARD_FIELDS` 决定，
+ * 两边都加上才算真正取到；只加类型不会带来数据。
+ */
+export interface PostCardPost {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt: string;
+  cover: string;
+  published_at: string;
+  /** 列表投影出的正文真实字符数（JS `.length`，中文 1 / emoji 2）。 */
+  contentLength?: number;
+  /** 完整正文，仅用于兼容既有完整记录；列表投影里不存在。 */
+  content?: string;
+  /** 实际使用的标签关系（`post_tags(post_id).tag_id`）；取不到就不渲染标签。 */
+  expand?: Post['expand'];
+}
+
 export interface PublicComment {
   id: string;
   post_id: string;

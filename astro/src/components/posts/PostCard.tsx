@@ -1,10 +1,15 @@
 import React from 'react';
 import { motion, MotionConfig, type Variants } from 'framer-motion';
-import type { Post } from '../../types/pocketbase';
+import type { PostCardPost } from '../../types/pocketbase';
 import { withPocketBaseThumb } from '../../lib/pocketbase';
 
 interface PostCardProps {
-  post: Post;
+  /**
+   * 卡片投影（B14）：列表只保证封面、标题、slug、摘要、日期、标签与阅读时长口径。
+   * 完整 `Post` 仍然可以传入（它包含全部必填字段），但卡片不会读取 `views` / `seo_*`
+   * / 作者等列表请求已经不再取的字段。
+   */
+  post: PostCardPost;
   /** 0 基位置，仅用于入场动效的错峰延迟。 */
   index?: number;
   /**
@@ -41,6 +46,26 @@ function formatOrdinal(value: number): string {
   return String(safe).padStart(2, '0');
 }
 
+/** 既有阅读时长口径：每 300 个字符 1 分钟（与改造前的 `content.length / 300` 一致）。 */
+const CHARS_PER_MINUTE = 300;
+
+/**
+ * 阅读分钟数 —— 口径冻结为改造前的 JS 字符串长度算法。
+ *
+ * `Math.max(1, Math.ceil(length / 300))`：中文按 1 个字符、emoji 按 2 个码元计
+ * （因为用的是 JS 字符串 `.length`），空正文 / 不足 300 字符都算 1 分钟。
+ *
+ * 数据源优先级：列表投影的 `contentLength`（SSR 与客户端水合后都是它）→
+ * 完整记录的 `content`（`PostList` 把 SSR 投影转成卡片的兼容路径）。
+ */
+function readingMinutes(post: PostCardPost): number {
+  const length =
+    typeof post.contentLength === 'number' && Number.isFinite(post.contentLength)
+      ? post.contentLength
+      : post.content?.length || 0;
+  return Math.max(1, Math.ceil(length / CHARS_PER_MINUTE));
+}
+
 export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
   const formattedDate = new Date(post.published_at).toLocaleDateString('zh-CN', {
     year: 'numeric',
@@ -48,7 +73,7 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
     day: 'numeric',
   });
 
-  const readingTime = Math.max(1, Math.ceil((post.content?.length || 0) / 300));
+  const readingTime = readingMinutes(post);
 
   // 标签只来自既有的 post_tags 关系：post → post_tags(post_id) → expand.tag_id。
   // 关系记录本身没有 name 字段；expand 拿不到就不展示，不伪造标签数据。
