@@ -202,16 +202,28 @@ curl -s http://127.0.0.1:4321/posts | grep -o 'post-title' | head -1
 
 ### 5.4 Caddy 切换（前端就绪后再做）
 
+**重要（单文件 bind mount）**：`./Caddyfile` 是单文件挂载。用 `install`/`scp` 覆盖文件会
+换掉 inode，容器仍读到旧文件（`docker exec blog-caddy sha256sum /etc/caddy/Caddyfile`
+与宿主机不一致），此时 `caddy reload` 也是旧配置。必须**重启 Caddy 容器**重新解析挂载：
+
 ```bash
 cd /opt/hlydwz-blog/current
-docker exec blog-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-docker exec blog-caddy caddy reload  --config /etc/caddy/Caddyfile --adapter caddyfile
+# 1) 用新文件本身校验（docker exec 读的是容器内旧 inode，不能用来校验新文件）
+docker run --rm -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.8.4-alpine \
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+# 2) 重启让单文件挂载重新指向新 inode
+docker restart blog-caddy
+# 3) 确认容器内与宿主机一致后再验收
+sha256sum Caddyfile
+docker exec blog-caddy sha256sum /etc/caddy/Caddyfile
 curl -s -o /dev/null -w 'sitemap-index=%{http_code}\n' http://127.0.0.1:18080/sitemap-index.xml
 curl -s -o /dev/null -w 'sitemap-posts=%{http_code}\n' http://127.0.0.1:18080/sitemap-posts.xml
 curl -s -o /dev/null -w 'feed=%{http_code}\n'          http://127.0.0.1:18080/feed.xml
+curl -sD - -o /dev/null http://127.0.0.1:18080/favicon.svg | grep -i '^cache-control'
 ```
 
-预期全部 200；`/sitemap-posts.xml` 包含已发布文章 URL，不含草稿。
+预期：三份 200；`/sitemap-posts.xml` 含已发布文章；`favicon.svg` 为
+`public, max-age=3600, must-revalidate`（不再是 immutable）。
 
 ---
 

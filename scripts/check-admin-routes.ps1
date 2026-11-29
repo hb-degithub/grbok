@@ -293,12 +293,25 @@ foreach ($file in @('Caddyfile', 'Caddyfile.local')) {
     # answered by file_server with 404. Production carried the exclusion since the
     # 2026-08-31 routing rework; the local listener was missing it until 2026-10-16
     # (reproduced on the Caddy 2.8.4 lab: baseline 404, fixed 200).
-    $staticBody = Get-MatcherBody $content 'static'
-    if ($null -eq $staticBody) {
-        $failures += "$file : missing @static matcher"
+    # O5（2026-11）把单一 @static 拆成 @hashed_static（/_astro/*，immutable）与
+    # @fixed_static（固定路径资源，短缓存 + revalidate）。两者都必须排除 /api/*；
+    # 旧的 @static 不得复活（后缀通配会盖过 /api/files/* 的路径特异性）。
+    $fixedStaticBody = Get-MatcherBody $content 'fixed_static'
+    $hashedStaticBody = Get-MatcherBody $content 'hashed_static'
+    if ($null -eq $fixedStaticBody) {
+        $failures += "$file : missing @fixed_static matcher"
     }
-    elseif ($staticBody -notmatch 'not\s+path\s+(?:\S+\s+)*/api/\*') {
-        $failures += "$file : @static must exclude /api/* so PB file URLs are not served by file_server"
+    elseif ($fixedStaticBody -notmatch 'not\s+path\s+(?:\S+\s+)*/api/\*') {
+        $failures += "$file : @fixed_static must exclude /api/* so PB file URLs are not served by file_server"
+    }
+    if ($null -eq $hashedStaticBody) {
+        $failures += "$file : missing @hashed_static matcher"
+    }
+    elseif ($hashedStaticBody -notmatch '/_astro/\*') {
+        $failures += "$file : @hashed_static must scope cache to /_astro/*"
+    }
+    if ($null -ne (Get-MatcherBody $content 'static')) {
+        $failures += "$file : legacy @static matcher must not return (split into @hashed_static/@fixed_static)"
     }
 
     # --- CORS allow-list (preflight + proxied responses) ---
