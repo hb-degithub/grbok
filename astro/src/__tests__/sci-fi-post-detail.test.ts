@@ -143,10 +143,27 @@ describe('文章详情页 · 数据与安全链路', () => {
     expect(page).not.toContain('sanitizeHtml(post.content)');
   });
 
-  it('仍为 h2/h3 注入 heading-N id 供 TOC 锚点使用', () => {
-    expect(page).toContain('`heading-${headingIndex++}`');
-    expect(page).toContain("const plainText = text.replace(/<[^>]+>/g, '');");
-    expect(page).toContain('return `<${tag} id="${id}">${text}</${tag}>`;');
+  it('为 h2/h3 注入稳定 slug 与旧锚点别名供 TOC 使用（R6）', () => {
+    // 解析/注入逻辑收口到 lib/post-headings，页面只消费结果；
+    // 稳定 slug、重名去重与旧 #heading-N 兼容由 post-headings 单测覆盖。
+    expect(page).toContain("import { injectHeadingIds } from '../../lib/post-headings'");
+    expect(page).toContain('const injectedHeadings = injectHeadingIds(safeContent)');
+    expect(page).toContain('safeContent = injectedHeadings.html');
+    expect(page).toContain('const headings = injectedHeadings.headings');
+    expect(page, '旧序号锚点不应在页面里重新生成').not.toContain('`heading-${headingIndex++}`');
+  });
+
+  it('文末相关文章来自 SSR 已发布过滤，失败静默降级为空（R6）', () => {
+    expect(page).toContain(
+      "import { fetchRelatedPosts, type RelatedPostLink } from '../../lib/related-posts'",
+    );
+    expect(page).toContain(
+      'const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {}, 1) : [];',
+    );
+    // 只有拿到候选才渲染续读块；否则回退到既有的返回列表/首页导航。
+    expect(page).toContain('{relatedPosts.length > 0 && (');
+    expect(page).toContain('href={`/posts/${related.slug}`}');
+    expect(page).toContain('data-related-posts');
   });
 
   it('公开作者回退失败不影响正文（保留装饰性 try/catch）', () => {

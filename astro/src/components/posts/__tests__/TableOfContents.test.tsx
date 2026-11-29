@@ -8,12 +8,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
  * 只验证用户可感知行为：
  *   1. 桌面是带 aria-label 的导航，锚点 href 指向 heading id；
  *   2. 移动端是折叠按钮 + aria-expanded/aria-controls，展开后可跳转到标题并自动收起；
- *   3. 标题为三级时缩进一档；无标题时不渲染（页面不出现空目录）。
- *
- * 组件本身不修改，这里守护它在详情页改造后仍按预期工作。
+ *   3. 标题为三级时缩进一档；无标题时不渲染（页面不出现空目录）；
+ *   4. R6：点击同步地址栏 hash（可复制链接 / 刷新 / 后退），滚动遵循
+ *      prefers-reduced-motion；修饰键点击不拦截（可新标签页打开）。
  */
 
-const breakpoint = vi.hoisted(() => ({ isMobile: false }));
+const breakpoint = vi.hoisted(() => ({ isMobile: false, reducedMotion: false }));
 
 vi.mock('../../../hooks/useBreakpoint', () => ({
   default: () => ({
@@ -41,12 +41,15 @@ function appendHeading(id: string) {
 
 beforeEach(() => {
   breakpoint.isMobile = false;
+  breakpoint.reducedMotion = false;
+  // 每个用例从干净 URL 开始：R6 的 hash 断言不能被上一个用例的 pushState 污染。
+  window.history.replaceState(null, '', '/posts/demo');
   // framer-motion 的 useReducedMotion 会读 matchMedia；jsdom 默认没有实现。
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     configurable: true,
     value: (query: string) => ({
-      matches: false,
+      matches: breakpoint.reducedMotion && query.includes('prefers-reduced-motion'),
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -161,6 +164,69 @@ describe('目录 · 移动端', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /目录/ }).getAttribute('aria-expanded')).toBe('false'),
     );
+  });
+});
+
+describe('目录 · 稳定链接（R6）', () => {
+  it('点击目录项同步地址栏 hash，刷新/复制链接可回到同一章节', () => {
+    const target = appendHeading('安装依赖');
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { value: scrollIntoView });
+
+    render(<TableOfContents headings={[{ id: '安装依赖', text: '安装依赖', level: 2 }]} />);
+    const link = screen.getByRole('navigation', { name: '目录' }).querySelector('a');
+    expect(link?.getAttribute('href')).toBe('#安装依赖');
+
+    fireEvent.click(link as HTMLAnchorElement);
+
+    // 浏览器的地址栏对非 ASCII 章节做百分号编码；值本身与 locator 一致即可。
+    expect(decodeURIComponent(window.location.hash)).toBe('#安装依赖');
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth' });
+  });
+
+  it('prefers-reduced-motion: reduce 时用 auto 立即滚动，不做平滑动画', () => {
+    breakpoint.reducedMotion = true;
+    const target = appendHeading('安装依赖');
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { value: scrollIntoView });
+
+    render(<TableOfContents headings={[{ id: '安装依赖', text: '安装依赖', level: 2 }]} />);
+    fireEvent.click(screen.getByRole('navigation', { name: '目录' }).querySelector('a') as HTMLAnchorElement);
+
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'auto' });
+  });
+
+  it('修饰键 / 中键点击不拦截默认行为（支持新标签页打开）', () => {
+    const target = appendHeading('安装依赖');
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { value: scrollIntoView });
+
+    render(<TableOfContents headings={[{ id: '安装依赖', text: '安装依赖', level: 2 }]} />);
+    const link = screen.getByRole('navigation', { name: '目录' }).querySelector('a') as HTMLAnchorElement;
+
+    const notPrevented = fireEvent.click(link, { metaKey: true });
+
+    expect(notPrevented).toBe(true);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('移动端点击后先更新 hash，等面板收起再滚动到目标', async () => {
+    breakpoint.isMobile = true;
+    const target = appendHeading('安装依赖');
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { value: scrollIntoView });
+
+    render(<TableOfContents headings={[{ id: '安装依赖', text: '安装依赖', level: 2 }]} />);
+    fireEvent.click(screen.getByRole('button', { name: /目录/ }));
+    await waitFor(() => expect(document.getElementById('toc-mobile-panel')).toBeTruthy());
+
+    fireEvent.click(document.querySelector('#toc-mobile-panel a') as HTMLAnchorElement);
+
+    expect(decodeURIComponent(window.location.hash)).toBe('#安装依赖');
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(document.getElementById('toc-mobile-panel')).toBeNull());
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth' });
   });
 });
 

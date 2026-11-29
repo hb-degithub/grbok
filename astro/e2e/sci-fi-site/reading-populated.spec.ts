@@ -84,6 +84,12 @@ const POST_URL = `/posts/${DATASET.publishedPost.slug}`;
 const DRAFT_URL = `/posts/${DATASET.draftPost.slug}`;
 const AUTHOR = DATASET.author;
 
+/** 目录 href → 目标标题定位器。稳定 slug 可能以数字/中文开头，
+ * 不能直接拼 `#11-观测窗口` 这样的 CSS id 选择器，用 [id="…"] 最稳。 */
+function headingLocator(page: Page, hash: string) {
+  return page.locator(`[id="${hash.replace(/^#/, '')}"]`);
+}
+
 const CORS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
@@ -249,7 +255,8 @@ test('@reading-populated R2 目录：桌面侧栏/移动端展开 + 锚点跳转
     for (const text of headingTexts) {
       const link = panel.getByRole('link', { name: text });
       await expect(link).toBeVisible();
-      await expect(link).toHaveAttribute('href', /^#heading-\d+$/);
+      // R6：锚点是按标题内容生成的稳定 slug（中文可读），不再是 heading-N。
+      await expect(link).toHaveAttribute('href', /^#[\p{L}\p{N}-]+$/u);
     }
     await expectNoHorizontalOverflow(page, 'R2 移动端目录展开');
     await page.screenshot({
@@ -260,21 +267,25 @@ test('@reading-populated R2 目录：桌面侧栏/移动端展开 + 锚点跳转
     const link = panel.getByRole('link', { name: '1.1 观测窗口' });
     const target = await link.getAttribute('href');
     expect(target).toBeTruthy();
-    await expect(page.locator(target!)).toHaveCount(1);
-    await expect(page.locator(target!)).toHaveText('1.1 观测窗口');
+    await expect(headingLocator(page, target!)).toHaveCount(1);
+    await expect(headingLocator(page, target!)).toHaveText('1.1 观测窗口');
 
     // 从页面顶部开始，确保点击前目标标题不在视口内，下面的「进入视口」才有意义。
     await page.evaluate(() => window.scrollTo(0, 0));
-    await expect(page.locator(target!)).not.toBeInViewport();
+    await expect(headingLocator(page, target!)).not.toBeInViewport();
 
     await link.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    // R6：点击目录要同步地址栏 hash（复制/刷新/后退都回到同一章节）。
+    await expect
+      .poll(() => decodeURIComponent(new URL(page.url()).hash))
+      .toBe(target);
 
     // 竞态回归（task-reading-browser-report.md §7.1）：旧实现在同一 handler 里
     // 先 scrollIntoView({behavior:'smooth'}) 再 setMobileOpen(false)，面板收起
     // 卸载被点击的链接会取消平滑滚动，页面停在顶部。现在应当等面板收起后再滚动，
     // 因此这里恢复强断言：目标标题必须真的进入视口。
-    await expect(page.locator(target!)).toBeInViewport();
+    await expect(headingLocator(page, target!)).toBeInViewport();
   } else {
     const aside = page.locator('aside').filter({ hasText: 'Contents / 目录' });
     await expect(aside).toBeVisible();
@@ -285,7 +296,11 @@ test('@reading-populated R2 目录：桌面侧栏/移动端展开 + 锚点跳转
     const target = await link.getAttribute('href');
     expect(target).toBeTruthy();
     await link.click();
-    await expect(page.locator(target!)).toBeInViewport();
+    await expect(headingLocator(page, target!)).toBeInViewport();
+    // R6：桌面目录点击同样要更新地址栏 hash。
+    await expect
+      .poll(() => decodeURIComponent(new URL(page.url()).hash))
+      .toBe(target);
     await expectNoHorizontalOverflow(page, 'R2 桌面目录');
     await page.screenshot({
       path: join(SHOTS, `toc-${project}.png`),
