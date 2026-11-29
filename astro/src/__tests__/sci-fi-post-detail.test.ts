@@ -26,6 +26,9 @@ const page = readSource('pages/posts/[slug].astro');
 const actions = readSource('components/posts/PostActions.tsx');
 // P1：正文 + 目录的渲染流水线从页面搬到 lib/markdown-cache，静态契约需要同时看这两处。
 const markdownCache = readSource('lib/markdown-cache.ts');
+// B16：作者名片拆成独立组件（水合后补取），字段白名单在数据层收口。
+const authorCard = readSource('components/posts/PostAuthorCard.tsx');
+const authorCardLib = readSource('lib/public-author-card.ts');
 
 /* ------------------------------------------------------------------ */
 /* 源码级岛屿结构解析（R1 复审：交互岛不能嵌套在装饰岛里）             */
@@ -120,18 +123,35 @@ const FORBIDDEN_VISUALS: Array<{ label: string; pattern: RegExp }> = [
 ];
 
 describe('文章详情页 · 数据与安全链路', () => {
-  it('保留 SSR fetchPost 与公开作者接口回退', () => {
+  it('保留 SSR fetchPost；作者名片由同一次 posts 查询提供，不再串行等待第二次请求', () => {
     for (const token of [
       'async function fetchPost',
       'cachedFetchJson',
       'expand=author',
       'status="published"',
       'AbortSignal.timeout(3000)',
-      '/api/public/authors/${authorId}',
-      'if (post && !post.expand?.author',
-      'post.expand = { author:',
     ]) {
       expect(page, `详情页数据链路丢失：${token}`).toContain(token);
+    }
+
+    // B16：可公开作者名/头像由 pb_hooks/public_author.pb.js 在 posts 响应里补
+    // （record.mergeExpand），页面只读 post.expand.author，不得再 await 第二次请求。
+    expect(page, '正文不得再串行等待第二次作者请求').not.toContain('/api/public/authors/');
+    expect(page, '页面不得再自己拼作者回退 URL').not.toMatch(/await[\s\S]{0,160}?public\/authors/);
+    expect(page, '合并数据从 expand 读取').toContain('post.expand?.author');
+    expect(page).toContain("import PostAuthorCard from '../../components/posts/PostAuthorCard'");
+    expect(page).toMatch(/<PostAuthorCard\b[^>]*\bauthor=\{post\.expand\?\.author[^>]*>/);
+    expect(page).toMatch(/<PostAuthorCard\b[^>]*\bauthorId=\{post\.author[^>]*>/);
+    expect(page, '作者名片必须自己独立水合，不能拖住正文').toMatch(
+      /<PostAuthorCard\b[^>]*\bclient:/,
+    );
+  });
+
+  it('作者名片只消费 name/avatar 白名单字段（不含 email/role/level）', () => {
+    expect(authorCardLib).toContain('PUBLIC_AUTHOR_CARD_FIELDS');
+    expect(authorCardLib).toMatch(/PUBLIC_AUTHOR_CARD_FIELDS\s*=\s*\['name',\s*'avatar'\]/);
+    for (const source of [authorCard, authorCardLib]) {
+      expect(source).not.toMatch(/\bauthor\??\.(?:email|role|level|username)\b/);
     }
   });
 
@@ -171,10 +191,18 @@ describe('文章详情页 · 数据与安全链路', () => {
     expect(page).toContain('data-related-posts');
   });
 
-  it('公开作者回退失败不影响正文（保留装饰性 try/catch）', () => {
-    // 回退请求被包在 try 中，失败时正文继续渲染
-    expect(page).toMatch(/\/api\/public\/authors\/[\s\S]{0,400}?catch \{/);
-    expect(page).toContain('作者信息只是装饰');
+  it('正文渲染与作者名片解耦：名片失败/超时只落在名片自己的固定占位（B16）', () => {
+    // 页面在渲染正文前只等待 fetchPost 这一次 SSR 取数；作者名片由组件在水合后
+    // 补取，失败静默（行为由 PostAuthorCard.test.tsx 覆盖）。
+    const renderIndex = page.indexOf('renderPostWithCache(post)');
+    expect(renderIndex).toBeGreaterThan(-1);
+    expect(page.indexOf('PostAuthorCard'), '名片必须在正文渲染决策之后').toBeGreaterThan(
+      renderIndex,
+    );
+
+    // 不得出现「取文章 → await 作者 → 再渲染」的串行结构，也不得再吞掉作者异常。
+    expect(page).not.toMatch(/await\s+cachedFetchJson<[^>]*author/i);
+    expect(page).not.toContain('作者信息只是装饰');
   });
 });
 
