@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
-import { motion, useScroll, useMotionValueEvent, AnimatePresence } from 'framer-motion';
+import { motion, MotionConfig, useScroll, useMotionValueEvent, AnimatePresence } from 'framer-motion';
 import Dock from '../reactbits/Dock';
 import SideNav from './SideNav';
 import { useAuthStatus } from '../../hooks/useAuthStatus';
 import { getUserDisplayName, getUserInitial } from '../../hooks/useAuthStatus';
+import { EASE_OUT_EXPO, menuPopVariants } from '../../lib/motion';
 import { cn } from '../../lib/utils';
 
 type ThemeMode = 'system' | 'time' | 'light' | 'dark';
@@ -315,103 +316,105 @@ export default function Header() {
       </button>
 
       {/* Desktop: top Dock (hidden on mobile) */}
-      <motion.nav
-        aria-label="主导航"
-        initial={{ y: -100 }}
-        animate={{ y: isVisible ? 0 : -120 }}
-        transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-        className="pointer-events-none fixed inset-x-0 top-0 z-50 hidden will-change-transform sm:block"
-      >
-        <Dock
-          items={dockItems}
-          panelHeight={64}
-          baseItemSize={46}
-          magnification={62}
-          distance={180}
-        />
+      <MotionConfig reducedMotion="user">
+        <motion.nav
+          aria-label="主导航"
+          initial={false}
+          animate={{ y: isVisible ? 0 : -120 }}
+          transition={{ duration: 0.24, ease: EASE_OUT_EXPO }}
+          className="pointer-events-none fixed inset-x-0 top-0 z-50 hidden will-change-transform sm:block"
+        >
+          <Dock
+            items={dockItems}
+            panelHeight={64}
+            baseItemSize={46}
+            magnification={62}
+            distance={180}
+          />
 
-        {/* Theme dropdown */}
-        <AnimatePresence>
-          {themeMenuOpen && (
-            <motion.div
-              ref={menuRef}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 10 }}
-              transition={{ duration: 0.2 }}
-              style={{ left: `${menuLeft}px` }}
-              onKeyDown={handleMenuKeyDown}
-              className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
-              role="menu"
-            >
-              {themeOptions.map((item) => (
-                <button
-                  key={item.mode}
-                  type="button"
-                  onClick={() => setMode(item.mode)}
-                  className={cn(
-                    'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
-                    themeMode === item.mode
-                      ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
-                      : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'
-                  )}
-                  role="menuitemradio"
-                  aria-checked={themeMode === item.mode}
-                >
-                  <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d={item.icon} />
-                  </svg>
-                  <span className="min-w-0 break-words">
-                    <span className="block text-sm font-semibold leading-5">{item.label}</span>
-                    <span className="block text-xs leading-4 text-[var(--sf-ink-2)]">{item.description}</span>
-                  </span>
-                </button>
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
+          {/* Theme dropdown */}
+          <AnimatePresence>
+            {themeMenuOpen && (
+              <motion.div
+                ref={menuRef}
+                variants={menuPopVariants}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                style={{ left: `${menuLeft}px` }}
+                onKeyDown={handleMenuKeyDown}
+                className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] origin-top overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
+                role="menu"
+              >
+                {themeOptions.map((item) => (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    onClick={() => setMode(item.mode)}
+                    className={cn(
+                      'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
+                      themeMode === item.mode
+                        ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
+                        : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'
+                    )}
+                    role="menuitemradio"
+                    aria-checked={themeMode === item.mode}
+                  >
+                    <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d={item.icon} />
+                    </svg>
+                    <span className="min-w-0 break-words">
+                      <span className="block text-sm font-semibold leading-5">{item.label}</span>
+                      <span className="block text-xs leading-4 text-[var(--sf-ink-2)]">{item.description}</span>
+                    </span>
+                  </button>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-        {/* More dropdown */}
-        <AnimatePresence>
-          {moreMenuOpen && (
-            <motion.div
-              ref={moreMenuRef}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 10 }}
-              transition={{ duration: 0.2 }}
-              style={{ left: `${menuLeft}px` }}
-              onKeyDown={handleMenuKeyDown}
-              className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
-              role="menu"
-            >
-              {MORE_LINKS.map((item) => (
-                <a
-                  key={item.href}
-                  href={item.href}
-                  onClick={() => closeMenus(false)}
-                  className={cn(
-                    'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
-                    isActive(item.href)
-                      ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
-                      : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'
-                  )}
-                  role="menuitem"
-                >
-                  <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d={item.icon} />
-                  </svg>
-                  <span className="min-w-0 break-words">
-                    <span className="block text-sm font-semibold leading-5">{item.label}</span>
-                    <span className="block text-xs leading-4 text-[var(--sf-ink-2)]">{item.description}</span>
-                  </span>
-                </a>
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
+          {/* More dropdown */}
+          <AnimatePresence>
+            {moreMenuOpen && (
+              <motion.div
+                ref={moreMenuRef}
+                variants={menuPopVariants}
+                initial="hidden"
+                animate="visible"
+                exit="exit"
+                style={{ left: `${menuLeft}px` }}
+                onKeyDown={handleMenuKeyDown}
+                className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] origin-top overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
+                role="menu"
+              >
+                {MORE_LINKS.map((item) => (
+                  <a
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => closeMenus(false)}
+                    className={cn(
+                      'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
+                      isActive(item.href)
+                        ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
+                        : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'
+                    )}
+                    role="menuitem"
+                  >
+                    <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d={item.icon} />
+                    </svg>
+                    <span className="min-w-0 break-words">
+                      <span className="block text-sm font-semibold leading-5">{item.label}</span>
+                      <span className="block text-xs leading-4 text-[var(--sf-ink-2)]">{item.description}</span>
+                    </span>
+                  </a>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-      </motion.nav>
+        </motion.nav>
+      </MotionConfig>
 
       <SideNav id="mobile-side-nav" isOpen={sideNavOpen} onClose={() => setSideNavOpen(false)} currentPath={currentPath} />
     </header>

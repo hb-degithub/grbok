@@ -167,14 +167,16 @@ describe('TableOfContents · 科幻视觉契约', () => {
 });
 
 describe('ReadingProgress · 科幻视觉契约', () => {
-  it('滚动监听与 rAF 宽度驱动保持不变', () => {
+  it('滚动监听与 rAF GPU scaleX 驱动保持不变', () => {
     for (const token of [
       "window.addEventListener('scroll', handler, { passive: true })",
       "window.removeEventListener('scroll', handler)",
       'cancelAnimationFrame(raf)',
       'document.documentElement.scrollTop',
       'document.documentElement.scrollHeight - document.documentElement.clientHeight',
-      "style={{ width: progress * 100 + '%' }}",
+      'scaleX(',
+      'origin-left',
+      'will-change-transform',
       'pointer-events-none',
       'fixed top-0 left-0',
       'z-[var(--z-progress)]',

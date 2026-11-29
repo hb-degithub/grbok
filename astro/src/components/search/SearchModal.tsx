@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import { sanitizeHtml } from '../../lib/security';
+import { modalOverlayVariants, modalPanelVariants } from '../../lib/motion';
 import { cn } from '../../lib/utils';
 import useBreakpoint from '../../hooks/useBreakpoint';
 
@@ -258,34 +259,33 @@ export default function SearchModal() {
             : '';
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          className="fixed inset-0 z-[var(--z-search)] flex items-stretch justify-center overflow-hidden p-0 sm:items-start sm:px-4 sm:py-6 md:pt-[12vh]"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-        >
+    <MotionConfig reducedMotion="user">
+      <AnimatePresence>
+        {isOpen && (
           <motion.div
-            className="absolute inset-0 bg-black/45"
-            onClick={() => setIsOpen(false)}
-            aria-hidden="true"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-          />
-
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="搜索文章"
-            initial={{ opacity: 0, scale: 0.97, y: -12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: -12 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="relative z-10 flex h-[var(--vvh,100dvh)] max-h-[100dvh] w-full max-w-full flex-col overflow-hidden rounded-none border border-[var(--sf-line)] bg-[var(--sf-surface)] sm:h-auto sm:max-h-[min(80dvh,42rem)] sm:max-w-2xl sm:rounded-[3px]"
-            onClick={(event) => event.stopPropagation()}
+            className="fixed inset-0 z-[var(--z-search)] flex items-stretch justify-center overflow-hidden p-0 sm:items-start sm:px-4 sm:py-6 md:pt-[12vh]"
+            variants={modalOverlayVariants}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
           >
+            <div
+              className="absolute inset-0 bg-black/45"
+              onClick={() => setIsOpen(false)}
+              aria-hidden="true"
+            />
+
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="搜索文章"
+              variants={modalPanelVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="relative z-10 flex h-[var(--vvh,100dvh)] max-h-[100dvh] w-full max-w-full flex-col overflow-hidden rounded-none border border-[var(--sf-line)] bg-[var(--sf-surface)] will-change-transform sm:h-auto sm:max-h-[min(80dvh,42rem)] sm:max-w-2xl sm:rounded-[3px]"
+              onClick={(event) => event.stopPropagation()}
+            >
             {/* 输入区：实底表面 + 细线，输入框与 Input.tsx 使用同一组令牌 */}
             <div className="flex min-h-[60px] shrink-0 items-center gap-2 border-b border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2 pt-[max(env(safe-area-inset-top),0.5rem)] sm:pt-2">
               <svg className="h-[18px] w-[18px] shrink-0 text-[var(--sf-ink-3)]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
@@ -446,9 +446,10 @@ export default function SearchModal() {
                 <span className="tabular-nums text-[var(--sf-ink-2)]">{resultCountText}</span>
               )}
             </div>
+            </motion.div>
           </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+    </MotionConfig>
   );
 }

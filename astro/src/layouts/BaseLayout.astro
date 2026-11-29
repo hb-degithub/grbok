@@ -212,23 +212,23 @@ if (showChrome) {
 
     <!-- <ClientRouter /> --> <!-- 暂时禁用，修复路由混乱问题 -->
   <style is:global>
-  /* Astro view transitions */
+  /* Theme switch view transition: pure crossfade without vertical page jump */
   html {
     view-transition-name: none;
   }
   ::view-transition-old(root) {
-    animation: 0.25s ease-out both fade-out;
+    animation: 0.2s cubic-bezier(0.16, 1, 0.3, 1) both vt-fade-out;
   }
   ::view-transition-new(root) {
-    animation: 0.3s ease-out both fade-in;
+    animation: 0.2s cubic-bezier(0.16, 1, 0.3, 1) both vt-fade-in;
   }
-  @keyframes fade-out {
+  @keyframes vt-fade-out {
     from { opacity: 1; }
     to { opacity: 0; }
   }
-  @keyframes fade-in {
-    from { opacity: 0; transform: translateY(6px); }
-    to { opacity: 1; transform: translateY(0); }
+  @keyframes vt-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
   }
 </style>
 

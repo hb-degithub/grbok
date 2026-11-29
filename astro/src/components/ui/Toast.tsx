@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
+import { toastVariants } from '../../lib/motion';
 
 export interface ToastMessage {
   id: string;
@@ -40,14 +41,24 @@ export default function ToastContainer() {
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-[var(--z-toast)] flex flex-col gap-2" style={{ bottom: 'calc(1rem + env(safe-area-inset-bottom))' }}>
-      <AnimatePresence>
-        {toasts.map(t => (
-          <motion.div key={t.id} initial={{ opacity: 0, y: 16, scale: 0.95 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -8, scale: 0.95 }} className={"max-w-[min(92vw,22rem)] break-words rounded-[3px] border px-4 py-3 text-sm leading-snug " + (colors[t.type] || colors.info)}>
-            {t.text}
-          </motion.div>
-        ))}
-      </AnimatePresence>
-    </div>
+    <MotionConfig reducedMotion="user">
+      <div className="fixed bottom-4 right-4 z-[var(--z-toast)] flex flex-col gap-2" style={{ bottom: 'calc(1rem + env(safe-area-inset-bottom))' }}>
+        <AnimatePresence initial={false}>
+          {toasts.map(t => (
+            <motion.div
+              key={t.id}
+              layout
+              variants={toastVariants}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className={"max-w-[min(92vw,22rem)] break-words rounded-[3px] border px-4 py-3 text-sm leading-snug will-change-transform " + (colors[t.type] || colors.info)}
+            >
+              {t.text}
+            </motion.div>
+          ))}
+        </AnimatePresence>
+      </div>
+    </MotionConfig>
   );
 }

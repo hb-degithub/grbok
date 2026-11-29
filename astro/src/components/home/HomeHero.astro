@@ -197,6 +197,11 @@ const { featured = null } = Astro.props;
     color: var(--sf-accent);
     font-size: 0.75rem;
     line-height: 1;
+    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .orbital-hero__status-link:hover .orbital-hero__status-link-arrow {
+    transform: translateX(3px);
   }
 
   .orbital-hero__grid {
@@ -326,13 +331,18 @@ const { featured = null } = Astro.props;
     font-weight: 600;
     line-height: 1.4;
     text-decoration: none;
-    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .orbital-hero__featured-cta:hover {
     border-color: var(--sf-accent);
     background-color: var(--sf-accent);
     color: var(--sf-on-accent);
+    transform: translateY(-1px);
+  }
+
+  .orbital-hero__featured-cta:active {
+    transform: translateY(0) scale(0.985);
   }
 
   .orbital-hero__featured-cta:focus-visible {
@@ -361,13 +371,17 @@ const { featured = null } = Astro.props;
     font-size: 0.9375rem;
     font-weight: 500;
     text-decoration: none;
-    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .orbital-hero__cta:hover {
     border-color: var(--sf-accent-ink);
     background-color: var(--sf-accent-ink);
     transform: translateY(-1px);
+  }
+
+  .orbital-hero__cta:active {
+    transform: translateY(0) scale(0.985);
   }
 
   .orbital-hero__cta:focus-visible {
@@ -391,6 +405,12 @@ const { featured = null } = Astro.props;
     font-family: var(--font-mono);
     font-size: 0.875rem;
     line-height: 1;
+    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .orbital-hero__cta:hover .orbital-hero__cta-arrow,
+  .orbital-hero__featured-cta:hover .orbital-hero__cta-arrow {
+    transform: translateX(3px);
   }
 
   .orbital-hero__facts {
