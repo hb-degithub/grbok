@@ -18,6 +18,34 @@ interface TableOfContentsProps {
  */
 const ACTIVE_MARK_FALLBACK = 44;
 
+/**
+ * 点击时的滚动行为：尊重系统「减少动态效果」。
+ * 直接读 matchMedia 而不是复用 framer 的 hook，确保点击那一刻的偏好生效。
+ */
+function prefersReducedMotionNow(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/** 滚动到标题；减少动效时用 `auto`（立即定位），否则平滑滚动。 */
+function scrollHeadingIntoView(id: string): void {
+  const target = document.getElementById(id);
+  if (!target) return;
+  target.scrollIntoView({ behavior: prefersReducedMotionNow() ? 'auto' : 'smooth' });
+}
+
+/** 同步地址栏 hash：复制链接、刷新、浏览器后退都能回到同一章节。 */
+function pushHeadingHash(id: string): void {
+  try {
+    window.history.pushState(null, '', `#${id}`);
+  } catch {
+    // 非安全上下文 / 受限环境下不阻塞滚动（hash 只是增强，不是前提）。
+  }
+}
+
 export default function TableOfContents({ headings }: TableOfContentsProps) {
   const { isMobile } = useBreakpoint();
   const prefersReducedMotion = useReducedMotion();
@@ -75,22 +103,24 @@ export default function TableOfContents({ headings }: TableOfContentsProps) {
   // 先记下目标，等 AnimatePresence 退出动画结束、面板节点真正移除后再滚动。
   const pendingScrollId = useRef<string | null>(null);
 
-  // Scroll to heading on click
+  // Scroll to heading on click（R6：同步地址栏 hash + 尊重减少动态效果）
   const scrollToHeading = useCallback((id: string) => {
+    if (!document.getElementById(id)) return;
+    // 先写 URL：移动端面板收起期间链接会被卸载，hash 仍然已经生效。
+    pushHeadingHash(id);
     if (isMobile) {
-      if (!document.getElementById(id)) return;
       pendingScrollId.current = id;
       setMobileOpen(false);
       return;
     }
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+    scrollHeadingIntoView(id);
   }, [isMobile]);
 
   const handleMobilePanelExitComplete = useCallback(() => {
     const id = pendingScrollId.current;
     if (!id) return;
     pendingScrollId.current = null;
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+    scrollHeadingIntoView(id);
   }, []);
 
   if (headings.length === 0) return null;
@@ -104,6 +134,11 @@ export default function TableOfContents({ headings }: TableOfContentsProps) {
         data-heading-id={heading.id}
         href={`#${heading.id}`}
         onClick={(e) => {
+          // 只接管普通左键点击：Ctrl/Cmd/Shift/中键应保持浏览器原生行为
+          // （新标签页打开、复制链接），否则会破坏读者的分享路径。
+          if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
+            return;
+          }
           e.preventDefault();
           scrollToHeading(heading.id);
         }}

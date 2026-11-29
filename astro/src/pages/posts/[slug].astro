@@ -7,6 +7,8 @@ import PostActions from '../../components/posts/PostActions';
 import MermaidRenderer from '../../components/posts/MermaidRenderer';
 import ReadingProgress from '../../components/effects/ReadingProgress';
 import { renderMarkdown, stripDuplicateTitleHeading } from '../../lib/markdown';
+import { injectHeadingIds } from '../../lib/post-headings';
+import { fetchRelatedPosts, type RelatedPostLink } from '../../lib/related-posts';
 import { cachedFetchJson } from '../../lib/pb-cache';
 import { pbBaseUrl } from '../../lib/pb-base-url';
 // KaTeX 的官方样式（字体、分数线、上下标定位）只在文章页加载，其它页面不受影响。
@@ -115,17 +117,15 @@ if (post?.title && safeContent) {
 // 只有正文真的包含 mermaid 图时才挂载客户端岛屿，避免无关文章下载 mermaid。
 const hasMermaid = safeContent.includes('class="mermaid"');
 
-// Extract headings and inject IDs for TOC
-interface Heading { id: string; text: string; level: number; }
-const headings: Heading[] = [];
-let headingIndex = 0;
-safeContent = safeContent.replace(/<(h[23])>(.*?)<\/\1>/gi, (_, tag, text) => {
-  const level = parseInt(tag[1], 10);
-  const id = `heading-${headingIndex++}`;
-  const plainText = text.replace(/<[^>]+>/g, '');
-  headings.push({ id, text: plainText, level });
-  return `<${tag} id="${id}">${text}</${tag}>`;
-});
+// Extract headings and inject IDs for TOC（R6：稳定 slug + 旧 heading-N 锚点别名）。
+// 解析/注入逻辑抽到 lib/post-headings，供 P1 的渲染缓存复用同一份结果。
+const injectedHeadings = injectHeadingIds(safeContent);
+safeContent = injectedHeadings.html;
+const headings = injectedHeadings.headings;
+
+// R6 文末「下一篇 / 相关文章」：只在正文取数成功后查，最多 3 次有限查询；
+// 失败或无候选都返回空数组，静默降级为既有的「返回文章列表 / 返回首页」。
+const relatedPosts: RelatedPostLink[] = post ? await fetchRelatedPosts(post, {}, 1) : [];
 ---
 
 <BaseLayout title={post?.title || '文章不存在'} description={post?.excerpt || ''} image={post?.cover}>
@@ -219,7 +219,24 @@ safeContent = safeContent.replace(/<(h[23])>(.*?)<\/\1>/gi, (_, tag, text) => {
           <p class="font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">Share / 05</p>
           <ShareButton client:visible />
         </div>
-        <nav class="grid gap-3 border-t border-[var(--sf-line)] pt-6 sm:grid-cols-2" aria-label="文章导航">
+        {/* 文末续读入口：来自共享标签的已发布候选；失败/无候选时整块不渲染，
+            回退到既有的返回文章列表 / 返回首页导航（R6）。 */}
+        {relatedPosts.length > 0 && (
+          <div class="border-t border-[var(--sf-line)] pt-6" data-related-posts>
+            <p class="mb-4 font-mono text-caption uppercase tracking-[0.22em] text-[var(--sf-ink-3)]">Continue / 06</p>
+            <ul class="grid gap-3">
+              {relatedPosts.map((related) => (
+                <li>
+                  <a href={`/posts/${related.slug}`} class="group grid min-h-11 gap-1 border border-[var(--sf-line)] px-4 py-3 no-underline transition-colors duration-200 hover:border-[var(--sf-line-control)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]">
+                    <span class="font-mono text-caption uppercase tracking-[0.16em] text-[var(--sf-ink-3)]">下一篇 / 相关阅读</span>
+                    <span class="break-words text-sm text-[var(--sf-ink-2)] group-hover:text-[var(--sf-ink)]">{related.title}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <nav class="mt-6 grid gap-3 border-t border-[var(--sf-line)] pt-6 sm:grid-cols-2" aria-label="文章导航">
           <a href="/posts" class="inline-flex min-h-11 items-center gap-2 border border-[var(--sf-line)] px-4 text-sm text-[var(--sf-ink-2)] no-underline transition-colors duration-200 hover:border-[var(--sf-line-control)] hover:text-[var(--sf-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]">
             <span aria-hidden="true" class="text-[var(--sf-line-control)]">←</span>
             <span class="truncate">返回文章列表</span>
@@ -315,6 +332,14 @@ safeContent = safeContent.replace(/<(h[23])>(.*?)<\/\1>/gi, (_, tag, text) => {
 
   /* 目录锚点跳转时给固定页头留出空间，标题不会被压在导航下面 */
   .reveal-content :is(h2, h3, h4) {
+    scroll-margin-top: calc(var(--header-offset, 4rem) + 1.5rem);
+  }
+
+  /* R6 旧锚点兼容：历史 #heading-N 链接落在标题前的零高度别名上，
+     同样留出页头高度，不能因为别名不是标题就抵消掉滚动偏移。 */
+  .reveal-content [data-heading-legacy] {
+    display: block;
+    height: 0;
     scroll-margin-top: calc(var(--header-offset, 4rem) + 1.5rem);
   }
 
