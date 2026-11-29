@@ -75,5 +75,17 @@ onRecordBeforeCreateRequest(function (e) {
   e.record.set('content', content);
   // 2026-11-27 F25 修复：普通留言强制落库 pending 进入审核队列，仅管理员自建直接展示。
   e.record.set('status', isAdmin ? 'show' : 'pending');
+  // 2026-11-29 B9：审核字段由服务端初始化，客户端传入的 ai_* 一律被覆盖。
+  // 新建记录尚未经过 AI/人工审核：ai_moderated=false、结论与理由为空；
+  // 真实结果只由管理员审核入口（pb_hooks/lib/ai_admin.js 的 moderateGuestbook）写回。
+  // 迁移未应用的旧库没有这三个字段，按 schema 探测跳过，避免创建请求失败。
+  try {
+    var schema = e.record.collection().schema;
+    if (schema.getFieldByName('ai_moderated') && schema.getFieldByName('ai_verdict') && schema.getFieldByName('ai_reason')) {
+      e.record.set('ai_moderated', false);
+      e.record.set('ai_verdict', '');
+      e.record.set('ai_reason', '');
+    }
+  } catch (_) {}
   if (typeof e.next === 'function') e.next();
 }, 'guestbook_messages');
