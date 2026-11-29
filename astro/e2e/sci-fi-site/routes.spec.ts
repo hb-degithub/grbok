@@ -83,15 +83,23 @@ test('@route B3 /tags：标签分类 + 空态', async ({ page }, testInfo) => {
   expectCleanErrors(errors, 'B3 /tags');
 });
 
-test('@route B4 /archive：文章归档 + 空态', async ({ page }, testInfo) => {
+test('@route B4 /archive：文章归档（主套件 PB 不可达 → 503 故障态）', async ({ page }, testInfo) => {
   const errors = collectErrors(page);
   await mockPocketBase(page);
-  await openRoute(page, themeOf(testInfo.project.name), '/archive');
+  const response = await openRoute(page, themeOf(testInfo.project.name), '/archive');
 
+  // R7：主套件的 SSR PB 不可达，归档页必须是 503 故障态并给出重试入口，
+  // 而不是把取数故障伪装成「暂无归档文章」的 200 空态。
+  expect(response?.status(), 'PB 不可达时归档页必须是 503').toBe(503);
   await expect(page.locator('h1:visible')).toHaveText('文章归档');
-  await expect(page.locator('main')).toContainText('暂无归档文章');
+  const alert = page.locator('main [role="alert"]').first();
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText(/503|不可用|失败/);
+  await expect(alert.getByRole('link', { name: /重试/ })).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('暂无归档文章');
 
-  expectCleanErrors(errors, 'B4 /archive');
+  // 文档本身返回 503 会被 Chromium 记一条网络错误：这是 503 契约的自然后果。
+  expectCleanErrorsAllowingDocument503(errors, 'B4 /archive');
 });
 
 test('@route B5 /about：关于博客 + Tech/Feature 按钮契约', async ({ page }, testInfo) => {

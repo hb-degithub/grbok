@@ -22,17 +22,18 @@ import {
 } from './fixtures';
 
 /**
- * 主配置把 SSR 的 PocketBase 指向不监听端口，于是 `/posts/` 的取数契约是
- * 「HTTP 503 + 可读错误区」，其余公开路由仍应 200。
+ * 主配置把 SSR 的 PocketBase 指向不监听端口，于是 `/posts/` 与 `/archive` 的
+ * 取数契约是「HTTP 503 + 可读错误区」，其余公开路由仍应 200。
  *
- * R2 审查阻塞项 I2：这条契约必须被断言而不是被删除——删掉会掩盖「故障被伪装成
- * 200 空列表」的回归。这里既锁定状态码，也锁定错误区的可访问性与重试入口。
+ * R2 审查阻塞项 I2（列表）与 R7（归档）：这条契约必须被断言而不是被删除——
+ * 删掉会掩盖「故障被伪装成 200 空列表/空归档」的回归。这里既锁定状态码，
+ * 也锁定错误区的可访问性与重试入口。
  */
 const EXPECTED_STATUS: Record<(typeof PUBLIC_ROUTES)[number], number> = {
   '/': 200,
   '/posts': 503,
   '/tags': 200,
-  '/archive': 200,
+  '/archive': 503,
   '/about': 200,
   '/links': 200,
   '/guestbook': 200,

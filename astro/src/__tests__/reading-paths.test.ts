@@ -137,19 +137,24 @@ describe('标签 / 归档页 · SSR 数据与字段不丢', () => {
     }
   });
 
-  it('归档页保留 published 过滤、500 条上限与按年月分组', () => {
+  it('归档页改用 SSR 归档模块：真实总数、年份分页、故障态与真实空态', () => {
     const src = readSource('pages/archive.astro');
     for (const token of [
-      'cachedFetchJson',
-      'perPage=500',
-      'status="published"',
-      'groups',
-      'months',
+      'fetchArchive',
+      'Astro.response.status = 503',
+      'role="alert"',
+      'aria-label="归档分页"',
+      'aria-label="归档年份"',
+      'buildArchiveHref',
       '暂无归档文章',
       '文章归档',
     ]) {
       expect(src, `归档页丢失：${token}`).toContain(token);
     }
+    // 旧的「一次 perPage=500 截断 + catch {} 吞异常」写法必须消失：
+    // 前者让第 501 篇不可达并把截断条数当全站总数，后者把故障伪装成空归档。
+    expect(src, '归档页不得再把 500 条硬截断当作全站总数').not.toContain('perPage=500');
+    expect(src, '归档页不得再把取数异常吞成空态').not.toContain('catch {}');
   });
 });
 
