@@ -8,12 +8,42 @@ var ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-
 var BACKOFF_SECONDS = [60, 300, 1800, 7200, 43200];
 var LEASE_MS = 180000;
 var MAX_BATCH = 5;
+// 队列字段长度契约（mail_outbox 集合 text.max = 500）。所有普通变量按该上限校验；
+// content（子评论正文，集合上限 2000）与 actionUrl（含 token）单独放宽。
+var QUEUE_FIELD_MAX = 500;
+var PARENT_REFERENCE_MAX = QUEUE_FIELD_MAX;
+var ELLIPSIS = '\u2026';
 
 function invalid(message) { throw new Error(message || 'invalid outbox input'); }
 function string(value, max, name) {
   var text = String(value || '').trim();
   if (!text || text.length > max) invalid('invalid ' + name);
   return text;
+}
+// Unicode 安全的队列文本裁剪：以 JS 字符串长度（UTF-16 code unit，与 string() 校验
+// 同口径）为预算、按码点前进，绝不切开代理对（emoji）。截断时保留一个省略号，
+// 保证返回值同时满足“≤ max”与“无孤立代理项”。调用方在入队前用它生成父评论引用；
+// enqueue 自身的校验保持严格（超限直接拒绝），不静默改写调用方数据。
+function clipText(value, max) {
+  var text = String(value == null ? '' : value);
+  var limit = Math.floor(Number(max));
+  if (!(limit > 0)) limit = QUEUE_FIELD_MAX;
+  if (text.length <= limit) return text;
+  if (limit <= 1) return ELLIPSIS.slice(0, limit);
+  var budget = limit - 1;
+  var out = '';
+  for (var i = 0; i < text.length;) {
+    var width = 1;
+    var code = text.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      var next = text.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) width = 2;
+    }
+    if (out.length + width > budget) break;
+    out += text.substr(i, width);
+    i += width;
+  }
+  return out + ELLIPSIS;
 }
 function variables(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('invalid variables');
@@ -26,14 +56,16 @@ function variables(value) {
     parentCommenter: true, parentContent: true,
     code: true,
   };
-  // 长字段单独放宽上限：content（评论正文）、actionUrl（含 token 的验证链接）。
+  // 长字段单独放宽上限：content（子评论正文）、actionUrl（含 token 的验证链接）。
+  // parentContent 是“父评论引用”，固定受队列字段 500 上限约束，调用方须先 clipText。
   var longFields = { content: 2000, actionUrl: 1000 };
+  var referenceFields = { parentContent: PARENT_REFERENCE_MAX };
   var result = {};
   var keys = Object.keys(value);
   if (!keys.length || keys.length > 6) invalid('invalid variables');
   for (var i = 0; i < keys.length; i++) {
     if (!allowed[keys[i]]) invalid('invalid variable');
-    var max = longFields[keys[i]] || 500;
+    var max = longFields[keys[i]] || referenceFields[keys[i]] || QUEUE_FIELD_MAX;
     result[keys[i]] = string(value[keys[i]], max, keys[i]);
   }
   if (JSON.stringify(result).length > 16384) invalid('variables too large');
@@ -176,11 +208,14 @@ function render(record) {
   }
   if (record.getString('template_key') === 'comment_reply') {
     var subject = '评论回复: ' + string(vars.postTitle, 160, 'postTitle');
+    // 校验与渲染之间再裁剪一次：历史行若来自旧版本/直接写库，也不会把超长父评论
+    // 整段塞进邮件；clipText 同时保证按码点截断、不切开 emoji。
+    var parentReference = clipText(vars.parentContent, PARENT_REFERENCE_MAX);
     var html = '<h2>你的评论收到回复</h2><p><strong>文章:</strong> ' + templates.escapeHtml(vars.postTitle) +
-      '</p><p><strong>你的评论:</strong></p><blockquote>' + templates.escapeHtml(vars.parentContent) +
+      '</p><p><strong>你的评论:</strong></p><blockquote>' + templates.escapeHtml(parentReference) +
       '</blockquote><p><strong>回复者:</strong> ' + templates.escapeHtml(vars.commenter) + '</p><blockquote>' +
       templates.escapeHtml(vars.content) + '</blockquote><p><a href="' + templates.escapeHtml(vars.postUrl) + '">查看文章</a></p>';
-    var text = '你的评论收到回复\n文章: ' + vars.postTitle + '\n你的评论: ' + vars.parentContent + '\n回复者: ' + vars.commenter + '\n\n' + vars.content + '\n\n' + vars.postUrl;
+    var text = '你的评论收到回复\n文章: ' + vars.postTitle + '\n你的评论: ' + parentReference + '\n回复者: ' + vars.commenter + '\n\n' + vars.content + '\n\n' + vars.postUrl;
     return { subject: subject.slice(0, 255), html: html, text: text };
   }
   if (record.getString('template_key') !== 'comment_new') invalid('unsupported template');
@@ -245,4 +280,12 @@ function processBatch(nowMs, limit) {
   }
   return summary;
 }
-module.exports = { enqueue: enqueue, processBatch: processBatch, _leaseBatch: leaseBatch, _renewLease: renewLease, _render: render };
+module.exports = {
+  enqueue: enqueue,
+  processBatch: processBatch,
+  // 队列长度契约（三条回复通知路径共用，避免各写一套截断口径）
+  clipText: clipText,
+  PARENT_REFERENCE_MAX: PARENT_REFERENCE_MAX,
+  QUEUE_FIELD_MAX: QUEUE_FIELD_MAX,
+  _leaseBatch: leaseBatch, _renewLease: renewLease, _render: render,
+};
