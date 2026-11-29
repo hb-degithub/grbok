@@ -490,13 +490,20 @@ if (typeof window === 'undefined') {
   }
 }
 
+/** 净化结果 + 是否退化（净化器不可用时退化为转义纯文本）。 */
+export interface SanitizedPostHtml {
+  html: string;
+  /** true = 没有走到 DOMPurify，只做了转义兜底；调用方不得把它当成可缓存的稳定产物。 */
+  degraded: boolean;
+}
+
 /**
  * 文章正文专用净化器：浏览器走 DOMPurify，SSR 走 isomorphic-dompurify。
  * 净化后再做 class/style 值级过滤；两路都不可用时退化为转义纯文本（不返回原始 HTML）。
  */
-export function sanitizePostHtml(html: string): string {
+export function sanitizePostHtmlDetailed(html: string): SanitizedPostHtml {
   const source = typeof html === 'string' ? html : String(html ?? '');
-  if (!source) return '';
+  if (!source) return { html: '', degraded: false };
 
   let cleaned: string;
   if (typeof window !== 'undefined') {
@@ -504,25 +511,41 @@ export function sanitizePostHtml(html: string): string {
   } else if (serverSanitize) {
     cleaned = serverSanitize(source, POST_SANITIZE_CONFIG);
   } else {
-    return escapeHtml(source);
+    // 宁可直接显示转义文本，也不返回未净化 HTML；但这已不是稳定产物（P1 不缓存）。
+    return { html: escapeHtml(source), degraded: true };
   }
 
-  return filterPostAttributes(cleaned);
+  return { html: filterPostAttributes(cleaned), degraded: false };
+}
+
+export function sanitizePostHtml(html: string): string {
+  return sanitizePostHtmlDetailed(html).html;
 }
 
 /* -------------------------------------------------------------------------- */
 /* 对外入口                                                                    */
 /* -------------------------------------------------------------------------- */
 
+/** 渲染结果 + 是否退化（解析失败或净化器不可用）。 */
+export interface RenderedMarkdown {
+  html: string;
+  /**
+   * true = 走的是 `<pre>` / 转义兜底路径，而不是「marked → DOMPurify」正常管线。
+   * P1 的 SSR 渲染缓存必须据此跳过缓存，避免把一次故障结果固化成常驻缓存。
+   */
+  degraded: boolean;
+}
+
 /**
  * 把 `posts.content` 里的 Markdown 渲染成可直接 `set:html` 的 HTML。
  *
  * 纯同步函数（同构），永不抛出：Markdown 解析异常时退化为 `<pre>` 纯文本，
- * 保证文章接口异常也不会让整页 500。
+ * 保证文章接口异常也不会让整页 500。`degraded` 标记让调用方（P1 渲染缓存）
+ * 能区分「正常净化产物」与「故障兜底产物」。
  */
-export function renderMarkdown(source: string): string {
+export function renderMarkdownDetailed(source: string): RenderedMarkdown {
   const markdownSource = typeof source === 'string' ? source : source == null ? '' : String(source);
-  if (!markdownSource.trim()) return '';
+  if (!markdownSource.trim()) return { html: '', degraded: false };
 
   let html: string;
   try {
@@ -530,10 +553,18 @@ export function renderMarkdown(source: string): string {
     html = typeof parsed === 'string' ? parsed : '';
   } catch (error) {
     console.error('[markdown] Markdown 解析失败，正文退回纯文本:', error);
-    html = `<pre><code class="hljs">${escapeHtml(markdownSource)}</code></pre>`;
+    return {
+      html: `<pre><code class="hljs">${escapeHtml(markdownSource)}</code></pre>`,
+      degraded: true,
+    };
   }
 
-  return sanitizePostHtml(html);
+  return sanitizePostHtmlDetailed(html);
+}
+
+/** 兼容入口：只关心 HTML 的既有调用方（浏览器预览、单测）继续用这个。 */
+export function renderMarkdown(source: string): string {
+  return renderMarkdownDetailed(source).html;
 }
 
 /**

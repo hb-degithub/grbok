@@ -6,8 +6,7 @@ import TableOfContents from '../../components/posts/TableOfContents';
 import PostActions from '../../components/posts/PostActions';
 import MermaidRenderer from '../../components/posts/MermaidRenderer';
 import ReadingProgress from '../../components/effects/ReadingProgress';
-import { renderMarkdown, stripDuplicateTitleHeading } from '../../lib/markdown';
-import { injectHeadingIds } from '../../lib/post-headings';
+import { renderPostWithCache } from '../../lib/markdown-cache';
 import { fetchRelatedPosts, type RelatedPostLink } from '../../lib/related-posts';
 import { cachedFetchJson } from '../../lib/pb-cache';
 import { pbBaseUrl } from '../../lib/pb-base-url';
@@ -105,23 +104,17 @@ const formattedDate = post?.published_at
   : '';
 
 const readingTime = post?.content ? Math.max(1, Math.ceil(post.content.length / 300)) : 0;
-// posts.content 是 Markdown；renderMarkdown 内部完成 GFM 解析、代码高亮、
-// KaTeX 公式、mermaid 源码容器与净化（详见 src/lib/markdown.ts）。
-let safeContent = post?.content ? renderMarkdown(post.content) : '';
 
-// 文章正文常以 `# 标题` 开头（渲染器已把 h1 降级为 h2），与页面 h1 重复时删掉这一处。
-if (post?.title && safeContent) {
-  safeContent = stripDuplicateTitleHeading(safeContent, post.title);
-}
-
-// 只有正文真的包含 mermaid 图时才挂载客户端岛屿，避免无关文章下载 mermaid。
-const hasMermaid = safeContent.includes('class="mermaid"');
-
-// Extract headings and inject IDs for TOC（R6：稳定 slug + 旧 heading-N 锚点别名）。
-// 解析/注入逻辑抽到 lib/post-headings，供 P1 的渲染缓存复用同一份结果。
-const injectedHeadings = injectHeadingIds(safeContent);
-safeContent = injectedHeadings.html;
-const headings = injectedHeadings.headings;
+// P1：正文渲染 + 净化 + 目录锚点收口到 SSR 专用渲染缓存。
+// 安全顺序：上面 fetchPost 已按 status="published" 取回记录，缓存函数内部还会
+// 再校验一次 status —— 撤稿 / 草稿不会因为旧缓存放行；Markdown 异常退化为 <pre>
+// 的结果也绝不入缓存。缓存值 { safeHtml, headings, hasMermaid } 的生成链路为
+// marked → hljs/KaTeX → DOMPurify → stripDuplicateTitleHeading → injectHeadingIds
+// （见 src/lib/markdown-cache.ts），与 R6 的稳定锚点行为完全一致。
+const renderedPost = post ? renderPostWithCache(post) : null;
+const safeContent = renderedPost?.safeHtml ?? '';
+const headings = renderedPost?.headings ?? [];
+const hasMermaid = renderedPost?.hasMermaid ?? false;
 
 // R6 文末「下一篇 / 相关文章」：只在正文取数成功后查，最多 3 次有限查询；
 // 失败或无候选都返回空数组，静默降级为既有的「返回文章列表 / 返回首页」。
