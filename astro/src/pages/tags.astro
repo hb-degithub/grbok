@@ -4,84 +4,208 @@ import PageShell from '../components/layout/PageShell.astro';
 import SectionHeading from '../components/layout/SectionHeading.astro';
 import { cachedFetchJson } from '../lib/pb-cache';
 import { pbBaseUrl } from '../lib/pb-base-url';
+import {
+  TAG_INDEX_PER_PAGE,
+  TAG_TOP_POST_COUNT,
+  buildTagIndexRows,
+  fetchTagSummaries,
+  normalizeTagPage,
+  sortTagSummaryPosts,
+  tagPageHref,
+} from '../lib/tag-summary';
+import type {
+  TagIndexItem,
+  TagRelationSnapshot,
+  TagSummaryGroup,
+  TagSummaryResult,
+} from '../lib/tag-summary';
+
+/**
+ * 标签索引页（2026-11-28 计划第 17 项）。
+ *
+ * 取数顺序（关键）：
+ *   1. `tags`（当前页）与 `post_tags` 关系快照**并行**发起，各自 try/catch 降级；
+ *   2. 拿到当前页标签 id 后，再请求只读汇总接口，由数据库按标签分组给出
+ *      「已发布文章总数 + 按 published_at DESC, id DESC 的前三篇」；
+ *   3. 汇总失败退回第 1 步的关系快照（标记降级），两级都失败时渲染 `— 篇`
+ *      而不是把未知伪装成 0 篇。
+ *
+ * 分页：`?page=N` + `TAG_INDEX_PER_PAGE=24`，翻页全部是真实 `<a href>`，
+ * 无 JS 也能工作；零篇标签逐行保留。
+ */
+
+// SSR 模式：禁用预渲染，每次请求按 ?page= 动态生成。
+export const prerender = false;
 
 // SSR 取数走服务端回环地址，浏览器侧仍用公网域名（见 pb-base-url.ts）
 const PB_URL = pbBaseUrl();
 
-interface Tag {
-  id: string;
-  name: string;
-  slug: string;
-  description: string;
+const TAG_FETCH_TIMEOUT_MS = 3000;
+const TAG_CACHE_TTL_MS = 60_000;
+
+interface TagPageFetch {
+  items: TagIndexItem[];
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  error?: string;
 }
 
-async function fetchTags(): Promise<Tag[]> {
+/** 标签列表（当前页）。失败返回带 `error` 的空页，页面据此展示故障态。 */
+async function fetchTagPage(page: number): Promise<TagPageFetch> {
+  const fallback: TagPageFetch = {
+    items: [],
+    page,
+    perPage: TAG_INDEX_PER_PAGE,
+    totalItems: 0,
+    totalPages: 0,
+  };
+  const params = new URLSearchParams({
+    sort: '-created,id',
+    fields: 'id,name,slug,description',
+    page: String(page),
+    perPage: String(TAG_INDEX_PER_PAGE),
+  });
   try {
-    const data = await cachedFetchJson<{ items?: Tag[] }>(
-      `${PB_URL}/api/collections/tags/records?sort=-created&perPage=200`,
-      { signal: AbortSignal.timeout(3000) },
-      60_000,
+    const data = await cachedFetchJson<{
+      items?: TagIndexItem[];
+      totalItems?: number;
+      totalPages?: number;
+    }>(
+      `${PB_URL}/api/collections/tags/records?${params.toString()}`,
+      { signal: AbortSignal.timeout(TAG_FETCH_TIMEOUT_MS) },
+      TAG_CACHE_TTL_MS,
     );
-    return data.items ?? [];
-  } catch {
-    return [];
+    const items = Array.isArray(data.items) ? data.items : [];
+    const totalItems =
+      typeof data.totalItems === 'number' && Number.isFinite(data.totalItems)
+        ? Math.max(0, data.totalItems)
+        : items.length;
+    const totalPages =
+      typeof data.totalPages === 'number' && Number.isFinite(data.totalPages)
+        ? Math.max(0, data.totalPages)
+        : totalItems > 0
+          ? Math.ceil(totalItems / TAG_INDEX_PER_PAGE)
+          : 0;
+    return { items, page, perPage: TAG_INDEX_PER_PAGE, totalItems, totalPages };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error('[tags] index_failed', { page, pbUrl: PB_URL, reason });
+    return { ...fallback, error: reason };
   }
 }
 
-const tags = await fetchTags();
-
-// ---- 标签文章聚合：按标签取最新 3 篇已发布文章 ----
 interface PostTagRecord {
   tag_id: string;
+  post_id?: string;
   expand?: {
-    post_id?: { title: string; slug: string; published_at: string; status: string };
+    post_id?: {
+      id?: string;
+      title?: string;
+      slug?: string;
+      published_at?: string;
+      status?: string;
+    };
   };
 }
 
-interface TagPost {
-  title: string;
-  slug: string;
-  published_at: string;
-}
-
-async function fetchTagPostMap(): Promise<Map<string, { posts: TagPost[]; total: number }>> {
-  const map = new Map<string, { posts: TagPost[]; total: number }>();
+/**
+ * 并行的关系快照：只作为汇总接口失败时的降级来源。
+ *
+ * 仍然沿用既有 `post_tags → posts` 展开路径（匿名可读、只保留 published），
+ * 但排序改为与汇总接口一致的 `published_at DESC, id DESC`，同发布时间不再抖动。
+ */
+async function fetchTagPostFallback(): Promise<TagRelationSnapshot> {
+  const groups = new Map<string, TagSummaryGroup>();
   try {
     const data = await cachedFetchJson<{ items?: PostTagRecord[] }>(
-      `${PB_URL}/api/collections/post_tags/records?perPage=500&expand=post_id&fields=tag_id,expand.post_id.title,expand.post_id.slug,expand.post_id.published_at,expand.post_id.status`,
-      { signal: AbortSignal.timeout(3000) },
-      60_000,
+      `${PB_URL}/api/collections/post_tags/records?perPage=500&expand=post_id&fields=tag_id,post_id,expand.post_id.id,expand.post_id.title,expand.post_id.slug,expand.post_id.published_at,expand.post_id.status`,
+      { signal: AbortSignal.timeout(TAG_FETCH_TIMEOUT_MS) },
+      TAG_CACHE_TTL_MS,
     );
-    const records: PostTagRecord[] = data.items ?? [];
+    const records = Array.isArray(data.items) ? data.items : [];
     for (const record of records) {
       const post = record.expand?.post_id;
-      if (!post || post.status !== 'published') continue;
-      const entry = map.get(record.tag_id) ?? { posts: [], total: 0 };
-      entry.posts.push({ title: post.title, slug: post.slug, published_at: post.published_at });
+      if (!post || post.status !== 'published' || !post.id || !post.slug) continue;
+      const tagId = String(record.tag_id ?? '');
+      if (!tagId) continue;
+      const entry = groups.get(tagId) ?? { total: 0, posts: [] };
       entry.total += 1;
-      map.set(record.tag_id, entry);
+      entry.posts.push({
+        id: post.id,
+        title: typeof post.title === 'string' ? post.title : '',
+        slug: post.slug,
+        published_at: typeof post.published_at === 'string' ? post.published_at : '',
+      });
+      groups.set(tagId, entry);
     }
-    // 每个标签按发布时间降序，只保留前 3 篇展示
-    for (const entry of map.values()) {
-      entry.posts.sort((a, b) => new Date(b.published_at).getTime() - new Date(a.published_at).getTime());
-      entry.posts = entry.posts.slice(0, 3);
+    for (const entry of groups.values()) {
+      entry.posts = sortTagSummaryPosts(entry.posts).slice(0, TAG_TOP_POST_COUNT);
     }
-  } catch {
-    // post_tags 拉取失败时按无文章处理，标签卡片仍正常渲染
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error('[tags] relation_fallback_failed', { pbUrl: PB_URL, reason });
+    return { groups, error: reason };
   }
-  return map;
+  return { groups };
 }
 
-const tagPostMap = await fetchTagPostMap();
+// 页码状态放在 URL 上（?page=N）：SSR 真分页，无 JS 也能翻页。
+const requestedPage = normalizeTagPage(Astro.url.searchParams.get('page'));
+
+// 第 17 项第一步：标签列表与文章关系查询并行，两者各自降级。
+const [tagPage, relationFallback] = await Promise.all([
+  fetchTagPage(requestedPage),
+  fetchTagPostFallback(),
+]);
+
+if (tagPage.error) {
+  Astro.response.status = 503;
+}
+
+// 第二步：用数据库对「当前页标签」分组，得到准确总数与最新三篇。
+let summary: TagSummaryResult = { ok: true, groups: new Map() };
+if (tagPage.items.length > 0) {
+  summary = await fetchTagSummaries(tagPage.items.map((tag) => tag.id));
+  if (!summary.ok) {
+    console.error('[tags] summary_degraded', { page: requestedPage, reason: summary.error });
+  }
+}
+
+const rows = buildTagIndexRows(tagPage.items, summary, relationFallback);
+
+// 越界页仍按请求页取数（PB 可能返回空 items）；导航回退到真实最后一页。
+const effectivePage =
+  tagPage.totalPages > 0 ? Math.min(requestedPage, tagPage.totalPages) : requestedPage;
+
+/** 分页窗口：首页、末页与当前页前后各 2 页；空档用省略号。 */
+function buildPageWindow(page: number, totalPages: number): Array<number | 'gap'> {
+  if (totalPages <= 1) return [];
+  const wanted = new Set<number>([1, totalPages, page, page - 1, page + 1, page - 2, page + 2]);
+  const numbers = [...wanted]
+    .filter((value) => value >= 1 && value <= totalPages)
+    .sort((left, right) => left - right);
+  const out: Array<number | 'gap'> = [];
+  let previous = 0;
+  for (const number of numbers) {
+    if (previous > 0 && number - previous > 1) out.push('gap');
+    out.push(number);
+    previous = number;
+  }
+  return out;
+}
+
+const pageWindow = buildPageWindow(effectivePage, tagPage.totalPages);
+
+/** 序号：两位数等宽对齐；跨页时使用全局序号。 */
+function formatOrdinal(index: number): string {
+  return String(index + 1).padStart(2, '0');
+}
 
 function formatMonthDay(iso: string): string {
   if (!iso) return '';
   return new Date(iso).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
-}
-
-/** 两位序号：编号索引统一等宽对齐。 */
-function formatOrdinal(index: number): string {
-  return String(index + 1).padStart(2, '0');
 }
 ---
 
@@ -98,88 +222,194 @@ function formatOrdinal(index: number): string {
         eyebrow="Tags"
         level="h2"
         title="全部标签"
-        description={`共 ${tags.length} 个标签，每个标签下附最近 3 篇已发布文章。`}
+        description={`共 ${tagPage.totalItems} 个标签，每页 ${TAG_INDEX_PER_PAGE} 个；每个标签下附最近 ${TAG_TOP_POST_COUNT} 篇已发布文章。`}
       />
 
-      {tags.length === 0 ? (
+      {tagPage.error ? (
+        <div role="alert" class="border-y border-[var(--sf-line)] px-1 py-16 text-center">
+          <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">
+            Unavailable / 503
+          </p>
+          <p class="mt-3 text-[var(--sf-ink-2)]">标签列表暂时无法加载</p>
+          <p class="mt-2 text-sm text-[var(--sf-ink-3)]">服务端读取标签失败，请稍后重试。</p>
+          <p class="mt-4">
+            <a
+              href="/tags"
+              class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+            >
+              重新加载 →
+            </a>
+          </p>
+        </div>
+      ) : rows.length === 0 ? (
         <div class="border-y border-[var(--sf-line)] px-1 py-16 text-center">
           <p class="font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">Empty / 0</p>
-          <p class="mt-3 text-[var(--sf-ink-2)]">暂无标签</p>
-          <p class="mt-2 text-sm text-[var(--sf-ink-3)]">请先在 PocketBase 中创建标签。</p>
+          <p class="mt-3 text-[var(--sf-ink-2)]">
+            {tagPage.totalItems === 0 ? '暂无标签' : '该页没有标签'}
+          </p>
+          {tagPage.totalItems === 0 ? (
+            <p class="mt-2 text-sm text-[var(--sf-ink-3)]">请先在 PocketBase 中创建标签。</p>
+          ) : (
+            <p class="mt-2 text-sm text-[var(--sf-ink-3)]">
+              <a
+                href={tagPageHref(1)}
+                class="text-[var(--sf-accent-ink)] no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+              >
+                回到第 1 页
+              </a>
+            </p>
+          )}
         </div>
       ) : (
-        <ol role="list" aria-labelledby="all-tags-title" class="list-none border-t border-[var(--sf-line)] p-0">
-          {tags.map((tag, index) => {
-            const agg = tagPostMap.get(tag.id);
-            return (
-              <li class="border-b border-[var(--sf-line-soft)]">
-                <div class="grid gap-x-6 gap-y-2 py-5 sm:grid-cols-[3rem_minmax(0,1fr)_auto] sm:items-start">
-                  <span
-                    aria-hidden="true"
-                    class="font-mono text-caption leading-6 tracking-[0.12em] text-[var(--sf-ink-3)]"
-                  >
-                    {formatOrdinal(index)}
-                  </span>
+        <>
+          {!summary.ok && (
+            <div
+              role="alert"
+              class="mb-6 border-y border-[var(--sf-line)] bg-[var(--sf-surface-2)]/60 px-4 py-3 text-sm text-[var(--sf-ink-2)]"
+            >
+              文章统计暂时不可用，当前按最近关系降级展示；标签文章总数可能不完整。
+            </div>
+          )}
 
-                  <div class="min-w-0">
-                    <h3 class="text-lg font-semibold leading-snug text-[var(--sf-ink)]">
-                      <a
-                        href={`/tags/${tag.slug}`}
-                        class="no-underline transition-colors duration-200 hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
-                      >
-                        {tag.name}
-                      </a>
-                    </h3>
-                    {tag.description && (
-                      <p class="mt-1 line-clamp-2 text-sm leading-relaxed text-[var(--sf-ink-3)]">
-                        {tag.description}
-                      </p>
-                    )}
+          <ol role="list" aria-labelledby="all-tags-title" class="list-none border-t border-[var(--sf-line)] p-0">
+            {rows.map((row, index) => {
+              const tag = row.tag;
+              const ordinal = (effectivePage - 1) * TAG_INDEX_PER_PAGE + index + 1;
+              const totalLabel = row.total === null ? '— 篇' : `${row.total} 篇`;
+              return (
+                <li class="border-b border-[var(--sf-line-soft)]">
+                  <div class="grid gap-x-6 gap-y-2 py-5 sm:grid-cols-[3rem_minmax(0,1fr)_auto] sm:items-start">
+                    <span
+                      aria-hidden="true"
+                      class="font-mono text-caption leading-6 tracking-[0.12em] text-[var(--sf-ink-3)]"
+                    >
+                      {formatOrdinal(ordinal - 1)}
+                    </span>
 
-                    <div class="mt-3 border-t border-[var(--sf-line-soft)] pt-2.5">
-                      {agg && agg.total > 0 ? (
-                        <ul class="list-none space-y-1.5 p-0">
-                          {agg.posts.map((post) => (
-                            <li class="flex items-baseline gap-3">
-                              <a
-                                href={`/posts/${post.slug}`}
-                                class="min-w-0 flex-1 truncate text-sm text-[var(--sf-ink-2)] no-underline transition-colors duration-200 hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
-                              >
-                                {post.title}
-                              </a>
-                              <time
-                                datetime={post.published_at}
-                                class="shrink-0 font-mono text-caption text-[var(--sf-ink-3)]"
-                              >
-                                {formatMonthDay(post.published_at)}
-                              </time>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p class="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">暂无文章</p>
+                    <div class="min-w-0">
+                      <h3 class="text-lg font-semibold leading-snug text-[var(--sf-ink)]">
+                        <a
+                          href={`/tags/${tag.slug}`}
+                          class="no-underline transition-colors duration-200 hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                        >
+                          {tag.name}
+                        </a>
+                      </h3>
+                      {tag.description && (
+                        <p class="mt-1 line-clamp-2 text-sm leading-relaxed text-[var(--sf-ink-3)]">
+                          {tag.description}
+                        </p>
+                      )}
+
+                      <div class="mt-3 border-t border-[var(--sf-line-soft)] pt-2.5">
+                        {row.posts.length > 0 ? (
+                          <ul class="list-none space-y-1.5 p-0">
+                            {row.posts.map((post) => (
+                              <li class="flex items-baseline gap-3">
+                                <a
+                                  href={`/posts/${post.slug}`}
+                                  class="min-w-0 flex-1 truncate text-sm text-[var(--sf-ink-2)] no-underline transition-colors duration-200 hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                                >
+                                  {post.title}
+                                </a>
+                                <time
+                                  datetime={post.published_at}
+                                  class="shrink-0 font-mono text-caption text-[var(--sf-ink-3)]"
+                                >
+                                  {formatMonthDay(post.published_at)}
+                                </time>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p class="font-mono text-caption uppercase tracking-[0.14em] text-[var(--sf-ink-3)]">
+                            暂无文章
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div class="flex items-center justify-between gap-4 sm:flex-col sm:items-end sm:gap-1.5">
+                      <span class="font-mono text-caption tabular-nums tracking-[0.1em] text-[var(--sf-ink-3)]">
+                        {totalLabel}
+                      </span>
+                      {row.total !== null && row.total > TAG_TOP_POST_COUNT && (
+                        <a
+                          href={`/tags/${tag.slug}`}
+                          class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                        >
+                          全部 →
+                        </a>
                       )}
                     </div>
                   </div>
+                </li>
+              );
+            })}
+          </ol>
 
-                  <div class="flex items-center justify-between gap-4 sm:flex-col sm:items-end sm:gap-1.5">
-                    <span class="font-mono text-caption tabular-nums tracking-[0.1em] text-[var(--sf-ink-3)]">
-                      {agg?.total ?? 0} 篇
-                    </span>
-                    {agg && agg.total > 3 && (
-                      <a
-                        href={`/tags/${tag.slug}`}
-                        class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+          {tagPage.totalPages > 1 && (
+            <nav
+              aria-label="标签分页"
+              class="mt-10 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--sf-line)] pt-5"
+            >
+              {effectivePage > 1 ? (
+                <a
+                  href={tagPageHref(effectivePage - 1)}
+                  rel="prev"
+                  class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                >
+                  ← 上一页
+                </a>
+              ) : (
+                <span aria-hidden="true" class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-3)] opacity-50">
+                  ← 上一页
+                </span>
+              )}
+
+              <ol class="flex list-none items-center gap-1 p-0">
+                {pageWindow.map((entry) => (
+                  <li>
+                    {entry === 'gap' ? (
+                      <span aria-hidden="true" class="px-1 font-mono text-caption text-[var(--sf-ink-3)]">
+                        …
+                      </span>
+                    ) : entry === effectivePage ? (
+                      <span
+                        aria-current="page"
+                        class="px-2 py-1 font-mono text-caption tabular-nums text-[var(--sf-ink)]"
                       >
-                        全部 →
+                        {entry}
+                      </span>
+                    ) : (
+                      <a
+                        href={tagPageHref(entry)}
+                        aria-label={`第 ${entry} 页`}
+                        class="px-2 py-1 font-mono text-caption tabular-nums text-[var(--sf-ink-3)] no-underline hover:text-[var(--sf-accent-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                      >
+                        {entry}
                       </a>
                     )}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+                  </li>
+                ))}
+              </ol>
+
+              {effectivePage < tagPage.totalPages ? (
+                <a
+                  href={tagPageHref(effectivePage + 1)}
+                  rel="next"
+                  class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-accent-ink)] no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                >
+                  下一页 →
+                </a>
+              ) : (
+                <span aria-hidden="true" class="font-mono text-caption uppercase tracking-[0.12em] text-[var(--sf-ink-3)] opacity-50">
+                  下一页 →
+                </span>
+              )}
+            </nav>
+          )}
+        </>
       )}
     </PageShell>
   </div>
