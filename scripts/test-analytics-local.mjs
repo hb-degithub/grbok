@@ -2316,16 +2316,54 @@ async function runAnalyticsApiFlow(pb) {
   assert(publicAgain.topDevices === null, 'the public 7d cache entry leaked the admin device distribution');
   assert(Array.isArray(adminAgain.topDevices), 'the admin 7d cache entry lost the device distribution');
 
-  // ---------------------------------------------------------------- posts 索引缓存
-  log('[api] published post index is built once per TTL and never per request');
+  // ---------------------------------------------------------------- 排行取数契约（Task 13）
+  // 总览不查分页总数、排行只聚合一次；文章标签只按「入榜 ID」批量读取，
+  // 国家/设备等维度不加载全站文章。计数由 pb_hooks/lib/analytics_query.js 的诊断
+  // 计数器提供（生产路由从不读取），细节矩阵见 scripts/test-analytics-ranking-local.mjs。
+  log('[api] overview ranks without a pagination total and reads labels only for ranked ids');
   apiJson(await request(pb, 'POST', '/api/test/analytics-api/reset-caches'), 'reset analytics caches');
-  apiJson(await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.admin }), '30d admin overview (cold post index)');
-  apiJson(await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin }), '7d admin overview (warm post index)');
-  const cacheStats = apiJson(await request(pb, 'GET', '/api/test/analytics-api/cache-stats'), 'analytics cache stats');
-  assert(cacheStats.postIndexBuilds === 1, `post index builds=${cacheStats.postIndexBuilds}, expected exactly 1 for two requests`);
-  assert(cacheStats.postIndexHits >= 1, `post index hits=${cacheStats.postIndexHits}, expected at least 1 cache hit`);
-  assert(cacheStats.postIndexEntries >= 3, `post index entries=${cacheStats.postIndexEntries}, expected the published posts`);
-  assert(cacheStats.postIndexComplete === true, 'the published post index must be built completely, not truncated at 5000');
+  apiJson(await apiCall(pb, '/api/analytics/overview?range=30d', { token: auth.admin }), '30d admin overview (cold label cache)');
+  const coldStats = apiJson(await request(pb, 'GET', '/api/test/analytics-api/cache-stats'), 'analytics cache stats (cold)');
+  assert(
+    coldStats.rankingTotals === 0,
+    `overview ranking totals=${coldStats.rankingTotals}, expected 0 (overview never paginates)`,
+  );
+  assert(
+    coldStats.rankingPages >= coldStats.rankingCalls && coldStats.rankingPages <= coldStats.rankingCalls * 2,
+    `overview ranking calls=${coldStats.rankingCalls} pages=${coldStats.rankingPages} (mixed-daily has at most two sources per ranking and no extra total pass)`,
+  );
+  assert(coldStats.postLabelQueries >= 1, 'the top posts branch must resolve labels for the ranked ids');
+  assert(
+    coldStats.postLabelRows <= 10,
+    `label reads=${coldStats.postLabelRows} rows, expected only the ranked post ids (never the whole site)`,
+  );
+  apiJson(await apiCall(pb, '/api/analytics/overview?range=7d', { token: auth.admin }), '7d admin overview (warm label cache)');
+  const warmStats = apiJson(await request(pb, 'GET', '/api/test/analytics-api/cache-stats'), 'analytics cache stats (warm)');
+  assert(
+    warmStats.postLabelQueries === coldStats.postLabelQueries,
+    `a second overview re-read ${warmStats.postLabelQueries - coldStats.postLabelQueries} label batch(es), expected 0`,
+  );
+
+  log('[api] an empty ranking returns total 0 without touching the posts table');
+  apiJson(await request(pb, 'POST', '/api/test/analytics-api/reset-caches'), 'reset caches before the empty ranking');
+  const emptyRanking = apiJson(
+    await apiCall(
+      pb,
+      '/api/analytics/drilldown?range=30d&dimension=post&referrerOrigin=' + encodeURIComponent('https://never.example'),
+      { token: auth.admin, stepUp: adminStepUp },
+    ),
+    'empty ranking drilldown',
+  );
+  assert(emptyRanking.items.length === 0, `empty ranking returned ${emptyRanking.items.length} item(s)`);
+  assert(
+    emptyRanking.pagination.total === 0 && emptyRanking.pagination.totalPages === 0,
+    `empty ranking pagination=${JSON.stringify(emptyRanking.pagination)}`,
+  );
+  const emptyStats = apiJson(await request(pb, 'GET', '/api/test/analytics-api/cache-stats'), 'analytics cache stats (empty ranking)');
+  assert(
+    emptyStats.postLabelQueries === 0,
+    `an empty ranking read ${emptyStats.postLabelQueries} label batch(es), expected 0`,
+  );
 
   // ---------------------------------------------------------------- 匿名 overview 限流
   log('[api] anonymous overview is rate limited per client IP (30/min)');

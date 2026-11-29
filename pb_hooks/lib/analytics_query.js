@@ -25,6 +25,16 @@
 //   * 90d 及更长区间永不提供环比（上周期必然越过 raw 保留边界）；
 //   * 缺失日（水位内没有 daily 行）进入 coverage.missingDays，series 不补 0。
 //
+// 排行取数（2026-11-29 Task 13）：先区分「只取榜单」与「需要分页总数」。
+//   * 只取榜单（overview 的全部排行、CSV 导出）绝不额外执行聚合：分页总数无人
+//     使用，导出用实际行数；
+//   * 需要分页总数的下钻在最终 key 分组上挂 COUNT(*) OVER ()，一次聚合同时得到
+//     行与总数；只有「越界空页」（0 行且 offset>0）才补一条 COUNT 聚合拿精确
+//     total，因此总览/首页/末页都只有一次聚合；
+//   * 文章标签只在真正需要标签的分支（post 维度排行、topPosts）按「入榜 ID」
+//     分批批量读取，国家/设备等维度不加载文章表；按日去重累加的 visitor_days、
+//     同分排序（views DESC, key ASC）与混合窗口规则保持不变。
+//
 // PB JSVM 兼容：CommonJS 导出；不使用原生数组方法，循环统一用 for。
 
 var time = require('./analytics_time.js');
@@ -53,14 +63,15 @@ var OVERVIEW_RATE_WINDOW_MS = 60 * 1000;
 // 更高阈值；admin / super_admin 豁免（后台工作台会并发多图查询）。
 var OVERVIEW_RATE_LIMIT_AUTHOR_PER_MIN = 60;
 
-// 已发布文章标题索引的进程内短 TTL（60s）。缓存同时记录 posts 的已发布数量作为
-// 版本探针：发布/下架会改变计数，旧索引立即失效；只改标题时最多滞后一个 TTL，
-// 不影响「是否已下架」的可见性判定（可见性只由 status 决定）。
-// 构建时按 500 条分页读取全部已发布文章，绝不在 5000 处截断（截断会把之后的文章
-// 错标成「已下架」）；实际上限只是防御，超限时由 resolvePostKeys 按 key 补查。
-var POST_INDEX_TTL_MS = 60 * 1000;
-var POST_INDEX_PAGE_SIZE = 500;
-var POST_INDEX_MAX_PAGES = 100;
+// 文章标签（title/slug）的按需批量解析。只有真正需要文章标签的分支（post 维度
+// 排行、topPosts）才读取，而且只读「入榜的 ID」：先收集 key，再按批
+// SELECT id, title, slug WHERE status='published' AND id IN (...)。绝不扫描全站
+// 文章；国家/设备等维度不加载文章表。
+var POST_LABEL_TTL_MS = 60 * 1000;
+// 单批 IN(...) 的 key 上限：大导出（≤10001 行）必须分批读取，避免 SQLite 的绑定
+// 参数上限，也避免一条巨型查询。已撤稿/已删除的 key 不进缓存，下次仍会重新确认。
+var POST_LABEL_BATCH_SIZE = 200;
+var POST_LABEL_CACHE_MAX = 4096;
 
 var CODES = {
   INVALID_RANGE: 'INVALID_RANGE',
@@ -372,6 +383,15 @@ function paginate(total, page, limit) {
   return { total: safeTotal, page: safePage, limit: safeLimit, totalPages: totalPages };
 }
 
+// 分页总数是否真的被使用（「只取榜单」与「需要分页总数」的唯一判定点）：
+//   * drilldown 的分页 DTO 需要精确 total；
+//   * overview 的排行只取前 N（pagination.total 从未被读取）；
+//   * CSV 导出用实际返回行数（X-Exported-Rows），同样不需要聚合总数。
+// Node 纯测试直接锁定该决策，避免以后又有调用点顺手去查一次 COUNT。
+function rankingNeedsTotal(kind) {
+  return kind === 'drilldown';
+}
+
 // mixed-daily 合并两套来源的排行：按 key 求和后统一用
 // views DESC, key ASC 排序，绝不把「同一请求的两个来源」结果拼成两段。
 function mergeRankings(lists, limit) {
@@ -512,11 +532,51 @@ function buildCsv(lines) {
 
 // ---------------------------------------------------------------- SQL 白名单
 
+// 诊断计数（只累加整数，不做 I/O）。本地驱动用它断言「总览不查 total」「下钻只
+// 聚合一次」「标签只按入榜 ID 读取」；生产路由从不读取这些计数。
+function queryCountersStore() {
+  if (!globalThis.analyticsQueryCounters) {
+    globalThis.analyticsQueryCounters = {
+      sqlQueries: 0,
+      rankingCalls: 0,
+      rankingPages: 0,
+      rankingTotals: 0,
+    };
+  }
+  return globalThis.analyticsQueryCounters;
+}
+
+function queryStats() {
+  var counters = queryCountersStore();
+  var labelStats = postLabelStatsStore();
+  var labelStore = postLabelStore();
+  return {
+    sqlQueries: Number(counters.sqlQueries || 0),
+    rankingCalls: Number(counters.rankingCalls || 0),
+    rankingPages: Number(counters.rankingPages || 0),
+    rankingTotals: Number(counters.rankingTotals || 0),
+    postLabelQueries: Number(labelStats.queries || 0),
+    postLabelRows: Number(labelStats.rows || 0),
+    postLabelEntries: Object.keys(labelStore.map || {}).length,
+  };
+}
+
+function resetQueryStats() {
+  globalThis.analyticsQueryCounters = {
+    sqlQueries: 0,
+    rankingCalls: 0,
+    rankingPages: 0,
+    rankingTotals: 0,
+  };
+  globalThis.analyticsPostLabelStats = { queries: 0, rows: 0 };
+}
+
 function sqlLiteral(value) {
   return "'" + String(value === null || value === undefined ? '' : value).replace(/'/g, "''") + "'";
 }
 
 function queryRows(dao, sql, params, model) {
+  queryCountersStore().sqlQueries++;
   var rows = arrayOf(new DynamicModel(model));
   dao.db().newQuery(sql).bind(params || {}).all(rows);
   return rows;
@@ -531,6 +591,54 @@ function makeModel(key) {
   var model = {};
   model[key] = 0;
   return model;
+}
+
+// 分页聚合（唯一形状）：子查询先按 (day, key) 去重累加，外层再按 key 汇总，
+// 因此 visitor_days 恒等于「每日去重访客之和」，与 rollup 口径一致。
+//   * withTotal=false：只有一次分组聚合（只取榜单）；
+//   * withTotal=true ：同一次聚合上挂 COUNT(*) OVER ()，行与总数一起返回；
+//     窗口函数在 GROUP BY 之后求值，total 就是 distinct key 的数量。
+function rankingPageSql(subquery, withTotal) {
+  return 'SELECT k AS key, SUM(v) AS views, SUM(u) AS visitor_days'
+    + (withTotal ? ', COUNT(*) OVER () AS total' : '')
+    + ' FROM (' + subquery + ')'
+    + ' GROUP BY k ORDER BY SUM(v) DESC, k ASC LIMIT {:limit} OFFSET {:offset}';
+}
+
+// 越界空页的兜底：LIMIT/OFFSET 返回 0 行时 COUNT(*) OVER () 没有行可挂，
+// 才执行这一条 COUNT 聚合拿精确 total（只用于 offset>0 的空页）。
+function rankingTotalSql(subquery) {
+  return 'SELECT COUNT(*) AS total FROM (SELECT k FROM (' + subquery + ') GROUP BY k)';
+}
+
+// 行 → 排行结果：total 只在请求时返回；正常页从 COUNT(*) OVER () 读取，
+// 只有「0 行且 offset>0」的越界空页才补一次 COUNT（绝不把空页当成 0）。
+function rankingResult(dao, rows, subquery, params, wantsTotal, offset) {
+  var total = null;
+  if (wantsTotal) {
+    if (rows.length) {
+      total = Number(rows[0].total || 0);
+    } else if (offset > 0) {
+      var countParams = {};
+      for (var name in params) {
+        if (name === 'limit' || name === 'offset') continue;
+        countParams[name] = params[name];
+      }
+      queryCountersStore().rankingTotals++;
+      total = countRows(dao, rankingTotalSql(subquery), countParams, 'total');
+    } else {
+      total = 0;
+    }
+  }
+  var items = [];
+  for (var i = 0; i < rows.length; i++) {
+    items.push({
+      key: String(rows[i].key),
+      views: Number(rows[i].views || 0),
+      visitorDays: Number(rows[i].visitor_days || 0),
+    });
+  }
+  return { total: total, items: items };
 }
 
 // 与 analytics_rollup.aggregateDaily 完全一致的 geo 判定 CASE：显式 unavailable
@@ -912,7 +1020,8 @@ function regionKeyExpression(dao, fromDay, toDay) {
   return 'CASE' + whens + ' ELSE ' + fallback + ' END';
 }
 
-function rawRanking(dao, dimension, fromDay, toDay, filters, limit, offset) {
+function rawRanking(dao, dimension, fromDay, toDay, filters, limit, offset, needsTotal) {
+  var wantsTotal = needsTotal === true;
   var plan = dimensionPlan(dao, dimension, fromDay, toDay);
   var params = {};
   var bounds = dayBoundaries(fromDay, toDay);
@@ -922,210 +1031,161 @@ function rawRanking(dao, dimension, fromDay, toDay, filters, limit, offset) {
     + ' COUNT(*) AS v, COUNT(DISTINCT pv.visitor_hash) AS u'
     + ' FROM page_views pv' + plan.join + ' WHERE ' + where
     + ' GROUP BY d, k';
-  var total = countRows(
-    dao,
-    // 子查询按 (day, key) 分组，分页总数必须是 distinct key 的数量，
-    // 否则 total 会变成「日 × key」的组合数。
-    'SELECT COUNT(*) AS total FROM (SELECT k FROM (' + subquery + ') GROUP BY k)',
-    params,
-    'total',
-  );
   params.limit = limit;
   params.offset = offset;
-  var rows = queryRows(
-    dao,
-    'SELECT k AS key, SUM(v) AS views, SUM(u) AS visitor_days FROM (' + subquery + ')'
-    + ' GROUP BY k ORDER BY SUM(v) DESC, k ASC LIMIT {:limit} OFFSET {:offset}',
-    params,
-    { key: '', views: 0, visitor_days: 0 },
-  );
-  var items = [];
-  for (var i = 0; i < rows.length; i++) {
-    items.push({
-      key: String(rows[i].key),
-      views: Number(rows[i].views || 0),
-      visitorDays: Number(rows[i].visitor_days || 0),
-    });
-  }
-  return { total: total, items: items };
+  var model = { key: '', views: 0, visitor_days: 0 };
+  if (wantsTotal) model.total = 0;
+  queryCountersStore().rankingPages++;
+  var rows = queryRows(dao, rankingPageSql(subquery, wantsTotal), params, model);
+  // 子查询按 (day, key) 分组，分页总数必须是 distinct key 的数量，
+  // 否则 total 会变成「日 × key」的组合数（COUNT(*) OVER () 在 k 分组上求值）。
+  return rankingResult(dao, rows, subquery, params, wantsTotal, offset);
 }
 
-function rollupRanking(dao, dimension, fromDay, toDay, limit, offset) {
+function rollupRanking(dao, dimension, fromDay, toDay, limit, offset, needsTotal) {
+  var wantsTotal = needsTotal === true;
   var params = { dimension: dimension, fromDay: fromDay, toDay: toDay };
-  var total = countRows(
-    dao,
-    'SELECT COUNT(*) AS total FROM (SELECT value_key FROM analytics_daily_dimensions'
-    + ' WHERE dimension = {:dimension} AND day >= {:fromDay} AND day <= {:toDay}'
-    + ' GROUP BY value_key)',
-    params,
-    'total',
-  );
   params.limit = limit;
   params.offset = offset;
-  var rows = queryRows(
-    dao,
-    'SELECT value_key AS key, SUM(page_views) AS views, SUM(visitor_days) AS visitor_days'
+  var model = { key: '', views: 0, visitor_days: 0 };
+  if (wantsTotal) model.total = 0;
+  var subquery = 'SELECT value_key AS k, SUM(page_views) AS v, SUM(visitor_days) AS u'
     + ' FROM analytics_daily_dimensions'
     + ' WHERE dimension = {:dimension} AND day >= {:fromDay} AND day <= {:toDay}'
-    + ' GROUP BY value_key ORDER BY SUM(page_views) DESC, value_key ASC'
+    + ' GROUP BY value_key';
+  queryCountersStore().rankingPages++;
+  var rows = queryRows(
+    dao,
+    'SELECT k AS key, SUM(v) AS views, SUM(u) AS visitor_days'
+    + (wantsTotal ? ', COUNT(*) OVER () AS total' : '')
+    + ' FROM (' + subquery + ') GROUP BY k ORDER BY SUM(v) DESC, k ASC'
     + ' LIMIT {:limit} OFFSET {:offset}',
     params,
-    { key: '', views: 0, visitor_days: 0 },
+    model,
   );
-  var items = [];
-  for (var i = 0; i < rows.length; i++) {
-    items.push({
-      key: String(rows[i].key),
-      views: Number(rows[i].views || 0),
-      visitorDays: Number(rows[i].visitor_days || 0),
-    });
-  }
-  return { total: total, items: items };
+  return rankingResult(dao, rows, subquery, params, wantsTotal, offset);
 }
 
 // 排行取数：按 plan.mode 选择来源（overview 的固定排行与 drilldown 的
 // 分页排行共用这一入口）。mixed-daily 只用于无筛选 overview，两段来源按 key
 // 求和后重新排序，不产生「先 rollup 段再 raw 段」的伪排行。
-function collectRanking(dao, plan, filters, dimension, limit, offset) {
+// options.needsTotal：只有下钻需要精确分页总数（见 rankingNeedsTotal）；
+// 两段来源各自取 RANKING_FETCH_CAP 时同样不查 total。
+function collectRanking(dao, plan, filters, dimension, limit, offset, options) {
+  var wantsTotal = !!(options && options.needsTotal);
+  queryCountersStore().rankingCalls++;
   var coveredStart = plan.coveredStartDay;
   var windowEnd = plan.metricEndDay;
   if (!time.isValidDay(coveredStart) || !time.isValidDay(windowEnd) || coveredStart > windowEnd) {
+    // 窗口为空 = 真实的 0 行，total 是精确的 0（不是未知）。
     return { total: 0, items: [] };
   }
   if (plan.mode === 'raw') {
-    return rawRanking(dao, dimension, coveredStart, windowEnd, filters, limit, offset);
+    return rawRanking(dao, dimension, coveredStart, windowEnd, filters, limit, offset, wantsTotal);
   }
   if (plan.mode === 'rollup') {
-    return rollupRanking(dao, dimension, coveredStart, windowEnd, limit, offset);
+    return rollupRanking(dao, dimension, coveredStart, windowEnd, limit, offset, wantsTotal);
   }
-  // mixed-daily：overview 排行只用前 N，不需要精确 total。
+  // mixed-daily：overview 排行只用前 N，没有精确的分页总数（合并结果被 limit
+  // 截断）；needsTotal 只可能来自下钻，而下钻永不进入 mixed-daily（plan.mode
+  // 为 raw / rollup）。
   var rollupEnd = plan.effectiveEndDay && plan.effectiveEndDay <= windowEnd
     ? plan.effectiveEndDay
     : '';
   var lists = [];
   if (rollupEnd && rollupEnd >= coveredStart) {
-    lists.push(rollupRanking(dao, dimension, coveredStart, rollupEnd, RANKING_FETCH_CAP, 0).items);
+    lists.push(rollupRanking(dao, dimension, coveredStart, rollupEnd, RANKING_FETCH_CAP, 0, false).items);
   }
   var rawStart = rollupEnd ? time.shiftDay(rollupEnd, 1) : coveredStart;
   if (rawStart < plan.rawFromDay) rawStart = plan.rawFromDay;
   if (rawStart <= windowEnd) {
-    lists.push(rawRanking(dao, dimension, rawStart, windowEnd, filters, RANKING_FETCH_CAP, 0).items);
+    lists.push(rawRanking(dao, dimension, rawStart, windowEnd, filters, RANKING_FETCH_CAP, 0, false).items);
   }
   var merged = mergeRankings(lists, limit);
-  return { total: merged.length, items: merged };
+  return { total: wantsTotal ? merged.length : null, items: merged };
 }
 
-// ---------------------------------------------------------------- 已发布文章索引
+// ---------------------------------------------------------------- 文章标签（按需）
 
-function postIndexStore() {
-  if (!globalThis.analyticsPostIndexCache) globalThis.analyticsPostIndexCache = {};
-  return globalThis.analyticsPostIndexCache;
-}
-
-function postIndexStatsStore() {
-  if (!globalThis.analyticsPostIndexStats) globalThis.analyticsPostIndexStats = { builds: 0, hits: 0 };
-  return globalThis.analyticsPostIndexStats;
-}
-
-// 版本探针：已发布文章数量。发布/下架会改变计数 → 旧索引立即失效；只改标题时
-// 最多滞后一个 TTL（60s），不影响「是否已下架」的可见性判定。
-function postIndexVersion(dao) {
-  try {
-    return 'v' + countRows(
-      dao,
-      "SELECT COUNT(*) AS total FROM posts WHERE status = 'published'",
-      {},
-      'total',
-    );
-  } catch (_) {
-    return 'unknown';
+function postLabelStore() {
+  if (!globalThis.analyticsPostLabelCache) {
+    globalThis.analyticsPostLabelCache = { expiry: 0, map: {} };
   }
+  return globalThis.analyticsPostLabelCache;
 }
 
-// 完整索引：分页读取全部已发布文章，绝不在 5000 处截断（截断会把之后的文章错标成
-// 「已下架」）。100 页 × 500 条（5 万篇）只是防御上限，超过时由 resolvePostKeys 按
-// key 补查，因此超大规模站点也不会把已发布文章错标成 unavailable。
-function buildPostIndex(dao) {
-  var map = {};
-  var complete = false;
-  try {
-    for (var page = 0; page < POST_INDEX_MAX_PAGES; page++) {
-      var records = dao.findRecordsByFilter(
-        'posts',
-        'status = "published"',
-        'id',
-        POST_INDEX_PAGE_SIZE,
-        page * POST_INDEX_PAGE_SIZE,
-      );
-      for (var i = 0; i < records.length; i++) {
-        map[String(records[i].id)] = {
-          title: String(records[i].get('title') || ''),
-          slug: String(records[i].get('slug') || ''),
-        };
-      }
-      if (records.length < POST_INDEX_PAGE_SIZE) { complete = true; break; }
-    }
-  } catch (_) {
-    // 读取失败保持空 map：文章键一律落到 unavailable 标签，绝不泄漏标题。
-    return { map: map, complete: false };
+function postLabelStatsStore() {
+  if (!globalThis.analyticsPostLabelStats) {
+    globalThis.analyticsPostLabelStats = { queries: 0, rows: 0 };
   }
-  return { map: map, complete: complete };
+  return globalThis.analyticsPostLabelStats;
 }
 
-// 进程内短 TTL 缓存（60s）+ 已发布数量版本：匿名公开 post/path/referrer 筛选每次
-// 都调用这里，绝不能每个请求都全量扫 5000 篇文章。测试可传 nowMs 覆盖时钟。
-function publishedPostIndex(dao, nowMs) {
+// 只解析「入榜」的文章 key（title/slug），绝不扫描全站文章：
+//   * 缓存整表 60s 失效：只改标题时最多滞后一个 TTL，不影响「是否已下架」的
+//     可见性判定（可见性只由排行的 status 规则与这里是否命中 published 决定）；
+//   * 未命中的 key 按 ≤ POST_LABEL_BATCH_SIZE 一批读取，大导出（≤10001 行）因此
+//     是有限批次而不是一条巨型 IN，也不会触发 SQLite 的绑定参数上限；
+//   * 只缓存确实 published 的结果：已撤稿/已删除的 key 每次都会重新确认，绝不
+//     把下架文章永久标成在线（labelFor 会把缺失 key 显示为 unavailable）；
+//   * 空入榜（没有排行行）不执行任何查询。
+function publishedPostLabels(dao, keys, nowMs) {
   var now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
-  var store = postIndexStore();
-  var version = postIndexVersion(dao);
-  var entry = store.index;
-  if (entry && entry.expiry > now && entry.version === version) {
-    postIndexStatsStore().hits++;
-    return entry.map;
+  var store = postLabelStore();
+  if (store.expiry <= now) {
+    store.map = {};
+    store.expiry = now + POST_LABEL_TTL_MS;
   }
-  var built = buildPostIndex(dao);
-  store.index = {
-    expiry: now + POST_INDEX_TTL_MS,
-    version: version,
-    map: built.map,
-    complete: built.complete,
-  };
-  postIndexStatsStore().builds++;
-  return built.map;
-}
-
-// 缓存索引之外的兜底：对排行里出现、但索引里没有的文章键做一次「published 且
-// id 命中」的规范化补查。只有确实不是 published 的文章才落到 unavailable —— 绝不
-// 因为索引上限/分页失败把已发布文章错标下架，也不猜测标题。补查结果写回索引，
-// 后续请求直接命中。
-function resolvePostKeys(dao, index, keys) {
-  var missing = missingPostKeys(index, keys);
-  if (!missing.length) return index;
-  var params = {};
-  var placeholders = [];
-  for (var i = 0; i < missing.length; i++) {
-    var name = 'p' + i;
-    params[name] = missing[i];
-    placeholders.push('{:' + name + '}');
-  }
-  try {
-    var rows = queryRows(
-      dao,
-      'SELECT id, title, slug FROM posts WHERE status = ' + sqlLiteral('published')
-      + ' AND id IN (' + placeholders.join(',') + ')',
-      params,
-      { id: '', title: '', slug: '' },
-    );
-    for (var r = 0; r < rows.length; r++) {
-      index[String(rows[r].id)] = {
-        title: String(rows[r].title || ''),
-        slug: String(rows[r].slug || ''),
-      };
+  var index = store.map;
+  var wanted = missingPostKeys(index, keys);
+  if (!wanted.length) return store.map;
+  var stats = postLabelStatsStore();
+  var resolved = {};
+  for (var start = 0; start < wanted.length; start += POST_LABEL_BATCH_SIZE) {
+    var stop = start + POST_LABEL_BATCH_SIZE;
+    if (stop > wanted.length) stop = wanted.length;
+    var params = {};
+    var placeholders = [];
+    for (var i = start; i < stop; i++) {
+      var name = 'p' + (i - start);
+      params[name] = wanted[i];
+      placeholders.push('{:' + name + '}');
     }
-  } catch (_) {
-    // 补查失败：保持现状（unknown 键仍显示 unavailable），不猜测、不泄漏标题。
+    try {
+      var rows = queryRows(
+        dao,
+        'SELECT id, title, slug FROM posts WHERE status = ' + sqlLiteral('published')
+        + ' AND id IN (' + placeholders.join(',') + ')',
+        params,
+        { id: '', title: '', slug: '' },
+      );
+      stats.queries++;
+      stats.rows += rows.length;
+      for (var r = 0; r < rows.length; r++) {
+        var label = {
+          title: String(rows[r].title || ''),
+          slug: String(rows[r].slug || ''),
+        };
+        store.map[String(rows[r].id)] = label;
+        resolved[String(rows[r].id)] = label;
+      }
+    } catch (_) {
+      // 读取失败保持现状：缺失 key 显示 unavailable，不猜测、不泄漏标题。
+    }
   }
-  return index;
+  // 缓存上限（防御长期运行的无界增长）：超限时只保留本次真正解析出的结果，
+  // 且最多 POST_LABEL_CACHE_MAX 条；被丢掉的 key 下一次按需重读，不会错标下架。
+  if (Object.keys(store.map).length > POST_LABEL_CACHE_MAX) {
+    var trimmed = {};
+    var kept = 0;
+    for (var id in resolved) {
+      if (kept >= POST_LABEL_CACHE_MAX) break;
+      trimmed[id] = resolved[id];
+      kept++;
+    }
+    store.map = trimmed;
+  }
+  return store.map;
 }
 
 function keysOfItems(items) {
@@ -1134,18 +1194,20 @@ function keysOfItems(items) {
   return keys;
 }
 
-function labelFor(dimension, key, postIndex) {
+// 标签查表只认「按入榜 ID 批量解析出的 published 文章」：缺失 key 一律显示
+// unavailable（已撤稿/已删除），绝不猜测标题。
+function labelFor(dimension, key, postLabels) {
   if (dimension === 'post') {
     if (key === UNAVAILABLE_POST_KEY) return UNAVAILABLE_POST_LABEL;
-    var published = postIndex[key];
+    var published = postLabels && postLabels[key];
     return published ? published.title : UNAVAILABLE_POST_LABEL;
   }
   return key;
 }
 
-function postDetailFor(key, postIndex) {
+function postDetailFor(key, postLabels) {
   if (key === UNAVAILABLE_POST_KEY) return { title: UNAVAILABLE_POST_LABEL, slug: '' };
-  var published = postIndex[key];
+  var published = postLabels && postLabels[key];
   if (!published) return { title: UNAVAILABLE_POST_LABEL, slug: '' };
   return { title: published.title, slug: published.slug };
 }
@@ -1512,9 +1574,11 @@ function buildPayload(query, plan, kind, scope) {
     }
   }
 
-  // 公开国家等级：永远只给 {key, level}，并按国家代码升序。
+  // 公开国家等级：永远只给 {key, level}，并按国家代码升序。只取榜单，不查 total。
   try {
-    var countryRanking = collectRanking(dao, plan, filters, 'country', RANKING_FETCH_CAP, 0);
+    var countryRanking = collectRanking(dao, plan, filters, 'country', RANKING_FETCH_CAP, 0, {
+      needsTotal: false,
+    });
     var countries = publicCountryLevels(countryRanking.items);
     payload.countries = countries.countries;
     payload.smallCountryCount = countries.smallCountryCount;
@@ -1523,11 +1587,10 @@ function buildPayload(query, plan, kind, scope) {
     payload.smallCountryCount = 0;
   }
 
-  var postIndex = publishedPostIndex(dao);
-
   // 对象下钻（drilldown / export）与 overview 排行使用同一来源矩阵。
   // POLICY_LIMITED（1y/all）不提供对象下钻：items 保持空数组，汇总与单维度排行
   // 仍然返回，让前端能解释能力边界而不是把空表当成「没有数据」。
+  // 分页总数只有下钻真的会读（见 rankingNeedsTotal）：overview 跳过、导出用行数。
   if (kind !== 'overview' && plan.detail === 'available') {
     try {
       var ranking = collectRanking(
@@ -1537,18 +1600,18 @@ function buildPayload(query, plan, kind, scope) {
         query.dimension,
         kind === 'export' ? MAX_EXPORT_ROWS + 1 : query.limit,
         kind === 'export' ? 0 : (query.page - 1) * query.limit,
+        { needsTotal: rankingNeedsTotal(kind) },
       );
-      // 文章维度：索引里没有的 key 先按 id 规范化补查（已发布才补），绝不把
-      // 已发布文章错标成 unavailable。
-      if (query.dimension === 'post') {
-        resolvePostKeys(dao, postIndex, keysOfItems(ranking.items));
-      }
+      // 文章标签只在 post 维度、且只针对入榜的 ID 批量读取（国家/设备维度不读）。
+      var labels = query.dimension === 'post'
+        ? publishedPostLabels(dao, keysOfItems(ranking.items))
+        : null;
       var items = [];
       for (var i = 0; i < ranking.items.length; i++) {
         var row = ranking.items[i];
         items.push({
           key: row.key,
-          label: labelFor(query.dimension, row.key, postIndex),
+          label: labelFor(query.dimension, row.key, labels),
           views: row.views,
           visitorDays: row.visitorDays,
         });
@@ -1574,12 +1637,15 @@ function buildPayload(query, plan, kind, scope) {
 
   if (kind === 'overview' || plan.detail !== 'POLICY_LIMITED') {
     try {
-      var postRanking = collectRanking(dao, plan, filters, 'post', TOP_RANKING_LIMIT, 0);
-      resolvePostKeys(dao, postIndex, keysOfItems(postRanking.items));
+      var postRanking = collectRanking(dao, plan, filters, 'post', TOP_RANKING_LIMIT, 0, {
+        needsTotal: false,
+      });
+      // topPosts 是真的需要文章标签的分支：只解析入榜的 ≤ TOP_RANKING_LIMIT 个 ID。
+      var topLabels = publishedPostLabels(dao, keysOfItems(postRanking.items));
       var topPosts = [];
       for (var p = 0; p < postRanking.items.length; p++) {
         var postRow = postRanking.items[p];
-        var detail = postDetailFor(postRow.key, postIndex);
+        var detail = postDetailFor(postRow.key, topLabels);
         topPosts.push({
           key: postRow.key,
           title: detail.title,
@@ -1589,7 +1655,9 @@ function buildPayload(query, plan, kind, scope) {
         });
       }
       payload.topPosts = topPosts;
-      var referrerRanking = collectRanking(dao, plan, filters, 'referrer', TOP_RANKING_LIMIT, 0);
+      var referrerRanking = collectRanking(dao, plan, filters, 'referrer', TOP_RANKING_LIMIT, 0, {
+        needsTotal: false,
+      });
       var topReferrers = [];
       for (var r = 0; r < referrerRanking.items.length; r++) {
         topReferrers.push({
@@ -1606,7 +1674,9 @@ function buildPayload(query, plan, kind, scope) {
   // 设备分布：author 及以上可读；公开 DTO 里保持 null（不是 0，也不是空数组）。
   if (scope !== 'public') {
     try {
-      var deviceRanking = collectRanking(dao, plan, filters, 'device', TOP_RANKING_LIMIT, 0);
+      var deviceRanking = collectRanking(dao, plan, filters, 'device', TOP_RANKING_LIMIT, 0, {
+        needsTotal: false,
+      });
       var topDevices = [];
       for (var dv = 0; dv < deviceRanking.items.length; dv++) {
         topDevices.push({
@@ -1844,24 +1914,34 @@ function consumeOverviewRate(e, actor, nowMs) {
   );
 }
 
-// 测试/诊断用：清空全部进程内状态（查询缓存、文章索引、限流桶、计数）。
-// 生产代码从不调用；fixture 用它让「只构建一次」「第 31 次 429」可确定断言。
+// 测试/诊断用：清空全部进程内状态（查询缓存、文章标签缓存、限流桶、计数）。
+// 生产代码从不调用；fixture 用它让「标签只构建一次」「第 31 次 429」可确定断言。
 function resetAnalyticsCaches() {
   globalThis.analyticsQueryCache = {};
-  globalThis.analyticsPostIndexCache = {};
-  globalThis.analyticsPostIndexStats = { builds: 0, hits: 0 };
+  globalThis.analyticsPostLabelCache = { expiry: 0, map: {} };
+  globalThis.analyticsPostLabelStats = { queries: 0, rows: 0 };
+  globalThis.analyticsQueryCounters = {
+    sqlQueries: 0,
+    rankingCalls: 0,
+    rankingPages: 0,
+    rankingTotals: 0,
+  };
   globalThis.analyticsOverviewRateBuckets = {};
   globalThis.analyticsOverviewRateCleanup = { at: 0 };
 }
 
 function cacheStats() {
-  var indexEntry = postIndexStore().index;
+  var labelStore = postLabelStore();
+  var stats = queryStats();
   return {
-    postIndexBuilds: Number(postIndexStatsStore().builds || 0),
-    postIndexHits: Number(postIndexStatsStore().hits || 0),
-    postIndexComplete: indexEntry ? indexEntry.complete === true : false,
-    postIndexEntries: indexEntry && indexEntry.map ? Object.keys(indexEntry.map).length : 0,
-    postIndexExpiry: indexEntry ? Number(indexEntry.expiry || 0) : 0,
+    postLabelQueries: stats.postLabelQueries,
+    postLabelRows: stats.postLabelRows,
+    postLabelEntries: Object.keys(labelStore.map || {}).length,
+    postLabelExpiry: Number(labelStore.expiry || 0),
+    sqlQueries: stats.sqlQueries,
+    rankingCalls: stats.rankingCalls,
+    rankingPages: stats.rankingPages,
+    rankingTotals: stats.rankingTotals,
     queryCacheEntries: Object.keys(cacheStore()).length,
     rateBucketCount: Object.keys(overviewRateStore()).length,
   };
@@ -2254,8 +2334,8 @@ module.exports = {
   CACHE_TTL_MS: CACHE_TTL_MS,
   OVERVIEW_RATE_LIMIT_PER_MIN: OVERVIEW_RATE_LIMIT_PER_MIN,
   OVERVIEW_RATE_WINDOW_MS: OVERVIEW_RATE_WINDOW_MS,
-  POST_INDEX_TTL_MS: POST_INDEX_TTL_MS,
-  POST_INDEX_PAGE_SIZE: POST_INDEX_PAGE_SIZE,
+  POST_LABEL_TTL_MS: POST_LABEL_TTL_MS,
+  POST_LABEL_BATCH_SIZE: POST_LABEL_BATCH_SIZE,
   CODES: CODES,
   PUBLIC_OVERVIEW_FILTERS: PUBLIC_OVERVIEW_FILTERS,
   rawFromDay: rawFromDay,
@@ -2276,17 +2356,26 @@ module.exports = {
   rateLimitDecision: rateLimitDecision,
   missingPostKeys: missingPostKeys,
   paginate: paginate,
+  rankingNeedsTotal: rankingNeedsTotal,
+  rankingPageSql: rankingPageSql,
+  rankingTotalSql: rankingTotalSql,
   mergeRankings: mergeRankings,
   csvCell: csvCell,
   csvLine: csvLine,
   buildCsv: buildCsv,
-  publishedPostIndex: publishedPostIndex,
+  publishedPostLabels: publishedPostLabels,
   // series / previousSeries 的桶规则（日 / 月、complete 口径）与环比判定都是
   // 纯函数，Node 测试直接用合成 collected 锁定；生产路径只经由 buildPayload 调用。
   buildPreviousSeries: buildPreviousSeries,
   // 测试/诊断入口（生产路由只通过 overview/drilldown/exportCsv 访问）。
   _cacheStats: cacheStats,
+  _queryStats: queryStats,
+  _resetQueryStats: resetQueryStats,
   _resetAnalyticsCaches: resetAnalyticsCaches,
+  // 排行分页的直接入口：只给本地驱动做「原始/汇总 首页・末页・越界页」与独立
+  // SQL 的逐行比对（真实 PB DAO），生产路由只经由 collectRanking 调用。
+  _rawRanking: rawRanking,
+  _rollupRanking: rollupRanking,
   overview: overview,
   drilldown: drilldown,
   exportCsv: exportCsv,
