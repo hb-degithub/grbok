@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useGuestbook } from '../../hooks/domains/useGuestbook';
+import { useGuestbook, type GuestbookMessage } from '../../hooks/domains/useGuestbook';
 import GuestbookForm from './GuestbookForm';
 import GuestbookWall from './GuestbookWall';
 
@@ -10,6 +10,12 @@ type RequestKind = 'initial' | 'refresh' | 'more';
 
 /**
  * 留言板容器：持有列表状态与分页逻辑，组合表单与留言墙。
+ *
+ * 提交反馈与刷新职责（B9）：
+ * - 表单与容器共用同一个 `useGuestbook`，表单只拿到创建记录，不自行刷新；
+ * - pending（普通留言）：1 次创建 + 0 次列表刷新，提示「已提交，等待审核」；
+ * - show（直接公开）：1 次创建 + 恰好 1 次第一页刷新；
+ * - 公开成功但刷新失败时保留「创建成功」事实，只提供读取重试（不会重复创建）。
  *
  * `useGuestbook` 把「首屏 / 刷新 / 加载更多」的失败都收敛成同一个 `error`，
  * 且失败时不清空已有留言。这里记录最近一次请求的类型，把同一个 `error`
@@ -22,7 +28,7 @@ type RequestKind = 'initial' | 'refresh' | 'more';
  * 立即清掉上一次的「加载更多失败」，不需要手动 reset 旧状态。
  */
 export default function GuestbookBoard() {
-  const { messages, loading, error, page, totalPages, fetchMessages, loadMore } = useGuestbook();
+  const { messages, loading, error, page, totalPages, fetchMessages, loadMore, postMessage } = useGuestbook();
   const [lastRequest, setLastRequest] = useState<RequestKind>('initial');
 
   useEffect(() => {
@@ -41,8 +47,19 @@ export default function GuestbookBoard() {
     void fetchMessages(1, PER_PAGE);
   }, [fetchMessages]);
 
-  // 提交成功后重新取第一页（真实请求），让新留言立刻出现在墙上。
-  const handlePosted = handleRefresh;
+  /**
+   * 创建留言：结果原样返回给表单；只有服务端确认公开（show）才刷新第一页一次。
+   * pending 不刷新；刷新失败由 `error` + `lastRequest` 呈现为读取重试。
+   */
+  const handleSubmit = useCallback(async (data: { nickname: string; content: string }): Promise<GuestbookMessage | null> => {
+    const created = await postMessage(data);
+    if (!created) return null;
+    if (created.status === 'show') {
+      setLastRequest('refresh');
+      await fetchMessages(1, PER_PAGE);
+    }
+    return created;
+  }, [postMessage, fetchMessages]);
 
   const hasMessages = messages.length > 0;
   const loadingMore = loading && lastRequest === 'more';
@@ -51,7 +68,7 @@ export default function GuestbookBoard() {
 
   return (
     <div className="space-y-8">
-      <GuestbookForm onPosted={handlePosted} />
+      <GuestbookForm onSubmit={handleSubmit} />
       <GuestbookWall
         messages={messages}
         loading={loading}

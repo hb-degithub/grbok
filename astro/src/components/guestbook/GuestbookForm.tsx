@@ -3,7 +3,7 @@ import { motion } from 'framer-motion';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
 import { showToast } from '../ui/Toast';
-import { useGuestbook } from '../../hooks/domains/useGuestbook';
+import type { GuestbookMessage } from '../../hooks/domains/useGuestbook';
 import { fadeUp } from '../../lib/motion';
 
 const NICKNAME_MAX = 30;
@@ -17,16 +17,22 @@ const textareaClass =
   'min-h-[104px] w-full min-w-0 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-3 py-2.5 text-[16px] leading-6 text-[var(--sf-ink)] placeholder:text-[var(--sf-ink-3)] transition-colors duration-200 ease-out outline-none focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] sm:px-4 sm:text-sm';
 
 interface GuestbookFormProps {
-  /** 提交成功回调：把新留言插入墙顶 */
-  onPosted: (message: { id: string; nickname: string; content: string; created: string }) => void;
+  /**
+   * 容器提供的创建通道（与 GuestbookBoard 共用 useGuestbook 的 postMessage）。
+   * 返回值是服务端创建记录：null = 创建失败，否则按其真实 status 展示反馈。
+   */
+  onSubmit: (data: { nickname: string; content: string }) => Promise<GuestbookMessage | null>;
 }
 
-/** 留言表单：昵称 + 内容（带字数统计），前端预校验，成功后回调插入墙顶 */
-export default function GuestbookForm({ onPosted }: GuestbookFormProps) {
+/**
+ * 留言表单：昵称 + 内容（带字数统计），前端预校验。
+ * 表单不自行刷新列表，也不猜测审核状态：pending 显示「已提交，等待审核」，
+ * show 显示「留言已发布」，失败时保留输入供用户重试。
+ */
+export default function GuestbookForm({ onSubmit }: GuestbookFormProps) {
   const [nickname, setNickname] = useState('');
   const [content, setContent] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const { postMessage } = useGuestbook();
 
   const trimmedNickname = nickname.trim();
   const trimmedContent = content.trim();
@@ -42,15 +48,15 @@ export default function GuestbookForm({ onPosted }: GuestbookFormProps) {
     if (!canSubmit) return;
     setSubmitting(true);
     try {
-      const success = await postMessage({ nickname: trimmedNickname, content: trimmedContent });
-      if (success) {
-        showToast('留言已提交，审核通过后公开展示', 'success');
-        setNickname('');
-        setContent('');
-        onPosted({ id: '', nickname: trimmedNickname, content: trimmedContent, created: new Date().toISOString() });
-      } else {
+      const created = await onSubmit({ nickname: trimmedNickname, content: trimmedContent });
+      if (!created) {
+        // 失败保留输入：用户可以直接修改或重试。
         showToast('提交失败，请确认已登录且未触发频控后重试', 'error');
+        return;
       }
+      showToast(created.status === 'show' ? '留言已发布' : '已提交，等待审核', 'success');
+      setNickname('');
+      setContent('');
     } catch {
       showToast('提交失败，可能是太频繁了，请稍后再试', 'error');
     } finally {
