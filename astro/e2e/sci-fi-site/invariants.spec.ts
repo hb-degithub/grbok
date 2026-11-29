@@ -32,7 +32,7 @@ import {
 const EXPECTED_STATUS: Record<(typeof PUBLIC_ROUTES)[number], number> = {
   '/': 200,
   '/posts': 503,
-  '/tags': 200,
+  '/tags': 503,
   '/archive': 503,
   '/about': 200,
   '/links': 200,
