@@ -52,7 +52,17 @@ services:
       start_period: 5s
 
   pocketbase:
-    image: ghcr.io/muchobien/pocketbase:0.22.21
+    # O4：本地 PB 必须与生产同源，避免版本漂移掩盖回归。
+    # 生产用自建安全补丁镜像 pocketbase:0.22.48-hlydwz（见 docker-compose.yml 的
+    # pocketbase 镜像注释与 scripts/build-pb-image.sh）；muchobien 镜像线止于 0.22.32，
+    # 缺少 0.22.48 的 CVE-2026-82410 panic-DoS 修复。
+    # 干净环境先构建一次：bash scripts/build-pb-image.sh 0.22.48
+    # 注意：全新空卷首次启动需先 bootstrap 系统表（不挂载 pb_migrations 启动一次本镜像），
+    # 否则 001_init 迁移会报 "no such table: _collections"；步骤见 README「本地开发」。
+    # 仅在需要显式验证旧版行为时才覆盖，例如：
+    #   PB_LOCAL_IMAGE=ghcr.io/muchobien/pocketbase:0.22.21 \
+    #     docker compose -f docker-compose.local.yml --env-file .env.local up -d
+    image: ${PB_LOCAL_IMAGE:-pocketbase:0.22.48-hlydwz}
     container_name: blog-pocketbase-local
     ports:
       - "127.0.0.1:8090:8090"

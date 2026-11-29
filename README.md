@@ -54,6 +54,79 @@ docker compose -f docker-compose.local.yml --env-file .env.local up -d
 
 后台地址: http://localhost:8090/_/admin
 
+### 本地 PocketBase 镜像（与生产同源）
+
+本地 compose 默认使用与生产一致的自建安全补丁镜像 `pocketbase:0.22.48-hlydwz`
+（生产见 `docker-compose.yml`，构建脚本 `scripts/build-pb-image.sh`）。该 tag 不在任何公共
+registry 上，干净环境必须先构建一次：
+
+```bash
+bash scripts/build-pb-image.sh 0.22.48                    # 产出 pocketbase:0.22.48-hlydwz
+docker compose -f docker-compose.local.yml --env-file .env.local up -d
+```
+
+#### 干净环境首次启动：先 bootstrap 系统表
+
+PocketBase 0.22.x 在**全新数据目录**上会先执行迁移、再创建系统表 `_collections`，因此空卷直接
+`up` 会让 PB 容器退出（0.22.21 与 0.22.48 行为相同，属既有行为）：
+
+```text
+Error: Failed to apply migration 001_init_blog_collections.pb.js: SQL logic error: no such table: _collections (1)
+```
+
+首次启动先做一次两阶段 bootstrap（只初始化系统表，不挂载 `pb_migrations`）：
+
+```bash
+# 1) 初始化系统表：看到 "Server started at http://0.0.0.0:8090" 后 Ctrl-C
+docker run --rm -v blog_pb_data_local:/pb_data pocketbase:0.22.48-hlydwz
+
+# 2) 再启动本地栈，迁移会正常应用
+docker compose -f docker-compose.local.yml --env-file .env.local up -d
+```
+
+校验镜像与运行版本：
+
+```bash
+docker inspect -f '{{.Config.Image}}' blog-pocketbase-local          # pocketbase:0.22.48-hlydwz
+docker exec blog-pocketbase-local /bin/pocketbase --version          # pocketbase version 0.22.48
+docker inspect -f '{{.State.Health.Status}}' blog-pocketbase-local   # healthy
+```
+
+需要显式验证旧版行为时，用 `PB_LOCAL_IMAGE` 覆盖镜像（不改默认值，也不影响生产）：
+
+```bash
+PB_LOCAL_IMAGE=ghcr.io/muchobien/pocketbase:0.22.21 \
+  docker compose -f docker-compose.local.yml --env-file .env.local up -d
+```
+
+校验本地编排与镜像版本（O4 回归也覆盖这两条）：
+
+```bash
+docker compose -f docker-compose.local.yml config -q
+docker compose -f docker-compose.local.yml config | grep 'image:'
+```
+
+### 本地校验命令（与 CI 硬门禁一致）
+
+| 命令 | 实际执行 | 对应 CI 步骤（`.github/workflows/test.yml`） |
+| --- | --- | --- |
+| `make lint` | `cd astro && npm run lint` | Lint |
+| `make check` | `cd astro && ALLOW_LOCALHOST_SITE=1 npm run check` | Check（CI 用 `PUBLIC_SITE_URL` 生产域名） |
+| `make test` | `cd astro && npx vitest run` | Run unit tests |
+| `make test-auth` | `cd astro && npm run test:admin-auth` + `cd admin-auth && npm test` | Admin auth lifecycle tests / Admin-auth tests |
+| `make e2e` | `cd astro && npx playwright test` | 按需本地执行 |
+| `make pre-deploy` | `bash security-check.sh` | 部署前安全检查（失败即阻断） |
+
+以上目标都真实传播退出码：任一依赖失败时 `make` 返回非零，不再打印“跳过”后返回 0。
+可用 `make -n <target>` 预演实际命令。
+
+O4 回归（Makefile 退出码、compose 镜像同源、本文章节）：
+
+```bash
+node --test tests/engineering/o4-local-parity.test.mjs
+# 若本机 make 不在 PATH：MAKE=/path/to/make O4_REQUIRE_MAKE=1 node --test tests/engineering/o4-local-parity.test.mjs
+```
+
 ## 生产部署
 
 ### 标准化部署脚本（推荐）
