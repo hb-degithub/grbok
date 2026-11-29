@@ -18,9 +18,16 @@ import { FEED_SORT, HOME_FEED_PER_PAGE, fetchPostFeed } from '../lib/posts-feed'
 
 const PB_URL = pbBaseUrl();
 
+/**
+ * 计数只需要 totalItems：`fields=id` 是 PocketBase 允许的最小字段投影，
+ * 不把正文、作者等无关列拉回首页 SSR 链路。与 siteStatsService 的
+ * SITE_COUNT_FIELDS 保持同一裁剪口径。
+ */
 async function fetchCount(collection: string, filter?: string): Promise<number> {
   try {
-    const qs = filter ? `?filter=${encodeURIComponent(filter)}&perPage=1` : '?perPage=1';
+    const qs = filter
+      ? `?filter=${encodeURIComponent(filter)}&perPage=1&fields=id`
+      : '?perPage=1&fields=id';
     const data = await cachedFetchJson<{ totalItems?: number }>(
       `${PB_URL}/api/collections/${collection}/records${qs}`,
       { signal: AbortSignal.timeout(3000) },
@@ -99,6 +106,8 @@ async function fetchFeaturedPost(): Promise<HeroFeaturedPost | null> {
 
 // R2：首页首屏直出最新 6 篇，避免「先骨架、再等视口 + 水合」。
 // R8：精选与列表、两个计数并行取数，首页 TTFB 不叠四段串行等待。
+// B15：评论计数不属于首屏等待链——它只在资料卡可见时由浏览器补一次；
+// 文章/标签数在这里取一次，同时供状态区块与资料卡复用（props 下传）。
 const [feed, featured, postsCount, tagsCount] = await Promise.all([
   fetchPostFeed({ page: 1, perPage: HOME_FEED_PER_PAGE }),
   fetchFeaturedPost(),
@@ -180,7 +189,7 @@ const initialFeed = feed.error ? undefined : feed;
 
       <div class="home-connect-grid mt-8 grid gap-6 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:items-start lg:mt-10">
         <div class="orbital-panel min-w-0">
-          <ProfileCard client:visible />
+          <ProfileCard client:visible postsCount={postsCount} tagsCount={tagsCount} />
         </div>
         <div class="orbital-panel min-w-0 md:mt-12">
           <FriendLinks client:visible />
@@ -189,7 +198,8 @@ const initialFeed = feed.error ? undefined : feed;
     </div>
   </section>
 
-  <!-- 运行与入口：状态、计数、账户入口分三栏，计数仍由本页 SSR 取数 -->
+  <!-- 运行与入口：状态、计数、账户入口分三栏；文章/标签计数仍由本页 SSR 取数，
+       资料卡复用同一份数字，评论数留给资料卡可见时按需补取，不进入首屏等待链 -->
   <section id="status" class="home-section" aria-labelledby="status-title">
     <div class="orbital-shell">
       <SectionHeading

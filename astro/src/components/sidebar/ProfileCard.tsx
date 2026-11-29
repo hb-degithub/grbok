@@ -10,6 +10,9 @@ import CountUp from '../reactbits/CountUp';
  *
  * 视觉迁移到 --sf-* 令牌（冷灰细线、3px 圆角、等宽短标签），
  * 数据来源（useSiteCounts / useAuthStatus）、加载与空态、登录/注销行为保持改造前实现。
+ *
+ * 计数（B15）：文章/标签数由首页 SSR 一次取好后通过 props 传入，绝不再重复请求；
+ * 评论数只在资料卡可见（`client:visible` 水合）且登录态统计区真正渲染时补一次。
  */
 
 const EYEBROW_CLASS =
@@ -28,9 +31,20 @@ const GHOST_ACTION_CLASS =
 const GHOST_BUTTON_CLASS =
   'inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-4 text-sm font-medium text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]';
 
-export default function ProfileCard() {
-  const { stats, mounted } = useSiteCounts();
+interface ProfileCardProps {
+  /** 首页 SSR 已取到的公开文章数：复用同一份计数，不重复请求。 */
+  postsCount?: number;
+  /** 首页 SSR 已取到的公开标签数：复用同一份计数，不重复请求。 */
+  tagsCount?: number;
+}
+
+export default function ProfileCard({ postsCount, tagsCount }: ProfileCardProps) {
   const { user, isAuthenticated, logout } = useAuthStatus();
+  // 统计区只出现在登录态分支；未登录读者不发起公开计数请求。
+  const { stats, mounted } = useSiteCounts(
+    { posts: postsCount, tags: tagsCount },
+    { enabled: isAuthenticated && !!user },
+  );
 
   // 已登录：显示当前用户信息
   if (isAuthenticated && user) {
@@ -57,7 +71,12 @@ export default function ProfileCard() {
           <div className="mt-6 grid grid-cols-3 gap-2 border-y border-[var(--sf-line-soft)] py-4">
             {stats.map((stat) => (
               <div key={stat.label} className="flex flex-col items-center gap-0.5">
-                <CountUp to={Number(stat.value)} duration={1.5} className={STAT_VALUE_CLASS} />
+                {Number.isFinite(Number(stat.value)) ? (
+                  <CountUp to={Number(stat.value)} duration={1.5} className={STAT_VALUE_CLASS} />
+                ) : (
+                  // 取数失败/尚未返回时保留占位符，避免把 NaN 交给滚动动画。
+                  <span className={STAT_VALUE_CLASS}>{stat.value}</span>
+                )}
                 <span className={STAT_LABEL_CLASS}>{stat.label}</span>
               </div>
             ))}
