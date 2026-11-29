@@ -87,34 +87,21 @@ if (showChrome) {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="manifest" href="/manifest.json" />
-    <meta name="generator" content={Astro.generator} />
-
-    <title>{title} | {SITE_CONFIG.name}</title>
-    <meta name="description" content={description} />
-    {noindex && <meta name="robots" content="noindex,nofollow,noarchive" />}
-    <link rel="canonical" href={canonicalURL} />
-
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content={canonicalURL} />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    {image && <meta property="og:image" content={new URL(image, Astro.url)} />}
-
-    <link rel="sitemap" href="/sitemap-index.xml" />
-    {/* R4：RSS 自动发现。缺少这个 <link> 时阅读器/浏览器无法从任意页面订阅，只能手动粘贴 /feed.xml。 */}
-    <link rel="alternate" type="application/rss+xml" title="胡巴的博客 RSS" href="/feed.xml" />
-
+    <meta name="color-scheme" content="light dark" />
     <script is:inline>
       (() => {
         const storageKey = 'blog-theme-mode';
         const validModes = new Set(['system', 'time', 'light', 'dark']);
         const systemQuery = window.matchMedia('(prefers-color-scheme: dark)');
+        let isInitialPaint = true;
 
         const readMode = () => {
-          const saved = window.localStorage.getItem(storageKey) || 'system';
-          return validModes.has(saved) ? saved : 'system';
+          try {
+            const saved = window.localStorage.getItem(storageKey) || 'system';
+            return validModes.has(saved) ? saved : 'system';
+          } catch {
+            return 'system';
+          }
         };
 
         const resolveTheme = (mode) => {
@@ -129,10 +116,17 @@ if (showChrome) {
         const applyTheme = () => {
           const mode = readMode();
           const theme = resolveTheme(mode);
+          const root = document.documentElement;
           const paint = () => {
-            document.documentElement.classList.toggle('dark', theme === 'dark');
+            root.classList.toggle('dark', theme === 'dark');
+            root.style.colorScheme = theme;
+            root.style.backgroundColor = theme === 'dark' ? '#080f15' : '#edf1f4';
           };
-          if (typeof document.startViewTransition === 'function') {
+          // 首次加载 / 文档解析阶段必须同步落暗色类与底色，禁止走 startViewTransition：
+          // 否则浏览器会先截取一帧浅色/白色画面再异步切 .dark，导致暗色模式下每次换页闪白。
+          const shouldSkipTransition = isInitialPaint || document.readyState === 'loading';
+          isInitialPaint = false;
+          if (!shouldSkipTransition && typeof document.startViewTransition === 'function') {
             try {
               const transition = document.startViewTransition(paint);
               // Chromium 在预绘制布局校验失败时会以
@@ -164,6 +158,25 @@ if (showChrome) {
         }, 60000);
       })();
     </script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="generator" content={Astro.generator} />
+
+    <title>{title} | {SITE_CONFIG.name}</title>
+    <meta name="description" content={description} />
+    {noindex && <meta name="robots" content="noindex,nofollow,noarchive" />}
+    <link rel="canonical" href={canonicalURL} />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonicalURL} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {image && <meta property="og:image" content={new URL(image, Astro.url)} />}
+
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    {/* R4：RSS 自动发现。缺少这个 <link> 时阅读器/浏览器无法从任意页面订阅，只能手动粘贴 /feed.xml。 */}
+    <link rel="alternate" type="application/rss+xml" title="胡巴的博客 RSS" href="/feed.xml" />
+
     <script is:inline>
       (() => {
         const set = () => {
