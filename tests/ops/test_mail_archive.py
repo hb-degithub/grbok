@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -732,6 +733,36 @@ class MailArchivePipelineTests(unittest.TestCase):
         source = RESTORE_SCRIPT.read_text(encoding="utf-8")
         self.assertNotIn("ignore_errors=True", source)
         self.assertIn("RESTORE_CLEANUP_FAILED", source)
+
+
+class TransactionAdapterContractTests(unittest.TestCase):
+    PRODUCTION_ADAPTERS = (
+        pathlib.Path("pb_hooks") / "lib" / "mail_archive.js",
+        pathlib.Path("pb_hooks") / "lib" / "mail_archive_auth.js",
+        pathlib.Path("pb_hooks") / "lib" / "account_retention.js",
+    )
+    JS_FIXTURES = (
+        pathlib.Path("tests") / "mail-local" / "archive_retention_fixture.pb.js",
+        pathlib.Path("tests") / "mail-local" / "account_retention_fixture.pb.js",
+    )
+
+    def test_production_adapters_use_dao_run_in_transaction(self):
+        for relative in self.PRODUCTION_ADAPTERS:
+            source = (REPO_ROOT / relative).read_text(encoding="utf-8")
+            self.assertIn("$app.dao().runInTransaction", source, str(relative))
+            self.assertNotIn("$app.runInTransaction", source, str(relative))
+
+    def test_js_fixtures_reject_transaction_callback_return_values(self):
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node is required to run the JS transaction fixtures")
+        for relative in self.JS_FIXTURES:
+            completed = subprocess.run(
+                [node, str(REPO_ROOT / relative)],
+                cwd=REPO_ROOT, text=True, encoding="utf-8", errors="replace",
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("PASS", completed.stdout)
 
 
 if __name__ == "__main__":

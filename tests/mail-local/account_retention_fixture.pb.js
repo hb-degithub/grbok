@@ -174,9 +174,16 @@ function runJobTests() {
     },
   };
 
+  // 模拟 PB 0.22 DAO.runInTransaction：回调接收 txDao，返回值只能为空（非空会被当成事务错误），
+  // 成功时事务本身返回 undefined。业务结果必须由回调写入外层变量。
+  function runInTransaction(callback) {
+    var returned = callback(dao);
+    if (returned !== undefined && returned !== null) fail('runInTransaction callback returned a value; PB 0.22 treats it as a transaction error');
+  }
+
   retention._setDependenciesForTests({
     dao: function () { return dao; },
-    runInTransaction: function (callback) { return callback(dao); },
+    runInTransaction: runInTransaction,
     mailOutbox: {
       enqueue: function (txDao, input) {
         queuedInputs.push(input);

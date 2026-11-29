@@ -16,7 +16,8 @@ function dependencies() {
   return {
     security: $security,
     secret: secret,
-    runInTransaction: function (callback) { return $app.runInTransaction(callback); },
+    // PB 0.22 的 DAO 事务：回调在 txDao 上执行，回调返回值只能为空（否则被当成事务错误）。
+    runInTransaction: function (callback) { return $app.dao().runInTransaction(callback); },
   };
 }
 

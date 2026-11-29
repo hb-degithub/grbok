@@ -150,12 +150,18 @@ function run() {
   assert(recipientMigration.indexOf('age_recipient_fingerprints') !== -1, 'archive recipient migration stores the trusted fingerprint array');
 
   var dao = createDao();
+  // 模拟 PB 0.22 DAO.runInTransaction：回调接收 txDao，返回值只能为空（非空会被当成事务错误），
+  // 成功时事务本身返回 undefined。业务结果必须由回调写入外层变量。
+  function runInTransaction(fn) {
+    var returned = fn(dao);
+    if (returned !== undefined && returned !== null) fail('runInTransaction callback returned a value; PB 0.22 treats it as a transaction error');
+  }
   var sec = security();
   var secret = 'fixture-archive-hmac-secret-at-least-32-characters';
   var now = Date.UTC(2026, 6, 16, 12, 0, 0);
   var authPath = path.join(repoRoot, 'pb_hooks', 'lib', 'mail_archive_auth.js');
   var auth = require(authPath);
-  auth._setDependenciesForTests({ security: sec, secret: secret, runInTransaction: function (fn) { return fn(dao); } });
+  auth._setDependenciesForTests({ security: sec, secret: secret, runInTransaction: runInTransaction });
 
   var valid = signedRequest(sec, secret, now, 'nonce-fixture-0001', 'POST', '/api/blog-internal/mail-archive/prepare', '{"limit":5000}');
   assertEqual(auth.authenticateSignedJson(dao, valid, now).limit, 5000, 'valid signed body authenticates');
@@ -163,7 +169,7 @@ function run() {
 
   delete require.cache[require.resolve(authPath)];
   auth = require(authPath);
-  auth._setDependenciesForTests({ security: sec, secret: secret, runInTransaction: function (fn) { return fn(dao); } });
+  auth._setDependenciesForTests({ security: sec, secret: secret, runInTransaction: runInTransaction });
   assertThrowsCode(function () { auth.authenticateSignedJson(dao, valid, now); }, 'ARCHIVE_NONCE_REPLAY', 'nonce replay survives process restart');
 
   var stale = signedRequest(sec, secret, now - 301000, 'nonce-fixture-stale', 'POST', '/api/blog-internal/mail-archive/prepare', '{}');
@@ -181,7 +187,7 @@ function run() {
   var batchSequence = 0;
   archive._setDependenciesForTests({
     dao: function () { return dao; },
-    runInTransaction: function (fn) { return fn(dao); },
+    runInTransaction: runInTransaction,
     randomBatchId: function () { batchSequence++; return 'batch-' + batchSequence; },
   });
 
