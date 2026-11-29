@@ -278,7 +278,7 @@ jobs:
             set -eu
             # 只读哈希门禁：旧脚本不识别 --print-version，执行探测会触发旧部署体。
             # 哈希由当前提交登记并由 O1 测试与文件实际内容比对，禁止自报版本伪造。
-            EXPECTED_DEPLOY_SCRIPT_SHA256="6b060da0cef1ae264d8d71c15d2e517c56b2c4e96fa759d5b556d897b2a616ea"
+            EXPECTED_DEPLOY_SCRIPT_SHA256="ec3c3b94eb88bcfbc2eb4c071b80dee042d75df13d3de866171117689d7d9ee9"
             case "$RELEASE_ID" in *[!A-Za-z0-9._-]*|'')
               echo "ERROR: RELEASE_ID 缺失或包含非法字符" >&2; exit 1 ;;
             esac
@@ -317,7 +317,45 @@ jobs:
             fi
             # 显式用 bash 执行：不依赖生产机脚本的可执行位与 shebang。
             DIST_PKG_TAR="$PKG" DIST_PKG_SHA256="$SHA" RELEASE_ID="$RELEASE_ID" bash "$DEPLOY_SCRIPT"
-            # 部署脚本内的冒烟只打印状态码；公网入口在这里做硬门禁（旧流水线行为），
-            # 首页不可用时本次发布必须变红。
+            # 部署脚本内的冒烟已校验 SSR 回环的首页/文章/公开 API，但它是部署动作的一部分；
+            # 公网入口在这里单独硬门禁（旧流水线行为），首页不可用时本次发布必须变红。
             curl -fsS -o /dev/null -w 'Web smoke: %{http_code}\n' https://hlydwz.com/
             echo "DEPLOY OK release=${RELEASE_ID}"
+
+      # 部署后冒烟契约（O3，计划 2026-11-28-reader-experience-and-release 第 258-272 行）：
+      # 除首页 200 外，还校验 1 条真实已发布文章详情页（200 且含文章标题元素 post-title）
+      # 与 1 个核心公开 API（/api/search 的 results[]/total/query 结构）。
+      # 冒烟全部在生产机回环上执行（SSR ${SSR_HOST}:4321 / Caddy 127.0.0.1:18080），
+      # 只发 GET、不写任何生产数据；任一检查项失败立即非零，本次发布变红并保留证据。
+      # 之所以独立成一步而不是塞进上面的部署脚本调用：部署脚本要兼容「拿不到真实
+      # HTTP 响应」的工具链环境，而这里必须严格——没有证据就不许判通过。
+      # 远端登录 shell 可能是 dash：本段只用 POSIX sh 语法。
+      - name: "Post-deploy smoke: article page and public API"
+        timeout-minutes: 5
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          RELEASE_ID: ${{ env.RELEASE_ID }}
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
+          command_timeout: 5m
+          envs: RELEASE_ID
+          script: |
+            set -eu
+            DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/hlydwz-blog/current}"
+            export DEPLOY_ROOT
+            DEPLOY_SCRIPT="${DEPLOY_ROOT}/scripts/deploy-ssr.sh"
+            [ -f "$DEPLOY_SCRIPT" ] || {
+              echo "ERROR: 生产机缺少部署脚本：$DEPLOY_SCRIPT" >&2
+              exit 1
+            }
+            SMOKE_EVIDENCE_DIR="${SMOKE_EVIDENCE_DIR:-/tmp/blog-smoke-${RELEASE_ID:-manual}}"
+            export SMOKE_EVIDENCE_DIR
+            # --smoke-only 只做部署后冒烟：不校验/解包制品、不加发布锁、不触碰生产目录
+            # 与 systemd 服务；严格模式下任何一项拿不到真实 HTTP 响应或不符合预期都非零。
+            bash "$DEPLOY_SCRIPT" --smoke-only
+            echo "SMOKE OK release=${RELEASE_ID}"
+

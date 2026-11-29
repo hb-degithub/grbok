@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- 夹具：文章详情页（astro/src/pages/posts/[slug].astro 的 SSR 直出形态）。
+     标题元素固定为 <h1 class="post-title ...">：冒烟用它证明「这不是 404 页，
+     而是一条真实已发布文章」。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>阅读可靠性改造 | 胡巴的博客</title>
+  </head>
+  <body>
+    <article class="mx-auto w-full max-w-6xl px-6 py-10">
+      <a href="/posts" class="mb-8 inline-flex">返回文章列表</a>
+      <header class="post-hero mb-8 border-b pb-8">
+        <p>Article / 01</p>
+        <h1 class="post-title mb-5 text-balance break-words text-[clamp(1.85rem,4.6vw,3rem)] font-bold leading-[1.14]">
+          阅读可靠性改造：首帧可见与稳定锚点
+        </h1>
+        <p class="mb-6 max-w-[38rem]">关闭 JavaScript 也能在首帧读到的文章正文。</p>
+        <div>
+          <time datetime="2026-11-28T08:00:00+08:00">2026-11-28</time>
+          <span>6 分钟阅读</span>
+        </div>
+      </header>
+      <div class="prose">
+        <h2 id="background">背景</h2>
+        <p>正文内容。</p>
+      </div>
+    </article>
+  </body>
+</html>

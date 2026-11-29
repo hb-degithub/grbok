@@ -1,0 +1,15 @@
+{
+  "query": "",
+  "results": [
+    {
+      "type": "post",
+      "id": "abc123",
+      "title": "阅读可靠性改造",
+      "url": "/posts/reader-reliability",
+      "excerpt": "关闭 JavaScript 也能读到的正文",
+      "score": 10,
+      "published_at": "2026-11-28 08:00:00.000Z"
+    }
+  ],
+  "total": 1
+}
