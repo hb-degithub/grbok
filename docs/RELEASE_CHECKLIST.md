@@ -34,6 +34,8 @@
 - [ ] 是否重命名/删除字段（若是，必须走 Expand-and-Contract，本次只能 Expand）：
 - [ ] 大表回填/建索引的耗时与锁表风险，是否需要在低峰执行：
 - [ ] 回滚方式（`pb_data` 备份路径 / 恢复步骤 / 是否需要重建索引）：
+- [ ] 若包含 `scheduled_at` 迁移：已按 [历史排期迁移清单](./scheduled-at-cutover.md) 盘点并迁移
+      `draft + 未来 published_at` 的存量文章（新 cron 不再看 `published_at`）；
 
 ### 1.2 `pb_hooks/`
 
