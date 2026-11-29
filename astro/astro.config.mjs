@@ -5,7 +5,6 @@ import node from '@astrojs/node';
 
 import tailwindcss from '@tailwindcss/vite';
 import mdx from '@astrojs/mdx';
-import sitemap from '@astrojs/sitemap';
 import react from '@astrojs/react';
 
 // Vite plugin to inject a build timestamp into JS modules at transform stage,
@@ -91,14 +90,12 @@ export default defineConfig({
     },
   },
 
+  // R4（2026-11）：构建期 `@astrojs/sitemap` 已移除。
+  // SSR 站点没有预渲染文章页，它只能产出 22 个静态 URL（还会收录 /offline/、/posts/demo/），
+  // 且产物 `dist/client/sitemap-*.xml` 会被 Caddy file_server 当真实文件直出，遮蔽
+  // SSR 动态路由、发布/撤稿永远不生效。sitemap 改由 src/pages/sitemap-*.xml.ts 动态生成。
   integrations: [
     mdx(),
-    sitemap({
-      filter: (page) => {
-        const url = new URL(page);
-        return !['/admin/', '/login/', '/404/'].some((path) => url.pathname === path || url.pathname.startsWith(path));
-      },
-    }),
     react(),
   ],
 });
