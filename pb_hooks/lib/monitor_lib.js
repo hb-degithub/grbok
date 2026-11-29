@@ -185,12 +185,51 @@ function latestSample(dao, target) {
   return rows && rows.length ? rows[0] : null;
 }
 
+// 最近 limit 个采样点(时间升序,前端直接画)。倒序首行(= points 末项)就是最近点,
+// 公开状态直接复用它作 ok / latencyMs / lastCheck,不再单独查一次。
 function recentSamples(dao, target, limit) {
   var rows = dao.findRecordsByFilter('monitor_samples', 'target = {:target}', '-created', limit, 0, { target: target });
-  var out = [];
-  // 反转为时间升序,前端直接画
+  var points = [];
   for (var i = rows.length - 1; i >= 0; i--) {
-    out.push({ t: rows[i].getString('created'), ok: rows[i].getBool('ok'), ms: rows[i].getInt('latency_ms') });
+    points.push({ t: rows[i].getString('created'), ok: rows[i].getBool('ok'), ms: rows[i].getInt('latency_ms') });
+  }
+  return { points: points, latest: points.length ? points[points.length - 1] : null };
+}
+
+// 公开的 24h 摘要:在 SQLite 内按 target 分组,每个目标只回 1 行
+// (样本数 / 成功数 / 平均延迟)。避免把目标全部样本(每分钟 1 条)读进 JS。
+// P50/P95 只服务后台汇总,仍由 aggregate 计算。
+function summarize24h(dao, cutoff) {
+  var placeholders = [];
+  var params = { cutoff: cutoff };
+  for (var i = 0; i < PUBLIC_TARGETS.length; i++) {
+    placeholders.push('{:t' + i + '}');
+    params['t' + i] = PUBLIC_TARGETS[i].target;
+  }
+  // avg_ms 用 0.5 声明为浮点(PB DynamicModel 按 JS 数值类型推断字段类型)。
+  // CAST AS INTEGER 与 Record.getInt 的截断口径一致,历史小数延迟不改变舍入结果。
+  var rows = arrayOf(new DynamicModel({ target: '', total: 0, ok_count: 0, avg_ms: 0.5 }));
+  dao.db().newQuery(
+    'SELECT target AS target, COUNT(*) AS total, '
+      + 'SUM(CASE WHEN ok THEN 1 ELSE 0 END) AS ok_count, '
+      + 'AVG(CAST(latency_ms AS INTEGER)) AS avg_ms '
+      + 'FROM monitor_samples '
+      + 'WHERE created >= {:cutoff} AND target IN (' + placeholders.join(', ') + ') '
+      + 'GROUP BY target',
+  ).bind(params).all(rows);
+
+  var out = {};
+  for (var j = 0; j < rows.length; j++) {
+    var total = Number(rows[j].total);
+    if (!isFinite(total) || total <= 0) continue;
+    var okCount = Number(rows[j].ok_count);
+    if (!isFinite(okCount)) okCount = 0;
+    out[String(rows[j].target)] = {
+      total: total,
+      okCount: okCount,
+      uptime: Math.round((okCount / total) * 1000) / 10,
+      avgMs: Math.round(Number(rows[j].avg_ms)),
+    };
   }
   return out;
 }
@@ -222,44 +261,54 @@ function aggregate(dao, target, sinceMs) {
 }
 
 // 公开状态:只输出 ok / 延迟 / 可用率 / 采样点,不含内网地址与错误详情。
-// 结果在 globalThis 缓存 10s,避免公开接口被刷时对库造成压力。
+// payload 构造与 HTTP 入口分离:隔离实例可注入计数 DAO/缓存/时钟,逐条统计读取量。
+// 冷缓存的数据库读取固定为 1 次摘要 + 3 次近期采样 + 1 次主机查询(≤184 行)。
+function buildPublicStatus(dao, cache, nowMs) {
+  var now = Number(nowMs);
+  if (!isFinite(now) || now <= 0) now = Date.now();
+  if (cache && cache.payload && now - cache.t < PUBLIC_CACHE_MS) return cache.payload;
+
+  var cutoff = new Date(now - 24 * 3600 * 1000).toISOString().replace('T', ' ');
+  var summaries = {};
+  try { summaries = summarize24h(dao, cutoff); } catch (_) { summaries = {}; }
+
+  var services = [];
+  for (var i = 0; i < PUBLIC_TARGETS.length; i++) {
+    var meta = PUBLIC_TARGETS[i];
+    var recent = { points: [], latest: null };
+    try { recent = recentSamples(dao, meta.target, PUBLIC_RECENT_LIMIT); } catch (_) {}
+    var agg24 = summaries[meta.target] || null;
+    services.push({
+      key: meta.key,
+      label: meta.label,
+      ok: recent.latest ? recent.latest.ok : null,
+      latencyMs: recent.latest ? recent.latest.ms : null,
+      lastCheck: recent.latest ? recent.latest.t : null,
+      uptime24h: agg24 ? agg24.uptime : null,
+      avgLatency24h: agg24 ? agg24.avgMs : null,
+      recent: recent.points,
+    });
+  }
+  var allOk = services.every(function (s) { return s.ok === true; });
+  var anyDown = services.some(function (s) { return s.ok === false; });
+  var payload = {
+    now: new Date(now).toISOString(),
+    overall: allOk ? 'operational' : (anyDown ? 'outage' : 'unknown'),
+    services: services,
+    host: publicHostSnapshot(dao),
+  };
+  if (cache) {
+    cache.t = now;
+    cache.payload = payload;
+  }
+  return payload;
+}
+
+// 公开状态路由:结果在 globalThis 缓存 10s,避免公开接口被刷时对库造成压力。
 function getPublicStatus(e) {
   try {
     var cache = globalThis.__monitorPublicCache || (globalThis.__monitorPublicCache = { t: 0, payload: null });
-    var now = Date.now();
-    if (cache.payload && now - cache.t < PUBLIC_CACHE_MS) return e.json(200, cache.payload);
-
-    var services = [];
-    for (var i = 0; i < PUBLIC_TARGETS.length; i++) {
-      var meta = PUBLIC_TARGETS[i];
-      var latest = null;
-      try { latest = latestSample($app.dao(), meta.target); } catch (_) {}
-      var agg24 = null;
-      try { agg24 = aggregate($app.dao(), meta.target, 24 * 3600 * 1000); } catch (_) {}
-      var recent = [];
-      try { recent = recentSamples($app.dao(), meta.target, PUBLIC_RECENT_LIMIT); } catch (_) {}
-      services.push({
-        key: meta.key,
-        label: meta.label,
-        ok: latest ? latest.getBool('ok') : null,
-        latencyMs: latest ? latest.getInt('latency_ms') : null,
-        lastCheck: latest ? latest.getString('created') : null,
-        uptime24h: agg24 ? agg24.uptime : null,
-        avgLatency24h: agg24 ? agg24.avgMs : null,
-        recent: recent,
-      });
-    }
-    var allOk = services.every(function (s) { return s.ok === true; });
-    var anyDown = services.some(function (s) { return s.ok === false; });
-    var payload = {
-      now: new Date().toISOString(),
-      overall: allOk ? 'operational' : (anyDown ? 'outage' : 'unknown'),
-      services: services,
-      host: publicHostSnapshot($app.dao()),
-    };
-    cache.t = now;
-    cache.payload = payload;
-    return e.json(200, payload);
+    return e.json(200, buildPublicStatus($app.dao(), cache, Date.now()));
   } catch (err) {
     console.error('[monitor] operation=public-status result=ERROR detail=' + String(err && err.message || err).slice(0, 120));
     return e.json(503, { code: 'MONITOR_UNAVAILABLE' });
@@ -453,6 +502,7 @@ module.exports = {
   runProbes: runProbes,
   cleanupExpired: cleanupExpired,
   getPublicStatus: getPublicStatus,
+  buildPublicStatus: buildPublicStatus,
   getAdminSummary: getAdminSummary,
   getAdminSeries: getAdminSeries,
   saveHostMetrics: saveHostMetrics,
