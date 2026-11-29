@@ -14,7 +14,7 @@ import CountUp from '../components/reactbits/CountUp';
 import { cachedFetchJson } from '../lib/pb-cache';
 import { SITE_CONFIG } from '../config/site';
 import { pbBaseUrl } from '../lib/pb-base-url';
-import { HOME_FEED_PER_PAGE, fetchPostFeed } from '../lib/posts-feed';
+import { FEED_SORT, HOME_FEED_PER_PAGE, fetchPostFeed } from '../lib/posts-feed';
 
 const PB_URL = pbBaseUrl();
 
@@ -32,10 +32,76 @@ async function fetchCount(collection: string, filter?: string): Promise<number> 
   }
 }
 
+/**
+ * R8：首页首屏精选 —— 只取展示所需的最小投影。
+ *
+ * 复用 R2 的首页轻量取数约定：同一个 PB 基址、`cachedFetchJson`、同样的 3s 超时与
+ * 30s 响应缓存、同样的稳定排序（`FEED_SORT = -published_at,-id`）。区别只有一条：
+ * 这里**绝不请求正文 `content`**，首屏只需要标题、slug 与摘要，正文留在详情页。
+ *
+ * 边界：
+ * - 只认 `status = "published"`，草稿即使标了精选也不会进入首屏；
+ * - 只认 `is_featured = true`，未标精选的新文章继续留在下方最新列表；
+ * - 空精选 / PB 故障 / 脏数据（缺标题或 slug）一律返回 `null`，Hero 平滑回退原首屏，
+ *   绝不把首页打成错误页，也不渲染空占位。
+ */
+const FEATURED_FIELDS = 'title,slug,excerpt';
+const FEATURED_FILTER = 'status = "published" && is_featured = true';
+/** 与 R2 列表取数同一预算：超时 / 缓存时长都不额外放大首页 TTFB。 */
+const FEATURED_TIMEOUT_MS = 3000;
+const FEATURED_TTL_MS = 30_000;
+
+interface HeroFeaturedPost {
+  title: string;
+  slug: string;
+  excerpt: string;
+}
+
+interface FeaturedRecord {
+  title?: unknown;
+  slug?: unknown;
+  excerpt?: unknown;
+}
+
+function normalizeFeaturedText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/** 脏数据不比「没有精选」更值得冒险：缺标题或 slug 直接回退原首屏。 */
+function toHeroFeaturedPost(record: FeaturedRecord | undefined): HeroFeaturedPost | null {
+  if (!record) return null;
+  const title = normalizeFeaturedText(record.title);
+  const slug = normalizeFeaturedText(record.slug);
+  if (!title || !slug) return null;
+  return { title, slug, excerpt: normalizeFeaturedText(record.excerpt) };
+}
+
+async function fetchFeaturedPost(): Promise<HeroFeaturedPost | null> {
+  try {
+    const params = new URLSearchParams({
+      filter: FEATURED_FILTER,
+      sort: FEED_SORT,
+      perPage: '1',
+      fields: FEATURED_FIELDS,
+    });
+    const data = await cachedFetchJson<{ items?: FeaturedRecord[] }>(
+      `${PB_URL}/api/collections/posts/records?${params.toString()}`,
+      { signal: AbortSignal.timeout(FEATURED_TIMEOUT_MS) },
+      FEATURED_TTL_MS,
+    );
+    return toHeroFeaturedPost(data.items?.[0]);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error('[home] featured_post_failed', { reason });
+    return null;
+  }
+}
+
 // R2：首页首屏直出最新 6 篇，避免「先骨架、再等视口 + 水合」。
-// 列表与两个计数并行取数，首页 TTFB 不叠加三段串行等待。
-const [feed, postsCount, tagsCount] = await Promise.all([
+// R8：精选与列表、两个计数并行取数，首页 TTFB 不叠四段串行等待。
+const [feed, featured, postsCount, tagsCount] = await Promise.all([
   fetchPostFeed({ page: 1, perPage: HOME_FEED_PER_PAGE }),
+  fetchFeaturedPost(),
   fetchCount('posts', 'status = "published"'),
   fetchCount('tags'),
 ]);
@@ -49,7 +115,7 @@ const initialFeed = feed.error ? undefined : feed;
 ---
 
 <BaseLayout title="首页" description={SITE_CONFIG.description} mainClass="pt-0 sm:pt-0 sm:pb-0">
-  <HomeHero />
+  <HomeHero featured={featured} />
 
   <!-- 最新文章：左侧分区索引 + 右侧内容，先建立「轨道日志」的分栏层次 -->
   <section id="latest" class="home-section" aria-labelledby="latest-title">
