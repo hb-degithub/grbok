@@ -50,10 +50,20 @@ describe('BaseLayout · 主题切换的 View Transition', () => {
   it('主题切换行为保持不变：toggle .dark 并写 dataset', () => {
     const script = themeScript();
 
-    expect(script).toContain("document.documentElement.classList.toggle('dark', theme === 'dark')");
+    expect(script).toMatch(/\.classList\.toggle\('dark', theme === 'dark'\)/);
     expect(layout).toContain('document.documentElement.dataset.theme = theme;');
     expect(layout).toContain('document.documentElement.dataset.themeMode = mode;');
     // 主题状态仍由既有存储键驱动，没有新增状态源
     expect(layout).toContain("const storageKey = 'blog-theme-mode';");
+  });
+
+  it('首次加载同步落暗色与底色，不经 startViewTransition 延迟（防止暗色模式换页闪白）', () => {
+    const script = themeScript();
+
+    expect(layout).toContain('<meta name="color-scheme" content="light dark" />');
+    expect(script).toContain("document.readyState === 'loading'");
+    expect(script).toContain('isInitialPaint');
+    expect(script).toContain("style.colorScheme = theme");
+    expect(script).toContain('#080f15');
   });
 });

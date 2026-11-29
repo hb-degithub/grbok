@@ -284,12 +284,11 @@
 html {
   scroll-behavior: smooth;
   overflow-x: clip;
-  transition: background-color 0.3s ease, color 0.3s ease;
+  background-color: var(--sf-canvas);
 }
 
 body {
   overflow-wrap: anywhere;
-  transition: background-color 0.3s ease, color 0.3s ease;
 }
 
 img, video, canvas, svg {
