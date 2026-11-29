@@ -245,9 +245,11 @@ function processOneReply(dao, cfg, comment, stats, cutoffMs) {
   dao.saveRecord(comment);
   stats.replied++;
 
-  // full_auto 回复直接发出 → 补发给被回复者的通知（通知失败不影响回复本身）
-  if (cfg.commentMode === 'full_auto') notifyReplyAuthor(dao, comment, reply, post);
-  return { outcome: 'created', replyId: reply.id, status: reply.getString('status') };
+  // full_auto 回复直接发出 → 补发给被回复者的通知（通知失败不影响回复本身）。
+  // notify 暴露真实入队状态，调用方不会把“未入队”误当成功。
+  var notifyStatus = 'not_applicable';
+  if (cfg.commentMode === 'full_auto') notifyStatus = notifyReplyAuthor(dao, comment, reply, post);
+  return { outcome: 'created', replyId: reply.id, status: reply.getString('status'), notify: notifyStatus };
 }
 
 function hasAiChild(dao, commentId) {
@@ -355,21 +357,46 @@ function failReply(dao, comment, code, stats, countError) {
 // full_auto 直发通知：复用 send_email_comment.pb.js create 处理器中"收件人2
 // （被回复评论作者）"的查找/偏好检查/变量组装逻辑。dedupeKey 与 create 路径同构，
 // mail_outbox.enqueue 按 dedupeKey 幂等，重复触发不会重发。
+//
+// 返回稳定状态（processOneReply 原样回报，调用方/日志据此判断是否真的入队）：
+//   'queued'        已确认写入队列行
+//   'duplicate'     dedupeKey 已存在（历史邮件已覆盖）
+//   'limited'       类别/总配额已满，未写行
+//   'parent_missing'父评论已被删除（通知无法组装）
+//   'not_applicable' 收件人未注册 / 关闭通知 / 回复自己，无需通知
+//   'enqueue_error'  入队或事务异常（真实投递故障，不能当作成功）
 function notifyReplyAuthor(dao, comment, reply, post) {
   try {
+    // 通知组装前重读父评论：模型等待/回复落库期间父记录可能已被删除，此时必须
+    // 与“入队异常”区分，而不是拿过时记录继续组装。
+    var parent = null;
+    try { parent = dao.findRecordById('comments', comment.id); } catch (_) { parent = null; }
+    if (!parent) {
+      console.log('[ai-comment-worker] notify status=parent_missing');
+      return 'parent_missing';
+    }
+
     // 只通知注册用户（有 author_user 关联）
-    var parentAuthorUserId = comment.getString('author_user');
-    if (!parentAuthorUserId) return false;
+    var parentAuthorUserId = parent.getString('author_user');
+    if (!parentAuthorUserId) {
+      console.log('[ai-comment-worker] notify status=not_applicable');
+      return 'not_applicable';
+    }
     var parentAuthor = dao.findRecordById('users', parentAuthorUserId);
     var parentRecipient = String(parentAuthor.getString('email') || '').trim().toLowerCase();
     var notifyCommentReply = parentAuthor.getBool('notify_comment_reply');
     var commenterEmail = String(reply.getString('author_email') || '').trim().toLowerCase();
-    if (!parentRecipient || notifyCommentReply === false || commenterEmail === parentRecipient) return false;
+    if (!parentRecipient || notifyCommentReply === false || commenterEmail === parentRecipient) {
+      console.log('[ai-comment-worker] notify status=not_applicable');
+      return 'not_applicable';
+    }
 
     var base = String($os.getenv('PUBLIC_SITE_URL') || $app.settings().meta.appUrl || 'https://hlydwz.com').replace(/\/+$/, '');
     var postUrl = base + '/posts/' + encodeURIComponent(post.getString('slug') || post.id);
+    var outbox = require('./mail_outbox.js');
+    var outcome = null;
     dao.runInTransaction(function (txDao) {
-      require('./mail_outbox.js').enqueue(txDao, {
+      outcome = outbox.enqueue(txDao, {
         dedupeKey: 'comment_reply:' + reply.id + ':parent:' + comment.id,
         category: 'comment_reply_notification',
         recipient: parentRecipient,
@@ -379,16 +406,20 @@ function notifyReplyAuthor(dao, comment, reply, post) {
           commenter: reply.getString('author_name') || 'AI 助手',
           content: reply.getString('content'),
           postUrl: postUrl,
-          parentCommenter: comment.getString('author_name') || '读者',
-          parentContent: comment.getString('content') || '',
+          parentCommenter: parent.getString('author_name') || '读者',
+          // 父评论引用在入队前按队列字段 500 上限做 Unicode 安全裁剪；
+          // 子评论（AI 回复）正文仍受 content 的 2000 上限约束。
+          parentContent: outbox.clipText(parent.getString('content'), outbox.PARENT_REFERENCE_MAX),
         },
       });
     });
-    return true;
+    var status = outcome && outcome.queued ? 'queued' : String(outcome && outcome.status || 'not_queued');
+    console.log('[ai-comment-worker] notify status=' + status);
+    return status;
   } catch (error) {
-    // 通知失败不影响回复落库
-    console.log('[ai-comment-worker] notify failed: ' + String((error && error.message) || error).slice(0, 200) + ' reply=' + reply.id);
-    return false;
+    // 通知失败不影响回复落库，但必须如实回报“未入队”。
+    console.log('[ai-comment-worker] notify status=enqueue_error');
+    return 'enqueue_error';
   }
 }
 
