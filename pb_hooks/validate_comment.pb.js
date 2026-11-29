@@ -8,8 +8,10 @@
 // 同理，父链遍历也不要在这里再写第二套计数逻辑。
 
 onRecordBeforeCreateRequest((e) => {
-  const sanitize = require(__hooks + '/lib/text_sanitize.js');
-  const stripTags = (value) => sanitize.stripHtmlToFixedPoint(value);
+  // 正文清洗/长度/垃圾内容/禁词/审核策略的唯一来源：创建与编辑入口共用同一模块。
+  // require 必须在请求回调内（PB 0.22 的 onRecord*Request 回调在独立 runtime 执行，
+  // 读不到文件级常量/引用）。
+  const moderation = require(__hooks + '/lib/comment_moderation.js');
 
   const rateLimit = require(__hooks + '/lib/security_rate_limit.js');
 
@@ -36,24 +38,6 @@ onRecordBeforeCreateRequest((e) => {
     return new ApiError(400, message, data);
   };
 
-  const boolSetting = (key, fallback) => {
-    try {
-      let record = null;
-      if ($app.findFirstRecordByFilter) {
-        record = $app.findFirstRecordByFilter('settings', 'key = {:key}', { key: key });
-      } else {
-        record = $app.dao().findFirstRecordByFilter('settings', 'key = {:key}', { key: key });
-      }
-      // PB 0.22 JSVM：json 字段经 record.get() 返回字节数组（true 变成 [116,114,117,101]），
-      // 永远 !== true/'true'。必须 getString 取 JSON 文本再解析（与 ai_config.readBannedWords 同款）。
-      // 兼容两种存储形态：json 布尔 true（'true'）与字符串 true（'"true"'）。
-      const value = JSON.parse(record.getString('value'));
-      return value === true || value === 'true';
-    } catch (_) {
-      return fallback;
-    }
-  };
-
   const findRecord = (collection, id) => {
     if (!id) return null;
     if ($app.findRecordById) return $app.findRecordById(collection, id);
@@ -75,18 +59,10 @@ onRecordBeforeCreateRequest((e) => {
     throw new BadRequestError('无法识别客户端');
   }
 
-  const hasSpamPattern = (content) => {
-    const linkCount = (content.match(/https?:\/\//gi) || []).length;
-    if (linkCount > 2) return true;
-    if (/(.)\1{24,}/.test(content)) return true;
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(content)) return true;
-    return false;
-  };
-
   const record = e.record;
   const postId = String(record.get('post_id') || '').trim();
   const parentId = String(record.get('parent_id') || '').trim();
-  const authorName = stripTags(record.get('author_name'));
+  const authorName = moderation.sanitizeContent(record.get('author_name'));
   // 2026-11-27 F22 修复：已登录请求者强绑定自身账号邮箱，禁止客户端伪造任意第三方邮箱。
   let requesterAuth = e.auth || null;
   if (!requesterAuth) {
@@ -104,33 +80,29 @@ onRecordBeforeCreateRequest((e) => {
   // #8（2026-10-14）：最终落库的邮箱。冒名评论（邮箱属于他人账号）会被剥离为空，
   // 因此不能用 const 的 authorEmail 直接落库（见下方 impersonationAttempt 分支）。
   let effectiveAuthorEmail = authorEmail;
-  const content = stripTags(record.get('content'));
+  const content = moderation.sanitizeContent(record.get('content'));
 
-  if (!boolSetting('enable_comments', true)) throw new BadRequestError('Comments are disabled.');
+  // 审核策略与开关一次性读取：人工审核、AI 档位、违禁词均来自共享模块。
+  const policy = moderation.readModerationPolicy($app.dao());
+
+  if (!policy.commentsEnabled) throw new BadRequestError('Comments are disabled.');
   if (!authorName) throw new BadRequestError('Author name is required.');
   if (!content) throw new BadRequestError('Comment content is required.');
   if (!postId) throw new BadRequestError('Post does not exist.');
-  if (authorName.length > 50) throw new BadRequestError('Author name is too long.');
-  if (content.length > 2000) throw new BadRequestError('Comment content is too long.');
+  if (authorName.length > moderation.MAX_AUTHOR_NAME_LENGTH) throw new BadRequestError('Author name is too long.');
+  if (content.length > moderation.MAX_CONTENT_LENGTH) throw new BadRequestError('Comment content is too long.');
   // 邮箱可选：仅在提供时校验格式
   if (authorEmail) {
     if (authorEmail.length > 100) throw new BadRequestError('Author email is too long.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authorEmail)) throw new BadRequestError('Invalid email format.');
   }
-  if (hasSpamPattern(content)) throw new BadRequestError('Comment contains suspicious content.');
+  if (moderation.hasSpamPattern(content)) throw new BadRequestError('Comment contains suspicious content.');
 
   // 违禁词本地拦截（独立开关，AI 未配置也生效；命中不透露具体词）
   // 词表经 ai_config.commentPolicy 读取（内部用 getString+JSON.parse 规避
   // PB 0.22 JSVM json 字段 record.get() 返回字节数组的坑）。
-  const aiPolicy = require(__hooks + '/lib/ai_config.js').commentPolicy($app.dao());
-  if (aiPolicy.bannedWordsEnabled && aiPolicy.bannedWords.length) {
-    const lowerContent = content.toLowerCase();
-    for (let wi = 0; wi < aiPolicy.bannedWords.length; wi++) {
-      const word = String(aiPolicy.bannedWords[wi] || '').toLowerCase();
-      if (word && lowerContent.indexOf(word) !== -1) {
-        throw new BadRequestError('评论包含不适宜发布的内容，请修改后重试');
-      }
-    }
+  if (policy.bannedWordsEnabled && moderation.firstBannedWord(content, policy.bannedWords)) {
+    throw new BadRequestError('评论包含不适宜发布的内容，请修改后重试');
   }
 
   // H4/H5: anti-impersonation + side-channel elimination.
@@ -318,12 +290,14 @@ onRecordBeforeCreateRequest((e) => {
   
   // Impersonation attempts are never auto-published, even when moderation is
   // disabled — they must pass admin review. Legitimate comments respect the
-  // moderation setting as before.
-  // Lv3+ 用户评论免审核（除非 moderation 强制开启）
-  // AI 审核档位开启时，非信任用户评论一律先 pending，交给 AI worker 判定
-  const aiNeedsReview = aiPolicy.commentMode !== 'off' && authorLevel < 3;
-  const baseStatus = (boolSetting('comment_moderation', true) || aiNeedsReview) && authorLevel < 3 ? 'pending' : 'approved';
-  record.set('status', impersonationAttempt ? 'pending' : baseStatus);
+  // shared moderation policy (人工审核开关 + AI 审核档位 + Lv3+ 可信作者策略)，
+  // 与编辑入口走同一个 requiresReview 判断。
+  const needsReview = moderation.requiresReview({
+    authorLevel: authorLevel,
+    moderationEnabled: policy.moderationEnabled,
+    aiMode: policy.aiMode,
+  });
+  record.set('status', impersonationAttempt || needsReview ? 'pending' : 'approved');
   record.set('ip_address', ip || '');
 
   if (typeof e.next === 'function') e.next();

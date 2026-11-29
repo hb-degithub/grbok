@@ -8,6 +8,9 @@
 //   3. 补齐 DELETE /api/comments/:id/like（取消点赞，计数 -1 且不为负）；
 //   4. 持久化限流（用户维度优先，策略键缺失时回退 IP 维度）。
 // 编辑/删除评论仍走「邮箱验证码」身份通道，其 IP 限流保持不变。
+// A4（2026-11-29）：编辑正文后重新清洗并按共享策略复审——已批准评论默认转
+// pending，垃圾/待审核/已删除不得因编辑自动公开；正文、状态与 AI 字段在同一
+// 事务内落库，失败保留原文；已有 AI 回复时 ai_replied 保持一致，防止二次回复。
 //
 // 所有函数自包含，不依赖闭包变量（PB 0.22 JSVM 限制）。
 
@@ -16,6 +19,8 @@ var verification = require('./comment_verification.js');
 var actionAuth = require('./action_auth_lib.js');
 var requestBody = require('./request_body.js');
 var altchaPoW = require('./altcha.js');
+// 正文清洗/长度/垃圾内容/禁词/审核策略的唯一来源（创建入口也 require 它）。
+var moderation = require('./comment_moderation.js');
 
 function detailedError(status, code, retryAfter) {
   var data = {
@@ -25,6 +30,14 @@ function detailedError(status, code, retryAfter) {
     data.retryAfter = new ValidationError('COMMENT_ACTION_RETRY_AFTER', String(retryAfter));
   }
   return new ApiError(status, code, data);
+}
+
+// 业务规则拒绝：HTTP 400 + 稳定错误码 + 可读中文信息（与 validate_comment 同形态）。
+function businessError(code, message) {
+  var data = {
+    code: new ValidationError(code, message),
+  };
+  return new ApiError(400, message, data);
 }
 
 function getClientIP(e) {
@@ -324,31 +337,42 @@ function unlikeComment(e) {
 }
 
 /**
- * 编辑评论（需要邮箱验证码验证身份）
+ * 编辑评论（需要邮箱验证码验证身份；正文变化后按共享策略重新复审）
+ *
+ * 事务边界（A4）：
+ *   1. 事务内重读当前记录，二次确认未删除与邮箱归属（防与审核/删除并发覆盖）；
+ *   2. 用 comment_moderation 同一套清洗/长度/垃圾内容/禁词判断新正文；
+ *   3. 正文确实变化时，按人工审核 + AI 档位 + Lv3 可信策略推导新状态：
+ *      已批准→pending（不可信）/ approved（可信保留）、垃圾保持 spam、待审核保持；
+ *   4. 正文、edited/edited_at、status 与 AI 字段在同一次 saveRecord 落库；
+ *      任何校验或写入失败都会回滚，保留原文与旧状态。
+ * 历史 AI 判定针对旧正文，正文变化后一律失效；已有 AI 子评论时保留 ai_replied，
+ * 避免一次编辑触发第二条 AI 回复。
  */
 function editComment(e) {
   var commentId = pathParam(e, 'id');
   if (!commentId) throw new BadRequestError('Comment ID is required');
 
   var body = readBody(e);
-  var newContent = String(body.content || '').trim();
+  var rawContent = String(body.content === undefined || body.content === null ? '' : body.content).trim();
   var authorEmail = String(body.author_email || '').trim().toLowerCase();
   var verificationCode = String(body.verification_code || '').trim();
 
-  if (!newContent) throw new BadRequestError('Content is required');
+  if (!rawContent) throw businessError('COMMENT_EDIT_CONTENT_REQUIRED', '评论内容不能为空');
   if (!authorEmail) throw new BadRequestError('Email is required');
   if (!verificationCode) throw new BadRequestError('Verification code is required');
-  if (newContent.length > 2000) throw new BadRequestError('Content is too long');
 
   var ip = getClientIP(e);
   checkRateLimit(ip, 'comment_edit_ip');
 
-  var comment = findComment(commentId);
-  if (!comment) throw new NotFoundError('Comment not found');
-  if (comment.get('deleted')) throw new BadRequestError('Comment has been deleted');
+  var existing = findComment(commentId);
+  if (!existing) throw new NotFoundError('Comment not found');
+  if (existing.getBool('deleted')) {
+    throw businessError('COMMENT_EDIT_DELETED', '该评论已被删除，无法编辑');
+  }
 
-  // 验证邮箱匹配
-  var commentEmail = String(comment.get('author_email') || '').toLowerCase();
+  // 验证邮箱匹配（事务内会再次确认，避免校验后被改写）
+  var commentEmail = String(existing.get('author_email') || '').toLowerCase();
   if (commentEmail !== authorEmail) {
     throw new ForbiddenError('Email does not match comment author');
   }
@@ -358,16 +382,84 @@ function editComment(e) {
     throw new ForbiddenError('Invalid or expired verification code');
   }
 
-  // 过滤内容（复用共享不动点清洗，防止 <<b>script> / <scr<script>ipt> 绕过）
-  var cleanContent = require('./text_sanitize.js').stripHtmlToFixedPoint(newContent);
-  if (!cleanContent) throw new BadRequestError('Content is required');
+  var outcome = null;
+  $app.dao().runInTransaction(function (txDao) {
+    // 事务内重读：以当前库为准，避免与审核/删除操作互相覆盖。
+    var record = txDao.findRecordById('comments', commentId);
+    if (record.getBool('deleted')) {
+      throw businessError('COMMENT_EDIT_DELETED', '该评论已被删除，无法编辑');
+    }
+    var persistedEmail = String(record.get('author_email') || '').toLowerCase();
+    if (persistedEmail !== authorEmail) {
+      throw new ForbiddenError('Email does not match comment author');
+    }
 
-  comment.set('content', cleanContent);
-  comment.set('edited', true);
-  comment.set('edited_at', new Date().toISOString());
-  $app.dao().saveRecord(comment);
+    var policy = moderation.readModerationPolicy(txDao);
+    // 与创建入口同一套清洗与内容判断（含 <<b>script> 不动点剥离）。
+    var cleanContent = moderation.sanitizeContent(rawContent);
+    if (!cleanContent) throw businessError('COMMENT_EDIT_CONTENT_REQUIRED', '评论内容不能为空');
+    if (cleanContent.length > moderation.MAX_CONTENT_LENGTH) {
+      throw businessError(
+        'COMMENT_EDIT_CONTENT_TOO_LONG',
+        '评论内容不能超过' + moderation.MAX_CONTENT_LENGTH + '字',
+      );
+    }
+    if (moderation.hasSpamPattern(cleanContent)) {
+      throw businessError('COMMENT_EDIT_SUSPICIOUS', '评论包含可疑内容，请修改后重试');
+    }
+    if (policy.bannedWordsEnabled && moderation.firstBannedWord(cleanContent, policy.bannedWords)) {
+      throw businessError('COMMENT_EDIT_BANNED', '评论包含不适宜发布的内容，请修改后重试');
+    }
 
-  return e.json(200, { ok: true });
+    var previousContent = String(record.getString('content') || '');
+    var changed = cleanContent !== previousContent;
+    var statusBefore = String(record.get('status') || '');
+    var nextStatus = statusBefore;
+    var trustedLevel = 0;
+    var reviewRequired = false;
+    if (changed) {
+      trustedLevel = moderation.resolveTrustedLevel(txDao, record);
+      reviewRequired = moderation.requiresReview({
+        authorLevel: trustedLevel,
+        moderationEnabled: policy.moderationEnabled,
+        aiMode: policy.aiMode,
+      });
+      nextStatus = moderation.statusAfterContentChange(statusBefore, reviewRequired);
+    }
+
+    var editedAt = new Date().toISOString();
+    record.set('content', cleanContent);
+    record.set('edited', true);
+    record.set('edited_at', editedAt);
+    if (changed) {
+      record.set('status', nextStatus);
+      // 历史 AI 判定/原因针对旧正文，必须失效，交给 worker 按新正文重新处理。
+      record.set('ai_moderated', false);
+      record.set('ai_verdict', '');
+      record.set('ai_reason', '');
+      // 已有 AI 回复（或历史已处理标记）保持一致：一次编辑不得产生第二条回复。
+      record.set('ai_replied', record.getBool('ai_replied') || moderation.hasAiReplyChild(txDao, commentId));
+    }
+    txDao.saveRecord(record);
+
+    outcome = {
+      changed: changed,
+      status: nextStatus,
+      content: cleanContent,
+      editedAt: editedAt,
+      reviewRequired: changed && nextStatus === 'pending',
+      trustedLevel: trustedLevel,
+    };
+  });
+
+  return e.json(200, {
+    ok: true,
+    changed: outcome.changed,
+    status: outcome.status,
+    content: outcome.content,
+    edited_at: outcome.editedAt,
+    review_required: outcome.reviewRequired,
+  });
 }
 
 /**
