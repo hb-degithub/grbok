@@ -113,15 +113,41 @@
         }
     }
 
-    @static {
-        path /_astro/* /pagefind/* *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.woff *.woff2 *.ttf *.eot
+    # Service worker 不允许长缓存（浏览器每次导航都会回源校验）。生产 Caddyfile
+    # 有独立 handle /sw.js，本地此前落到 @static 的 1h 缓存；这里补齐，避免
+    # 本地调试时长期跑旧 sw.js。
+    handle /sw.js {
+        header Cache-Control "no-cache, no-store, must-revalidate"
+        file_server
+    }
+
+    # 静态缓存策略与生产 Caddyfile 同步分层（O5，2026-11）：
+    # - /_astro/* 是内容哈希产物 → immutable 一年（与生产完全一致）；
+    # - /pagefind/*、根图标/图片/地图 JSON 等固定路径 → 1h + must-revalidate，
+    #   过期后由 file_server 的 ETag/Last-Modified 回源校验（未变化 304）。
+    #
+    # 与生产配置的差异：
+    #   1) 本地没有 ESA/雷池边缘缓存，这些头只影响浏览器；
+    #   2) 本地 catch-all 是 file_server（无 SSR 代理），所以 sw.js 必须在此显式
+    #      no-store（生产由同名的独立 handle 保证，不依赖 @fixed_static）；
+    #   3) 本地补了 *.webp/*.avif/*.json，与生产的后缀集合对齐，避免本地与线上
+    #      对同一份 dist 产出不同的缓存策略。
+    @hashed_static path /_astro/*
+    handle @hashed_static {
+        header Cache-Control "public, max-age=31536000, immutable"
+        file_server
+    }
+
+    @fixed_static {
+        path /pagefind/* *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
         # 后缀通配（*.jpg 等）会盖过 handle /api/files/* 的路径特异性，
         # 导致 PB 文件 URL（/api/files/media_assets/...）被 file_server 拦截返回 404。
-        # 生产 Caddyfile:176-181 早有该排除，本地此前缺失（2026-10-16 实验台实测 404）。
-        not path /api/*
+        # 生产 Caddyfile 早有该排除，本地此前缺失（2026-10-16 实验台实测 404）。
+        # /sw.js 与 /_astro/* 分别由上方 handle 接管，避免被后缀通配重复命中。
+        not path /sw.js /api/* /_astro/*
     }
-    handle @static {
-        header Cache-Control "public, max-age=3600"
+    handle @fixed_static {
+        header Cache-Control "public, max-age=3600, must-revalidate"
         file_server
     }
 
