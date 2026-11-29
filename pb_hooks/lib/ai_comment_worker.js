@@ -512,7 +512,8 @@ function notifyReplyAuthor(dao, comment, reply, post) {
     // 与“入队异常”区分，而不是拿过时记录继续组装。
     var parent = null;
     try { parent = dao.findRecordById('comments', comment.id); } catch (_) { parent = null; }
-    if (!parent) {
+    // 软删除（deleted=true）同样视为父记录已缺失：只判 null 会继续给已删除父评论的作者发通知。
+    if (!parent || parent.getBool('deleted')) {
       console.log('[ai-comment-worker] notify status=parent_missing');
       return 'parent_missing';
     }

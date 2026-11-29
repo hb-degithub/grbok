@@ -21,6 +21,17 @@ describe('B9 留言审核字段契约', () => {
     assert.match(hook, /e\.record\.set\('status',\s*isAdmin\s*\?\s*'show'\s*:\s*'pending'\)/);
   });
 
+  test('schema 探测异常必须 fail closed（503），不得静默跳过清理', () => {
+    const hook = read('pb_hooks/validate_guestbook.pb.js');
+    // 只有字段确实不存在（旧库）才允许跳过初始化；探测抛错必须 503。
+    assert.match(hook, /catch \(probeError\)/);
+    const probeCatch = hook.slice(hook.indexOf('catch (probeError)'), hook.indexOf("if (hasAuditFields)"));
+    assert.match(probeCatch, /GUESTBOOK_UNAVAILABLE/);
+    assert.match(probeCatch, /503|detailedError/);
+    // 禁止把探测异常吞成空 catch。
+    assert.doesNotMatch(hook, /getFieldByName[\s\S]{0,200}catch \(_\) \{\}/);
+  });
+
   test('管理员审核入口从真实 AI 结论写回 ai_* 与 status', () => {
     const aiAdmin = read('pb_hooks/lib/ai_admin.js');
     assert.match(aiAdmin, /message\.set\('ai_verdict',\s*String\(outcome\.verdict/);

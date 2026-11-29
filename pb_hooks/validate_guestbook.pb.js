@@ -79,13 +79,25 @@ onRecordBeforeCreateRequest(function (e) {
   // 新建记录尚未经过 AI/人工审核：ai_moderated=false、结论与理由为空；
   // 真实结果只由管理员审核入口（pb_hooks/lib/ai_admin.js 的 moderateGuestbook）写回。
   // 迁移未应用的旧库没有这三个字段，按 schema 探测跳过，避免创建请求失败。
+  // 复审修正：探测**本身失败**时不得静默跳过——否则客户端可把伪造的 ai_* 落库，
+  // 让 AI worker 跳过审核或误导管理员。只有字段确实不存在（旧库）才跳过；
+  // 探测抛错一律 fail closed（503）。
+  var hasAuditFields = false;
   try {
     var schema = e.record.collection().schema;
-    if (schema.getFieldByName('ai_moderated') && schema.getFieldByName('ai_verdict') && schema.getFieldByName('ai_reason')) {
-      e.record.set('ai_moderated', false);
-      e.record.set('ai_verdict', '');
-      e.record.set('ai_reason', '');
-    }
-  } catch (_) {}
+    hasAuditFields = !!(
+      schema.getFieldByName('ai_moderated') &&
+      schema.getFieldByName('ai_verdict') &&
+      schema.getFieldByName('ai_reason')
+    );
+  } catch (probeError) {
+    console.error('[guestbook] audit field probe failed', probeError);
+    throw detailedError(503, 'GUESTBOOK_UNAVAILABLE');
+  }
+  if (hasAuditFields) {
+    e.record.set('ai_moderated', false);
+    e.record.set('ai_verdict', '');
+    e.record.set('ai_reason', '');
+  }
   if (typeof e.next === 'function') e.next();
 }, 'guestbook_messages');
