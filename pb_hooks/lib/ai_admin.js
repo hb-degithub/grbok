@@ -705,6 +705,10 @@ function requireAiConfigured() {
 }
 
 // POST /api/blog-admin/ai/comments/moderate —— 对 pending 评论立即执行 AI 审核
+//
+// A5：worker 现在在模型调用前记录快照、写回时在事务内重读比对，绝不保存旧 Record。
+// 因此“显式重审”必须先把 ai_moderated 重置**落库**（否则事务内重读会看到旧标记
+// 判定为 state 并丢弃），再让 worker 用刚读到的记录开始。
 function moderateComment(c) {
   var secure = requireAdminSecure(c);
   var input = readBody(c, 8193);
@@ -716,19 +720,30 @@ function moderateComment(c) {
   var comment = loadCommentOr404(id);
 
   if (comment.getString('status') !== 'pending') apiError(400, 'INVALID_STATE: 仅待审核评论可执行 AI 审核');
-  // 显式重审：清除旧标记让 worker 重跑（按钮只在已有结论时显示为"重审"）
-  comment.set('ai_moderated', false);
+  // 显式重审：清除旧标记让 worker 重跑（按钮只在已有结论时显示为"重审"）。
+  $app.dao().runInTransaction(function (txDao) {
+    var current = txDao.findRecordById('comments', id);
+    current.set('ai_moderated', false);
+    txDao.saveRecord(current);
+  });
+  comment = loadCommentOr404(id);
 
   var stats = { moderated: 0, replied: 0, errors: 0 };
   var verdict = commentWorker.moderateOne(cfg, comment, stats);
+  // 响应读取真实落库状态：模型等待期间人工可能又改了记录（worker 会丢弃旧判定）。
+  var fresh = loadCommentOr404(id);
   return c.json(200, {
     verdict: verdict,
-    reason: comment.getString('ai_reason'),
-    status: comment.getString('status'),
+    reason: fresh.getString('ai_reason'),
+    status: fresh.getString('status'),
   });
 }
 
 // POST /api/blog-admin/ai/comments/reply —— 对 approved 评论立即生成 AI 回复
+//
+// A5：显式重试走 worker 的 force 语义（cutoff=-1 绕过时间守卫 + 允许忽略
+// 父评论 ai_replied 旧标记），不再在内存里改 Record —— worker 会在短事务内
+// 重读并查重，绝不会因为重试插入第二条 AI 回复。
 function replyComment(c) {
   var secure = requireAdminSecure(c);
   var input = readBody(c, 8193);
@@ -741,16 +756,19 @@ function replyComment(c) {
 
   if (comment.getString('status') !== 'approved') apiError(400, 'INVALID_STATE: 仅已通过评论可生成 AI 回复');
   if (comment.getBool('is_ai')) apiError(400, 'INVALID_STATE: AI 评论无需 AI 回复');
-  // 显式重试（例如曾被 cron 按 backlog 跳过）：重置标记；cutoff=-1 绕过时间守卫
-  comment.set('ai_replied', false);
 
   var stats = { moderated: 0, replied: 0, errors: 0 };
-  var outcome = commentWorker.processOneReply($app.dao(), cfg, comment, stats, -1) || {};
+  var outcome = commentWorker.processOneReply($app.dao(), cfg, comment, stats, -1, { force: true }) || {};
+  // 响应读取真实落库状态：等待期间人工改动会让 worker 丢弃旧结果。
+  var fresh = loadCommentOr404(id);
   return c.json(200, {
     outcome: outcome.outcome || 'unknown',
     reason: outcome.reason || '',
     replyId: outcome.replyId || '',
     status: outcome.status || '',
+    aiReplied: fresh.getBool('ai_replied'),
+    aiModerated: fresh.getBool('ai_moderated'),
+    currentStatus: fresh.getString('status'),
   });
 }
 

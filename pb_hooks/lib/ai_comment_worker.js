@@ -8,6 +8,18 @@
 //   full_auto —— 审核自动执行，回复直接发出（approved）并给被回复者发通知
 // 违禁词拦截是独立开关，在 validate_comment.pb.js 本地生效，与本 worker 无关。
 //
+// ── 并发不变量（2026-11-29 A5，计划第 5 项）──────────────────────────────
+//   1. 模型等待期间**不持有写事务**：先读快照 → 事务外调用模型 → 短事务写回。
+//      （$http.send 是同步阻塞调用，若放在事务里会长时间独占 SQLite 写锁，
+//       人工编辑/审核/删除以及 cron 都会被卡住。）
+//   2. 写回前在事务内重读状态/正文/删除标记，与快照不一致即丢弃旧 AI 结果。
+//      人工已修改或已删除评论时，旧结果（回复或审核判定）一律不落库。
+//   3. 回复创建与父评论 ai_replied 标记在同一事务内完成，并在事务内查重
+//      （父标记已置位 / 已有 AI 子评论）；只有真正插入回复的调用才触发通知，
+//      通知复用 mail_outbox 的 reply+parent 去重键，因此至多入队一次。
+//   4. 跳过/失败标记同样在短事务内重读后写入，绝不用模型调用前的旧 Record
+//      保存（否则会把人工删除的 deleted=false 或人工正文写回库）。
+//
 // JSVM 约束：本文件是 lib 模块，作用域内没有 __hooks，一律相对路径 require；
 // DAO 写入不触发 onRecord*Request 钩子，AI 回复借此绕过防冒名/限流（有意为之）。
 // 所有 DB 操作走 $app.dao()；代码风格 'use strict' + var + function（无箭头函数）。
@@ -59,6 +71,12 @@ function findOrNull(collection, id) {
   try { return $app.dao().findRecordById(collection, id); } catch (_) { return null; }
 }
 
+// 指定 dao（含事务 dao）上按 id 读取；不存在返回 null（PB 无匹配记录时抛错）。
+function findCommentIn(dao, id) {
+  if (!id) return null;
+  try { return dao.findRecordById('comments', id); } catch (_) { return null; }
+}
+
 function isAutoMode(mode) {
   return mode === 'assist' || mode === 'full_auto';
 }
@@ -95,38 +113,71 @@ function processModeration(cfg, stats) {
 }
 
 // 单条审核（cron 批量与 ai_admin 手动触发共用）。返回 verdict：
-// 'approve'|'spam'|'unsure'|'error'|'skipped'（状态已变无需处理）。
+// 'approve'|'spam'|'unsure'|'error'|'skipped'（状态已变/人工改动后丢弃旧判定）。
 function moderateOne(cfg, comment, stats) {
   // 查询与处理之间状态可能已变（管理员已审 / 已处理），跳过避免重复调用 AI
   if (comment.get('status') !== 'pending' || comment.getBool('ai_moderated')) return 'skipped';
 
   var dao = $app.dao();
+  // 快照必须在调用模型前记录：模型等待期间人工可能编辑/审核/删除这条评论。
+  var snap = snapshotComment(comment);
+
   var post = findOrNull('posts', comment.getString('post_id'));
   var title = post ? post.getString('title') : '';
 
   // 共享判定：prompt / maxTokens / temperature / 越界回落 unsure / 错误归一化
   // 全部在 ai_moderation.classify（留言审核走同一函数，避免两套口径）。
+  // 模型调用在事务外：等待期间不占用 SQLite 写锁。
   var outcome = aiModeration.classify(cfg, title, comment.getString('content'));
-  var verdict = outcome.verdict;
-  var reason = outcome.reason;
   var failed = outcome.failed === true;
   if (failed) {
     // 失败标记为 error 转人工：绝不能留 ai_moderated=false，否则每分钟重试烧钱
-    stats.errors++;
     console.log('[ai-comment-worker] moderation failed: ' + outcome.code + ' comment=' + comment.id);
   }
 
-  comment.set('ai_moderated', true);
-  comment.set('ai_verdict', verdict);
-  comment.set('ai_reason', String(reason || '').slice(0, REASON_MAX));
-  if (!failed && isAutoMode(cfg.commentMode)) {
-    if (verdict === 'approve') comment.set('status', 'approved');
-    else if (verdict === 'spam') comment.set('status', 'spam');
-    // unsure 保持 pending，交人工
+  // 短事务写回：重读当前记录，与快照不一致（人工编辑/审核/删除）就丢弃旧判定。
+  var applied = applyModeration(dao, comment.id, snap, outcome, cfg);
+  if (!applied.written) {
+    console.log('[ai-comment-worker] moderation discarded: ' + applied.reason + ' comment=' + comment.id);
+    return 'skipped';
   }
-  dao.saveRecord(comment);
-  if (!failed) stats.moderated++;
-  return verdict;
+  if (failed) stats.errors++;
+  else stats.moderated++;
+  return outcome.verdict;
+}
+
+// 审核结论的短事务写回。返回 { written, reason }：
+//   written=false 时 reason ∈ missing / deleted / stale / state，表示旧判定被丢弃。
+function applyModeration(dao, commentId, snap, outcome, cfg) {
+  var verdict = outcome.verdict;
+  var reason = outcome.reason;
+  var failed = outcome.failed === true;
+  var result = { written: false, reason: '' };
+
+  dao.runInTransaction(function (txDao) {
+    var current = findCommentIn(txDao, commentId);
+    if (!current) { result.reason = 'missing'; return; }
+    if (current.getBool('deleted')) { result.reason = 'deleted'; return; }
+    if (!sameAsSnapshot(current, snap)) { result.reason = 'stale'; return; }
+    // 事务内再校验一次：等待期间已被人工作出结论（含 AI 已处理）就不再覆盖。
+    if (String(current.get('status') || '') !== 'pending' || current.getBool('ai_moderated')) {
+      result.reason = 'state';
+      return;
+    }
+
+    current.set('ai_moderated', true);
+    current.set('ai_verdict', verdict);
+    current.set('ai_reason', String(reason || '').slice(0, REASON_MAX));
+    if (!failed && isAutoMode(cfg.commentMode)) {
+      if (verdict === 'approve') current.set('status', 'approved');
+      else if (verdict === 'spam') current.set('status', 'spam');
+      // unsure 保持 pending，交人工
+    }
+    txDao.saveRecord(current);
+    result.written = true;
+  });
+
+  return result;
 }
 
 // ---------- 回复 ----------
@@ -153,14 +204,23 @@ function processReplies(cfg, stats) {
 }
 
 // 单条回复处理（cron 批量与 ai_admin 手动触发共用；cutoffMs 传 -1 可绕过 backlog 守卫
-// ——管理员显式触发视为明确意图）。返回 { outcome, reason?, replyId?, status? }：
-//   created          —— 已生成回复（replyId/status 附带）
-//   skipped:<reason> —— 命中跳过条件（backlog/missing-post/post-author/existing-ai-child/ai-ancestor/depth-limit/state）
+// ——管理员显式触发视为明确意图）。返回 { outcome, reason?, replyId?, status?, notify? }：
+//   created          —— 已生成回复（replyId/status 附带，notify 为真实入队状态）
+//   skipped:<reason> —— 命中跳过条件（backlog/missing-post/post-author/existing-ai-child/
+//                       ai-ancestor/depth-limit/state/deleted/stale/missing）
 //   failed:<code>    —— AI 调用失败或产出为空
-function processOneReply(dao, cfg, comment, stats, cutoffMs) {
-  if (comment.get('status') !== 'approved' || comment.getBool('is_ai') || comment.getBool('ai_replied')) {
+//
+// options.force=true 复刻“管理员显式重试”语义：允许在父评论 ai_replied 已置位时
+// 重新生成（仍受“已有 AI 子评论”查重约束，绝不会插第二条）。
+function processOneReply(dao, cfg, comment, stats, cutoffMs, options) {
+  var force = !!(options && options.force);
+  if (comment.get('status') !== 'approved' || comment.getBool('is_ai') ||
+      (comment.getBool('ai_replied') && !force)) {
     return { outcome: 'skipped', reason: 'state' };
   }
+
+  // 快照：模型调用前记录正文/状态/删除标记，写回事务内逐项比对。
+  var snap = snapshotComment(comment);
 
   // 防历史 backlog 洪水：只回复最近 72 小时内的评论，更旧的直接标记跳过
   var createdMs = dateMs(comment.get('created'));
@@ -214,6 +274,7 @@ function processOneReply(dao, cfg, comment, stats, cutoffMs) {
   var commentContent = String(comment.getString('content') || '').slice(0, REPLY_CONTENT_MAX);
   var system = (cfg.replyPersona ? cfg.replyPersona : defaultPersona(cfg.replyName)) + '\n' + REPLY_SAFETY;
 
+  // 模型调用在事务外：等待期间人工仍可编辑/审核/删除这条评论（不持有写锁）。
   var text = '';
   try {
     var result = aiClient.chat({
@@ -230,26 +291,87 @@ function processOneReply(dao, cfg, comment, stats, cutoffMs) {
   } catch (error) {
     console.log('[ai-comment-worker] reply generation failed: ' + errorCode(error) + ' comment=' + comment.id);
     var code = errorCode(error);
-    failReply(dao, comment, code, stats, true);
+    failReply(dao, comment, code, stats, true, snap);
     return { outcome: 'failed', reason: code };
   }
   if (!text) {
     // 清洗后为空（例如模型只输出了 HTML 标记）视为失败
     console.log('[ai-comment-worker] reply generation empty: comment=' + comment.id);
-    failReply(dao, comment, 'AI_EMPTY_REPLY', stats, true);
+    failReply(dao, comment, 'AI_EMPTY_REPLY', stats, true, snap);
     return { outcome: 'failed', reason: 'AI_EMPTY_REPLY' };
   }
 
-  var reply = createReply(dao, cfg, comment, text);
-  comment.set('ai_replied', true);
-  dao.saveRecord(comment);
+  // 短事务写回：重读父评论 → 比对快照 → 查重 → 插入回复 + 写父标记。
+  // 被人工改动过的评论在这里被丢弃（outcome=skipped），不会写入任何旧字段。
+  var committed = commitReply(dao, cfg, comment, snap, text, force);
+  if (committed.outcome !== 'created') return committed;
   stats.replied++;
 
   // full_auto 回复直接发出 → 补发给被回复者的通知（通知失败不影响回复本身）。
-  // notify 暴露真实入队状态，调用方不会把“未入队”误当成功。
+  // 只有真正插入回复的调用才走到这里；dedupeKey 按 reply+parent 幂等，
+  // 即使重复触发也至多入队一封。
   var notifyStatus = 'not_applicable';
-  if (cfg.commentMode === 'full_auto') notifyStatus = notifyReplyAuthor(dao, comment, reply, post);
-  return { outcome: 'created', replyId: reply.id, status: reply.getString('status'), notify: notifyStatus };
+  if (cfg.commentMode === 'full_auto') {
+    var reply = findCommentIn(dao, committed.replyId);
+    if (reply) notifyStatus = notifyReplyAuthor(dao, comment, reply, post);
+  }
+  return { outcome: 'created', replyId: committed.replyId, status: committed.status, notify: notifyStatus };
+}
+
+// 回复落库的短事务。返回 { outcome, reason?, replyId?, status? }：
+//   created                  —— 本次真正插入了回复并写好父标记
+//   skipped:deleted|stale|state|missing|existing-ai-child —— 丢弃旧结果
+function commitReply(dao, cfg, parent, snap, text, force) {
+  var parentId = String((parent && parent.id) || '');
+  var result = { outcome: 'skipped', reason: 'state' };
+
+  dao.runInTransaction(function (txDao) {
+    var current = findCommentIn(txDao, parentId);
+    if (!current) { result = { outcome: 'skipped', reason: 'missing' }; return; }
+    // 模型等待期间人工删除 → 不得回复，也不得把 deleted=false 写回。
+    if (current.getBool('deleted')) { result = { outcome: 'skipped', reason: 'deleted' }; return; }
+    // 模型等待期间人工修改正文或审核状态 → 旧 AI 结果已过期，丢弃。
+    if (!sameAsSnapshot(current, snap)) { result = { outcome: 'skipped', reason: 'stale' }; return; }
+    if (String(current.get('status') || '') !== 'approved' || current.getBool('is_ai') ||
+        (current.getBool('ai_replied') && !force)) {
+      result = { outcome: 'skipped', reason: 'state' };
+      return;
+    }
+    // 查重：已有 AI 子评论（可能是另一个 worker 刚插入，或历史半完成状态）。
+    // 只补父标记，绝不插第二条。
+    if (hasAiChild(txDao, parentId)) {
+      current.set('ai_replied', true);
+      txDao.saveRecord(current);
+      result = { outcome: 'skipped', reason: 'existing-ai-child' };
+      return;
+    }
+    var reply = createReply(txDao, cfg, current, text);
+    current.set('ai_replied', true);
+    txDao.saveRecord(current);
+    result = { outcome: 'created', replyId: reply.id, status: reply.getString('status') };
+  });
+
+  return result;
+}
+
+// ---------- 快照（模型调用前记录，写回前在事务内比对）----------
+// 只比较影响 AI 结果语义的三个字段：正文、审核状态、删除标记。
+// ai_* 字段由本 worker 自己维护，admin 手动重审/重试会主动重置它们，
+// 因此不能用 ai_* 的差异来否决人工明确要求的新任务。
+function snapshotComment(comment) {
+  return {
+    id: String((comment && comment.id) || ''),
+    content: String((comment && comment.getString('content')) || ''),
+    status: String((comment && comment.get('status')) || ''),
+    deleted: !!(comment && comment.getBool('deleted')),
+  };
+}
+
+function sameAsSnapshot(current, snap) {
+  if (!current || !snap) return false;
+  return String(current.getString('content') || '') === snap.content &&
+    String(current.get('status') || '') === snap.status &&
+    current.getBool('deleted') === snap.deleted;
 }
 
 function hasAiChild(dao, commentId) {
@@ -332,22 +454,41 @@ function createReply(dao, cfg, comment, text) {
   return reply;
 }
 
-// 跳过/失败一律标记 ai_replied=true，保证同一条评论不会被每分钟重复处理
+// 跳过一律标记 ai_replied=true，保证同一条评论不会被每分钟重复处理。
+// 标记在短事务内**重读后**写入：模型等待期间被人工删除的评论不会被 resurrect，
+// 也不会把旧 Record 的其它字段写回库。
 function markHandled(dao, comment, reason) {
   try {
-    comment.set('ai_replied', true);
-    dao.saveRecord(comment);
-    console.log('[ai-comment-worker] reply skipped: ' + reason + ' comment=' + comment.id);
+    var changed = false;
+    dao.runInTransaction(function (txDao) {
+      var current = findCommentIn(txDao, comment.id);
+      if (!current) return;
+      if (current.getBool('deleted')) return;       // 已删除：保持删除态，不写标记
+      if (current.getBool('ai_replied')) return;    // 已有标记：无需重复写
+      current.set('ai_replied', true);
+      txDao.saveRecord(current);
+      changed = true;
+    });
+    console.log('[ai-comment-worker] reply skipped: ' + reason + ' comment=' + comment.id +
+      (changed ? '' : ' (marker unchanged)'));
   } catch (error) {
     console.log('[ai-comment-worker] skip marker failed: ' + String((error && error.message) || error).slice(0, 200) + ' comment=' + comment.id);
   }
 }
 
-function failReply(dao, comment, code, stats, countError) {
+// 失败时写 ai_replied/ai_reason 转人工。snap 是模型调用前的快照：若等待期间
+// 正文/状态已被人工改动，失败原因针对的是旧正文，不得写回（跳过写入）。
+function failReply(dao, comment, code, stats, countError, snap) {
   try {
-    comment.set('ai_replied', true);
-    comment.set('ai_reason', ('回复生成失败: ' + code).slice(0, REASON_MAX));
-    dao.saveRecord(comment);
+    dao.runInTransaction(function (txDao) {
+      var current = findCommentIn(txDao, comment.id);
+      if (!current) return;
+      if (current.getBool('deleted')) return;
+      if (snap && !sameAsSnapshot(current, snap)) return;
+      current.set('ai_replied', true);
+      current.set('ai_reason', ('回复生成失败: ' + code).slice(0, REASON_MAX));
+      txDao.saveRecord(current);
+    });
   } catch (error) {
     console.log('[ai-comment-worker] reply failure marker failed: ' + String((error && error.message) || error).slice(0, 200) + ' comment=' + comment.id);
   }
@@ -437,6 +578,11 @@ module.exports = {
     hasAiChild: hasAiChild,
     createReply: createReply,
     notifyReplyAuthor: notifyReplyAuthor,
+    // A5：快照 + 短事务写回（测试与后续调用方复用）
+    snapshotComment: snapshotComment,
+    sameAsSnapshot: sameAsSnapshot,
+    commitReply: commitReply,
+    applyModeration: applyModeration,
     errorCode: errorCode,
     defaultPersona: defaultPersona,
     stripTags: stripTags,
