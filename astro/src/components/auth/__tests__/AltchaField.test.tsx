@@ -17,14 +17,20 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 vi.mock('altcha', async () => {
   if (typeof customElements !== 'undefined' && !customElements.get('altcha-widget')) {
-    customElements.define('altcha-widget', class extends HTMLElement {});
+    customElements.define(
+      'altcha-widget',
+      class extends HTMLElement {
+        // 组件挂载后会显式调用 verify() 主动求解；替身只需存在且可调用。
+        verify = async () => {};
+      },
+    );
   }
   return {};
 });
 
 vi.mock('altcha/i18n/zh-cn', () => ({}));
 
-import AltchaField, { type AltchaFieldHandle } from '../AltchaField';
+import AltchaField, { fetchAltchaChallenge, type AltchaFieldHandle } from '../AltchaField';
 
 function widget(): HTMLElement {
   const element = document.querySelector('altcha-widget');
@@ -41,33 +47,46 @@ function emitState(state: string, payload?: string) {
 afterEach(cleanup);
 
 describe('AltchaField · 协议属性', () => {
-  it('使用 v1 协议的 challengeurl / name / auto / language 属性', () => {
+  it('使用 v1 协议的 challengeurl / name / credentials / language 属性', () => {
     render(<AltchaField onVerified={vi.fn()} />);
 
     const element = widget();
     expect(element.getAttribute('challengeurl')).toBe('/api/captcha/challenge');
     expect(element.getAttribute('name')).toBe('altcha');
-    expect(element.getAttribute('auto')).toBe('onload');
+    // 必须关闭元素自带的 onload 自动取挑战：改为挂载后写入属性并显式 verify()，
+    // 避免属性/自定义 fetch 尚未就绪时先发请求（实测移动视口偶发 credentials=null）。
+    expect(element.getAttribute('auto')).toBe('off');
     expect(element.getAttribute('language')).toBe('zh-cn');
     // altcha 2.3.0 在未配置 credentials 时会把 null 传给 fetch，
     // 浏览器因此报 `null` value converted to invalid or null；同源显式声明避免该异常。
     expect(element.getAttribute('credentials')).toBe('same-origin');
-    expect(element.getAttribute('customfetch')).toBe('blogAltchaFetch');
   });
 
-  it('altcha 自定义 fetch 规范化 null credentials，仍调用真实 fetch', async () => {
+  it('挂载后按顺序写入 credentials / 自定义 fetch，再显式 verify()', async () => {
+    await act(async () => {
+      render(<AltchaField onVerified={vi.fn()} />);
+    });
+    await vi.waitFor(() => expect(typeof (widget() as unknown as { verify?: unknown }).verify).toBe('function'));
+
+    const element = widget() as HTMLElement & {
+      challengeurl?: string;
+      credentials?: string;
+      customfetch?: typeof fetchAltchaChallenge;
+    };
+    expect(element.credentials).toBe('same-origin');
+    expect((widget() as unknown as { verify?: unknown }).verify).toBeTypeOf('function');
+    expect(element.challengeurl).toBe('/api/captcha/challenge');
+    expect(element.customfetch).toBe(fetchAltchaChallenge);
+
     const fetchMock = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal('fetch', fetchMock);
-    render(<AltchaField onVerified={vi.fn()} />);
-
-    await vi.waitFor(() => expect(typeof window.blogAltchaFetch).toBe('function'));
-    await window.blogAltchaFetch?.('/api/captcha/challenge', {
+    await element.customfetch!('/api/captcha/challenge', {
       credentials: null as unknown as RequestCredentials,
     });
-
     expect(fetchMock).toHaveBeenCalledWith('/api/captcha/challenge', {
       credentials: 'same-origin',
     });
+    vi.unstubAllGlobals();
   });
 
   it('SSR 直接输出静态标签，不触发动态 import', () => {
