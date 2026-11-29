@@ -130,7 +130,7 @@ function isAuthLoopPath(pathname: string): boolean {
  * 解码失败（非法百分号转义）时保持原样——它无法伪造协议相对地址。
  */
 function decodedPathKind(pathname: string): { pathname: string; unsafe: boolean } {
-  let decoded = pathname;
+  let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
@@ -151,9 +151,9 @@ function parseInternalTarget(
   const value = raw.trim();
   if (!value || CONTROL_CHARS.test(value)) return null;
 
-  let pathname = '';
-  let search = '';
-  let hash = '';
+  let pathname: string;
+  let search: string;
+  let hash: string;
 
   const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(value);
   if (schemeMatch) {
@@ -266,7 +266,7 @@ export function readLoginRedirectParam(location: RedirectLocation): string {
   const value = raw.trim();
   if (!value) return '';
 
-  let search = '';
+  let search: string;
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
     try {
       search = new URL(value).search;
