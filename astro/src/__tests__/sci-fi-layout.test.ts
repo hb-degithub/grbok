@@ -71,7 +71,8 @@ describe('轨道日志首页 · 站点配置与文案来源', () => {
     expect(files.hero.match(/<h1\b/g)).toHaveLength(1);
     expect(files.hero).toContain('id="home-hero-title"');
     expect(files.index).toContain("import HomeHero from '../components/home/HomeHero.astro'");
-    expect(files.index).toContain('<HomeHero />');
+    // R8：首屏精选作为可选 props 传入；无精选时 Hero 内部回退原首屏（页面仍传 null）。
+    expect(files.index).toContain('<HomeHero featured={featured} />');
     expect(files.index, 'index 不应再手写第二个 h1').not.toMatch(/<h1\b/);
   });
 

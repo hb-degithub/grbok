@@ -1,18 +1,35 @@
 ---
 /**
- * 首页 Hero：轨道日志主视觉 + 真实请求链路。
+ * 首页 Hero：轨道日志主视觉 + 真实请求链路 + 首屏精选。
  *
  * - 文案直接消费 SITE_CONFIG（name / slogan / description / since），不写死站点信息；
  *   开始年份只在 meta 行出现一次，facts 行不重复；
  * - 保留 /posts 与 /about 两个 CTA、真实链路的 figcaption 与「未采集」说明；
  * - RequestPath 仍是同一个 React 岛（client:visible），只是换了布局位置；
  * - 统计计数与 PB 取数留在 index.astro，Hero 不接收计数 props、不发请求；
+ * - R8：可选的 `featured` 只携带 { title, slug, excerpt }（index.astro 的轻量投影，
+ *   不含正文）。有精选时在首屏放「标题 + 最多两行摘要 + ≥44px 阅读入口」；为 null 时
+ *   整块不渲染，原首屏（站点标题、CTA、真实链路）原样保留，是平滑回退而不是空占位；
  * - 装饰层 OrbitalScene 纯 CSS/SVG，aria-hidden 且不拦截指针。
  */
 import RequestPath from '../layout/RequestPath';
 import OrbitalScene from './OrbitalScene.astro';
 import { SITE_CONFIG } from '../../config/site';
 import { orbitalClasses } from '../../styles/orbital';
+
+/** R8 首屏精选的展示投影：正文在详情页，Hero 永远拿不到 `content`。 */
+interface HeroFeaturedPost {
+  title: string;
+  slug: string;
+  excerpt: string;
+}
+
+interface Props {
+  /** 已发布精选；空精选 / 取数失败时由 index.astro 传 null，Hero 回退原首屏。 */
+  featured?: HeroFeaturedPost | null;
+}
+
+const { featured = null } = Astro.props;
 ---
 
 <section class="orbital-hero" aria-labelledby="home-hero-title">
@@ -21,7 +38,13 @@ import { orbitalClasses } from '../../styles/orbital';
   <div class={`orbital-hero__inner ${orbitalClasses.shell}`}>
     <div class="orbital-hero__meta">
       <p class={orbitalClasses.eyebrow}>PERSONAL TECH LOG / 个人技术博客</p>
-      <p class="orbital-hero__meta-note">SINCE {SITE_CONFIG.since} · 持续更新</p>
+      <div class="orbital-hero__meta-links">
+        <p class="orbital-hero__meta-note">SINCE {SITE_CONFIG.since} · 持续更新</p>
+        <!-- 紧凑状态入口：完整运行状态与可用率在 /status/ 展示，首屏只保留一个入口。 -->
+        <a class="orbital-hero__status-link" href="/status/" aria-label="查看完整运行状态与可用率">
+          运行状态 <span aria-hidden="true" class="orbital-hero__status-link-arrow">→</span>
+        </a>
+      </div>
     </div>
 
     <div class="orbital-hero__grid">
@@ -33,6 +56,37 @@ import { orbitalClasses } from '../../styles/orbital';
         </p>
 
         <p class="orbital-hero__desc">{SITE_CONFIG.description}</p>
+
+        {/* R8：首屏精选。只渲染标题、最多两行摘要与明确的阅读入口；无精选时整块不渲染。 */}
+        {featured && (
+          <section
+            class="orbital-hero__featured"
+            aria-labelledby="home-featured-title"
+            data-home-featured="true"
+          >
+            <p class="orbital-hero__featured-kicker">
+              <span>编辑精选</span>
+              <span aria-hidden="true" class="orbital-hero__featured-kicker-sep">/</span>
+              <span>FEATURED LOG</span>
+            </p>
+            <h2 id="home-featured-title" class="orbital-hero__featured-title">
+              <a class="orbital-hero__featured-title-link" href={`/posts/${featured.slug}`}>
+                {featured.title}
+              </a>
+            </h2>
+            {featured.excerpt && (
+              <p class="orbital-hero__featured-excerpt">{featured.excerpt}</p>
+            )}
+            <a
+              class="orbital-hero__featured-cta"
+              href={`/posts/${featured.slug}`}
+              aria-label={`阅读精选文章：${featured.title}`}
+            >
+              阅读精选
+              <span aria-hidden="true" class="orbital-hero__cta-arrow">→</span>
+            </a>
+          </section>
+        )}
 
         <div class="orbital-hero__actions">
           <a href="/posts" class="orbital-hero__cta">
@@ -102,6 +156,49 @@ import { orbitalClasses } from '../../styles/orbital';
     white-space: nowrap;
   }
 
+  .orbital-hero__meta-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.5rem 0.875rem;
+  }
+
+  /* R8：紧凑状态入口，完整运行状态与可用率在 /status/ 展示。 */
+  .orbital-hero__status-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 32px;
+    padding: 0 0.625rem;
+    border: 1px solid var(--sf-line-control);
+    border-radius: 3px;
+    color: var(--sf-ink-2);
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    letter-spacing: 0.08em;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .orbital-hero__status-link:hover {
+    border-color: var(--sf-accent);
+    color: var(--sf-accent-ink);
+  }
+
+  .orbital-hero__status-link:focus-visible {
+    outline: 2px solid var(--sf-accent);
+    outline-offset: 2px;
+  }
+
+  .orbital-hero__status-link-arrow {
+    color: var(--sf-accent);
+    font-size: 0.75rem;
+    line-height: 1;
+  }
+
   .orbital-hero__grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -143,6 +240,104 @@ import { orbitalClasses } from '../../styles/orbital';
     font-size: 0.9375rem;
     line-height: 1.75;
     color: var(--sf-ink-3);
+  }
+
+  /* R8 首屏精选：细线分隔的编辑区块，不新增卡片/阴影/圆角，延续轨道日志的直线语言。 */
+  .orbital-hero__featured {
+    max-width: 46ch;
+    margin-top: clamp(1.5rem, 3.5vw, 2rem);
+    padding-top: clamp(0.875rem, 2vw, 1.125rem);
+    border-top: 1px solid var(--sf-line-strong);
+  }
+
+  .orbital-hero__featured-kicker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.4rem;
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.5;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--sf-ink-3);
+  }
+
+  .orbital-hero__featured-kicker-sep {
+    color: var(--sf-line-strong);
+  }
+
+  .orbital-hero__featured-title {
+    margin: 0.5rem 0 0;
+    font-size: clamp(1.5rem, 2.7vw, 1.875rem);
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    font-weight: 600;
+    color: var(--sf-ink);
+    /* 390px 长标题（中英混排）必须在任意位置断行，绝不横向溢出。 */
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  .orbital-hero__featured-title-link {
+    color: inherit;
+    text-decoration: none;
+    border-bottom: 1px solid transparent;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .orbital-hero__featured-title-link:hover {
+    color: var(--sf-accent-ink);
+    border-bottom-color: var(--sf-accent);
+  }
+
+  .orbital-hero__featured-title-link:focus-visible {
+    outline: 2px solid var(--sf-accent);
+    outline-offset: 2px;
+  }
+
+  /* 摘要展示上限：两行。超出部分裁掉，不靠 JS 计算，首份 HTML 即成立。 */
+  .orbital-hero__featured-excerpt {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    max-width: 48ch;
+    margin: 0.5rem 0 0;
+    font-size: 0.9375rem;
+    line-height: 1.7;
+    color: var(--sf-ink-3);
+    overflow-wrap: anywhere;
+  }
+
+  .orbital-hero__featured-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    margin-top: 1rem;
+    padding-inline: 1.25rem;
+    border: 1px solid var(--sf-accent);
+    border-radius: 3px;
+    color: var(--sf-accent-ink);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.4;
+    text-decoration: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .orbital-hero__featured-cta:hover {
+    border-color: var(--sf-accent);
+    background-color: var(--sf-accent);
+    color: var(--sf-on-accent);
+  }
+
+  .orbital-hero__featured-cta:focus-visible {
+    outline: 2px solid var(--sf-accent);
+    outline-offset: 2px;
   }
 
   .orbital-hero__actions {
