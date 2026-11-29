@@ -23,7 +23,9 @@
 
 var DEFAULT_LIMIT = 20;
 var MAX_LIMIT = 100;
-var CACHE_CONTROL = 'public, max-age=30';
+// 2026-11-29 #50 修复：与 Caddy /api/* 策略保持单一权威语义，避免同时下发
+// Caddy 的 no-store 与应用层的 public, max-age=30 两条互相矛盾的 Cache-Control。
+var CACHE_CONTROL = 'no-store';
 var LIST_SHAPE = { id: '', title: '', slug: '', views: 0, reactions: 0, comments: 0, score: 0 };
 
 var AGGREGATE_SQL = [
