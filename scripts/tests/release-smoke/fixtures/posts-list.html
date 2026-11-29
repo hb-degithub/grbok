@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- 夹具：/posts/ 列表页 SSG/SSR 直出的真实结构（R2）。
+     PostCard 渲染指向 /posts/ 下的真实文章链接（slug 由内容决定），分页是 ?page=N 的真实链接，
+     冒烟必须跳过自身链接与分页链接，只取真正已发布文章。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>文章列表 | 胡巴的博客</title>
+  </head>
+  <body>
+    <header>
+      <a href="/posts" class="nav-current">文章列表</a>
+      <a href="/posts/">全部文章</a>
+    </header>
+    <main>
+      <h1>所有文章</h1>
+      <ol role="list">
+        <li>
+          <a href="/posts/reader-reliability" class="post-card__title">
+            <h3>阅读可靠性改造：首帧可见与稳定锚点</h3>
+          </a>
+        </li>
+        <li>
+          <a href="/posts/release-path-alignment" class="post-card__title">
+            <h3>发布制品路径对齐与串行切换</h3>
+          </a>
+        </li>
+      </ol>
+      <nav aria-label="分页">
+        <a href="/posts/?page=2" rel="next">下一页</a>
+      </nav>
+    </main>
+  </body>
+</html>

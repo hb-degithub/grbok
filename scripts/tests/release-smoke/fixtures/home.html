@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- 夹具：Astro SSR 首页的最小结构（与 astro/src/pages/index.astro 直出形态一致）。
+     冒烟只断言 HTTP 200；这里保留真实产物里的入口链接与岛脚本引用，
+     用于回归「首页 200 之外还要求真实页面可达」。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>胡巴的博客</title>
+    <link rel="stylesheet" href="/_astro/BaseLayout.abc123.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <a href="/" class="brand">胡巴的博客</a>
+      <nav>
+        <a href="/posts">文章</a>
+        <a href="/tags">标签</a>
+        <a href="/archive">归档</a>
+        <a href="/stats">统计</a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <h1>胡巴的博客</h1>
+        <p>写代码，也写生活。</p>
+      </section>
+      <section class="latest">
+        <h2>最新文章</h2>
+        <ol>
+          <li><a href="/posts/reader-reliability">阅读可靠性改造</a></li>
+          <li><a href="/posts/release-path-alignment">发布制品路径对齐</a></li>
+        </ol>
+      </section>
+    </main>
+    <script type="module" src="/_astro/PostActions.A1b2C3.js"></script>
+  </body>
+</html>

@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!-- 夹具：200 但没有任何标题元素的文章页（渲染退化 / 错误态泄漏）。
+     冒烟必须判红：只检查 200 会把「空壳页面」当成发布成功。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>文章不存在 | 胡巴的博客</title>
+  </head>
+  <body>
+    <main>
+      <p>Article / 01</p>
+      <div class="post-hero">
+        <p class="text-error">文章内容加载失败，请稍后重试。</p>
+      </div>
+    </main>
+  </body>
+</html>
