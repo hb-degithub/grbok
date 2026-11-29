@@ -24,6 +24,8 @@ function readSource(relPath: string): string {
 
 const page = readSource('pages/posts/[slug].astro');
 const actions = readSource('components/posts/PostActions.tsx');
+// P1：正文 + 目录的渲染流水线从页面搬到 lib/markdown-cache，静态契约需要同时看这两处。
+const markdownCache = readSource('lib/markdown-cache.ts');
 
 /* ------------------------------------------------------------------ */
 /* 源码级岛屿结构解析（R1 复审：交互岛不能嵌套在装饰岛里）             */
@@ -133,23 +135,26 @@ describe('文章详情页 · 数据与安全链路', () => {
     }
   });
 
-  it('正文经 renderMarkdown（Markdown 解析 + 净化）后才交给 set:html', () => {
-    // 渲染入口来自 lib/markdown（可能同时导入 stripDuplicateTitleHeading 等辅助函数）
-    expect(page).toMatch(/import \{[^}]*\brenderMarkdown\b[^}]*\} from '\.\.\/\.\.\/lib\/markdown'/);
-    expect(page).toContain('renderMarkdown(post.content)');
+  it('正文经 renderMarkdown（Markdown 解析 + 净化）后才交给 set:html（P1 走 SSR 渲染缓存）', () => {
+    // P1：页面不再自己跑渲染管线，正文 / 目录统一由 lib/markdown-cache 产出；
+    // 底层仍是 renderMarkdown（marked + DOMPurify），一致性由 markdown-cache 单测锁定。
+    expect(page).toContain("import { renderPostWithCache } from '../../lib/markdown-cache'");
+    expect(page).toContain('renderPostWithCache(post)');
     expect(page).toMatch(/set:html=\{safeContent\}/);
     expect(page, '不得把未净化的 post.content 直接注入').not.toMatch(/set:html=\{post\.content\}/);
-    // 正文净化已收口到 markdown.ts（sanitizePostHtml），页面不再直接调用共用净化器
+    // 页面不得绕过缓存层直接渲染，也不得直接调用共用净化器
+    expect(page).not.toContain('renderMarkdown(post.content)');
     expect(page).not.toContain('sanitizeHtml(post.content)');
+    expect(markdownCache).toContain("from './markdown'");
   });
 
   it('为 h2/h3 注入稳定 slug 与旧锚点别名供 TOC 使用（R6）', () => {
-    // 解析/注入逻辑收口到 lib/post-headings，页面只消费结果；
-    // 稳定 slug、重名去重与旧 #heading-N 兼容由 post-headings 单测覆盖。
-    expect(page).toContain("import { injectHeadingIds } from '../../lib/post-headings'");
-    expect(page).toContain('const injectedHeadings = injectHeadingIds(safeContent)');
-    expect(page).toContain('safeContent = injectedHeadings.html');
-    expect(page).toContain('const headings = injectedHeadings.headings');
+    // 解析/注入逻辑收口到 lib/post-headings；P1 后由 lib/markdown-cache 的渲染
+    // 流水线调用，页面只消费缓存结果。稳定 slug、重名去重与旧 #heading-N 兼容
+    // 由 post-headings 单测覆盖。
+    expect(markdownCache).toContain("import { injectHeadingIds, type PostHeading } from './post-headings'");
+    expect(markdownCache).toContain('injectHeadingIds(html)');
+    expect(page).toContain('const headings = renderedPost?.headings ?? [];');
     expect(page, '旧序号锚点不应在页面里重新生成').not.toContain('`heading-${headingIndex++}`');
   });
 
@@ -191,7 +196,9 @@ describe('文章详情页 · 结构与会话组件', () => {
 
   it('Mermaid 岛屿按需挂载：只有正文含图表时才渲染', () => {
     expect(page).toContain("import MermaidRenderer from '../../components/posts/MermaidRenderer'");
-    expect(page).toContain('const hasMermaid = safeContent.includes(\'class="mermaid"\')');
+    // P1：mermaid 探测随渲染产物一起缓存，页面只读缓存里的布尔值
+    expect(page).toContain('const hasMermaid = renderedPost?.hasMermaid ?? false;');
+    expect(markdownCache).toContain('hasMermaid: injected.html.includes(\'class="mermaid"\')');
     expect(page).toMatch(/\{hasMermaid && <MermaidRenderer client:idle \/>\}/);
   });
 
