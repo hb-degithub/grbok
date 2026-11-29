@@ -2,6 +2,8 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Post } from '../../types/pocketbase';
+import { fetchPostFeed, toFeedItem, type PostFeedItem } from '../../lib/posts-feed';
+import { clearPbResponseCache } from '../../lib/pb-cache';
 
 /**
  * usePosts 行为契约（阅读路径：「失败可重试 + 不串页」）。
@@ -25,7 +27,7 @@ vi.mock('../../lib/services/authService', () => ({
   authService: { getPocketBase: getPocketBaseMock },
 }));
 
-import { usePosts } from '../usePocketBase';
+import { POST_CARD_FIELDS, usePosts } from '../usePocketBase';
 
 interface ListResult {
   items: Post[];
@@ -107,11 +109,10 @@ describe('usePosts · 失败可重试', () => {
     expect(result.current.error).toBeNull();
     expect(result.current.loading).toBe(false);
     expect(fake.postsGetList).toHaveBeenCalledTimes(2);
-    expect(fake.postsGetList).toHaveBeenLastCalledWith(
-      1,
-      12,
-      expect.objectContaining({ expand: 'author' }),
-    );
+    const options = fake.postsGetList.mock.calls[1]?.[2] as Record<string, unknown>;
+    // R2/B14：列表只要卡片字段，作者展开对公开列表取不到数据、已被移除。
+    expect(options.expand).toBeUndefined();
+    expect(String(options.fields)).toContain('content');
   });
 
   it('retry() 保持当前页码，不会把用户打回第一页', async () => {
@@ -251,6 +252,113 @@ describe('usePosts · 标签筛选仍走 post_tags 关系', () => {
     expect(options.filter).toContain('(id="p1" || id="p2")');
     expect(options.filter).not.toContain('id in');
     expect(options.sort).toBe('-published_at,-id');
-    expect(options.expand).toBe('author');
+    expect(options.expand).toBeUndefined();
+  });
+});
+
+/**
+ * B14：客户端列表只取卡片字段。
+ *
+ * 约束（计划第 14 项）：
+ *   - 返回封面、标题、slug、摘要、日期、标识、实际使用的标签、阅读分钟数所需信息；
+ *   - 移除无用的 author expand（`users` 的 viewRule 只允许本人/管理员，公开列表展开
+ *     恒为空，实测见 `pages/posts/[slug].astro` 的同款注释）；
+ *   - 正文不在状态里外泄（投影成 contentLength），但必须取回正文来量真实字符数，
+ *     否则「N 分钟阅读」会和既有口径不一致（中文 / emoji 都按 JS 字符串 `.length` 计）。
+ */
+describe('usePosts · 卡片字段投影（B14）', () => {
+  it('列表请求带 fields 投影、不展开作者，也不取卡片用不到的大字段', async () => {
+    fake.postsGetList.mockResolvedValue(list([post('a')], 2));
+
+    const { result } = renderHook(() => usePosts(1, 12));
+    await waitFor(() => expect(result.current.posts).toHaveLength(1));
+
+    const options = fake.postsGetList.mock.calls[0]?.[2] as Record<string, unknown>;
+    const fields = String(options.fields ?? '');
+    expect(fields, '必须显式投影字段，不能整条记录返回').not.toBe('');
+    expect(fields.split(',').sort()).toEqual(
+      ['cover', 'content', 'excerpt', 'id', 'published_at', 'slug', 'status', 'title'].sort(),
+    );
+    // content 只用于量字符数（阅读时长口径），投影后不会进入状态 / 岛屿 props。
+    expect(fields).toContain('content');
+    expect(options.expand, 'author expand 对公开列表无效，必须移除').toBeUndefined();
+    for (const unused of ['seo_title', 'seo_description', 'seo_keywords', 'views', 'is_ai', 'author']) {
+      expect(fields.split(','), `卡片用不到的字段不该请求：${unused}`).not.toContain(unused);
+    }
+  });
+
+  it('返回条目是卡片投影：正文不外泄、contentLength 保留，与 SSR 是同一个投影', async () => {
+    const record = post('a');
+    fake.postsGetList.mockResolvedValue(list([record], 1));
+
+    const { result } = renderHook(() => usePosts(1, 12));
+    await waitFor(() => expect(result.current.posts).toHaveLength(1));
+
+    const item = result.current.posts[0] as PostFeedItem & { content?: string };
+    expect(item.content).toBeUndefined();
+    expect(item.contentLength).toBe(record.content.length);
+    expect(item.title).toBe(record.title);
+    expect(item.slug).toBe(record.slug);
+    expect(item.excerpt).toBe(record.excerpt);
+    expect(item.published_at).toBe(record.published_at);
+    // SSR 首屏（fetchPostFeed → toFeedItem）与客户端水合后翻页必须是同一份投影。
+    expect(item).toEqual(toFeedItem(record));
+  });
+
+  it('空正文投影为 contentLength 0（阅读时长由卡片兜底为 1 分钟）', async () => {
+    fake.postsGetList.mockResolvedValue(list([{ ...post('empty'), content: '' }], 1));
+
+    const { result } = renderHook(() => usePosts(1, 12));
+    await waitFor(() => expect(result.current.posts).toHaveLength(1));
+
+    expect((result.current.posts[0] as PostFeedItem).contentLength).toBe(0);
+  });
+
+  it('投影不改变翻页与总页数口径', async () => {
+    fake.postsGetList.mockResolvedValue(list([post('a')], 4));
+
+    const { result } = renderHook(() => usePosts(3, 12));
+    await waitFor(() => expect(result.current.posts).toHaveLength(1));
+
+    expect(result.current.totalPages).toBe(4);
+    const [page, perPage] = fake.postsGetList.mock.calls[0] as [number, number];
+    expect(page).toBe(3);
+    expect(perPage).toBe(12);
+  });
+});
+
+/**
+ * B14：SSR 直出（`fetchPostFeed`）与客户端翻页（`usePosts`）必须是同一份投影。
+ *
+ * 否则水合后翻页会出现「卡片字段变多/变少」的闪变：SSR 只给卡片字段，
+ * 客户端却拿到整篇正文与作者展开。这里直接比对两条路径真正发出的 `fields`。
+ */
+describe('usePosts · 与 SSR 首屏同一组字段（B14）', () => {
+  it('SSR 取数字段与客户端列表请求的 fields 完全一致', async () => {
+    const urls: string[] = [];
+    const originalFetch = globalThis.fetch;
+    // 只拦 SSR 的直连取数：返回空列表，避免依赖真实 PocketBase。
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ items: [], page: 1, perPage: 12, totalItems: 0, totalPages: 0 }),
+      } as unknown as Response;
+    }) as typeof fetch;
+
+    try {
+      clearPbResponseCache();
+      const feed = await fetchPostFeed({ page: 1, perPage: 12 });
+      expect(feed.error).toBeUndefined();
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearPbResponseCache();
+    }
+
+    const ssrUrl = urls.find((url) => url.includes('/api/collections/posts/records'));
+    expect(ssrUrl, '没有捕获到 SSR 列表请求').toBeTruthy();
+    const ssrFields = (new URL(ssrUrl as string).searchParams.get('fields') ?? '').split(',');
+    expect(ssrFields.sort()).toEqual([...POST_CARD_FIELDS.split(',')].sort());
   });
 });
