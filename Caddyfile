@@ -266,14 +266,32 @@ http://img.hlydwz.com {
         file_server
     }
 
-    @static {
-        path /_astro/* /pagefind/* *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot
-        # 后缀通配（*.jpg 等）会盖过 handle /api/files/* 的路径特异性，
-        # 导致 PB 文件 URL 被 file_server 拦截返回 404——必须排除 /api/*
-        not path /sw.js /api/*
-    }
-    handle @static {
+    # 静态资源缓存策略分层（O5，2026-11）：
+    # 旧配置用单个 @static 把 `immutable` 套给全部 *.js/*.css/*.png/*.svg/*.ico，
+    # 于是 /favicon.svg、/favicon.ico、/pagefind/*、根目录地图 JSON 等同名文件
+    # 被浏览器强缓存一年，更新后老访客长期看不到新版。
+    #
+    # 1) 内容哈希产物（/_astro/*）：文件名随内容变化 → 可安全 immutable。
+    @hashed_static path /_astro/*
+    handle @hashed_static {
         header Cache-Control "public, max-age=31536000, immutable"
+        file_server
+    }
+
+    # 2) 固定路径资源（/pagefind/*、根图标/图片/地图 JSON 等）：文件名不随内容
+    #    变化 → 只给短缓存，过期必须回源校验（ETag/Last-Modified 由 file_server
+    #    提供，未变化时返回 304）。同名文件更新后最多 1 小时后生效，
+    #    且强制 revalidate 语义下不会出现「一年都看不到新版」。
+    #    - 排除 /sw.js：上方 handle 单独 no-store；
+    #    - 排除 /api/*：后缀通配（*.jpg 等）会盖过 handle /api/files/*，
+    #      把 PB 文件 URL 从 file_server 返回 404（历史踩坑）；
+    #    - 排除 /_astro/*：哈希产物已由上方规则接管。
+    @fixed_static {
+        path /pagefind/* *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
+        not path /sw.js /api/* /_astro/*
+    }
+    handle @fixed_static {
+        header Cache-Control "public, max-age=3600, must-revalidate"
         file_server
     }
 
