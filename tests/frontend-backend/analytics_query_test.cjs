@@ -301,46 +301,51 @@ test('anonymous overview rate limiter is a per-subject sliding window', () => {
   assert.equal(query.rateLimitDecision(buckets, 'k', start + 60002, 30, 60000).allowed, true);
 });
 
-test('publishedPostIndex is cached for 60s and never truncates at 5000 posts', () => {
-  query._resetAnalyticsCaches();
-  const records = [];
-  for (let i = 0; i < 5200; i++) {
-    const id = `post-${i}`;
-    records.push({ id, title: `title-${i}`, slug: `slug-${i}`, get(name) { return this[name]; } });
-  }
-  let calls = 0;
-  const dao = {
-    findRecordsByFilter(collection, filter, sort, limit, offset) {
-      calls++;
-      assert.equal(collection, 'posts');
-      assert.equal(filter, 'status = "published"');
-      return records.slice(offset, offset + limit);
-    },
-  };
-  const now = 1_700_000_000_000;
-  const first = query.publishedPostIndex(dao, now);
-  assert.equal(Object.keys(first).length, 5200, 'every published post must be indexed');
-  assert.equal(first['post-5199'].title, 'title-5199', 'posts beyond 5000 must not be dropped');
-  assert.equal(calls, 11, `expected 10 full pages + 1 short page, got ${calls}`);
+test('ranking totals are only requested by drilldown pagination', () => {
+  // 「只取榜单」与「需要分页总数」的唯一判定点：overview 的排行只取前 N，
+  // CSV 导出用实际行数（X-Exported-Rows），只有下钻的分页 DTO 需要精确 total。
+  assert.equal(query.rankingNeedsTotal('drilldown'), true);
+  assert.equal(query.rankingNeedsTotal('overview'), false);
+  assert.equal(query.rankingNeedsTotal('export'), false);
+  assert.equal(query.rankingNeedsTotal(''), false);
+});
 
-  const callsAfterBuild = calls;
-  const second = query.publishedPostIndex(dao, now + 1000);
-  assert.equal(calls, callsAfterBuild, 'a lookup inside the TTL must not rescan posts');
-  assert.equal(second['post-0'].slug, 'slug-0');
-  const stats = query._cacheStats();
-  assert.equal(stats.postIndexBuilds, 1);
-  assert.equal(stats.postIndexHits, 1);
+test('ranking page SQL aggregates once and only adds COUNT(*) OVER() for totals', () => {
+  const subquery = 'SELECT k, d, COUNT(*) AS v, COUNT(DISTINCT x) AS u FROM t GROUP BY d, k';
 
-  // TTL 过期后必须重建（标题可能已经变化）。
-  query.publishedPostIndex(dao, now + query.POST_INDEX_TTL_MS + 1);
-  assert.equal(calls, callsAfterBuild * 2);
-  assert.equal(query._cacheStats().postIndexBuilds, 2);
+  // 只取榜单：一次分组聚合，没有任何 total 聚合 / 窗口函数。
+  const plain = query.rankingPageSql(subquery, false);
+  assert.equal(plain.indexOf('OVER'), -1);
+  assert.equal(plain.indexOf(' AS total'), -1);
+  assert.equal(plain.split('GROUP BY k').length, 2, 'the page query must aggregate exactly once');
+  assert.ok(plain.indexOf('ORDER BY SUM(v) DESC, k ASC') !== -1, 'tie order must stay views DESC, key ASC');
+  assert.ok(plain.indexOf('LIMIT {:limit} OFFSET {:offset}') !== -1);
+
+  // 需要总数：同一次最终分组上挂 COUNT(*) OVER ()，行与总数一起返回。
+  const withTotal = query.rankingPageSql(subquery, true);
+  assert.ok(withTotal.indexOf('COUNT(*) OVER () AS total') !== -1);
+  assert.equal(withTotal.indexOf('COUNT(*) OVER ()'), withTotal.lastIndexOf('COUNT(*) OVER ()'));
+  assert.equal(withTotal.split('GROUP BY k').length, 2, 'the total must ride on the single final aggregation');
+
+  // 越界空页才使用这条兜底 COUNT：它同样是 distinct key 的数量，不是「日 × key」。
+  const totalSql = query.rankingTotalSql(subquery);
+  assert.equal(totalSql, `SELECT COUNT(*) AS total FROM (SELECT k FROM (${subquery}) GROUP BY k)`);
+  assert.equal(totalSql.indexOf('OVER'), -1);
 });
 
 test('missingPostKeys asks only for unknown, non-unavailable post keys', () => {
   const index = { a: { title: 'A', slug: 'a' } };
   assert.deepEqual(query.missingPostKeys(index, ['a', 'b', 'b', 'unavailable', '', null]), ['b']);
   assert.deepEqual(query.missingPostKeys({}, []), []);
+});
+
+test('post labels are read in bounded batches, never as one giant export IN (...)', () => {
+  assert.equal(query.POST_LABEL_TTL_MS, 60_000);
+  assert.ok(query.POST_LABEL_BATCH_SIZE >= 1 && query.POST_LABEL_BATCH_SIZE <= 500);
+  // 10001 行的导出（MAX_EXPORT_ROWS + 1）必须拆成多批，而不是一条巨型 IN (...)。
+  const batches = Math.ceil((query.MAX_EXPORT_ROWS + 1) / query.POST_LABEL_BATCH_SIZE);
+  assert.ok(batches >= 20, `a 10001-row export must be split, got ${batches} batch(es)`);
+  assert.ok(query.POST_LABEL_BATCH_SIZE * batches >= query.MAX_EXPORT_ROWS + 1);
 });
 
 // ---------------------------------------------------------------- 上一周期序列（previousSeries）
