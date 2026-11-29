@@ -173,3 +173,183 @@ describe('clearPbResponseCache', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 });
+
+/** 手动控制完成时刻的 Promise，用来固定「谁先完成」的时序。 */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/**
+ * 失效与在途请求的竞争（计划第 10 项）。
+ * 固定时序：启动读 A → clear → 启动同键读 B → 分别让 A/B 以不同顺序结束。
+ * 期望：B 与下一次读取拿到新值；旧值不入缓存；新版本并发仍合并；失败不污染。
+ */
+describe('失效与在途请求的竞争', () => {
+  it('旧请求先完成：clear 后启动的新读不绑定旧请求，且旧值不复活', async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const fn = vi.fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockImplementationOnce(() => b.promise);
+
+    const readA = cachedCall('race-a-first', 1000, fn);
+    clearPbResponseCache();
+    const readB = cachedCall('race-a-first', 1000, fn);
+
+    // clear 解除旧请求的绑定：同键新读必须重新回源，而不是复用 A 的 promise。
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    a.resolve('old');
+    await expect(readA).resolves.toBe('old');
+
+    b.resolve('new');
+    await expect(readB).resolves.toBe('new');
+
+    // 旧值不得入缓存：下一次读取命中新版本结果，且不再回源。
+    await expect(cachedCall('race-a-first', 1000, fn)).resolves.toBe('new');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('新请求先完成：旧请求稍后完成不得覆盖新值', async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const fn = vi.fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockImplementationOnce(() => b.promise);
+
+    const readA = cachedCall('race-b-first', 1000, fn);
+    clearPbResponseCache();
+    const readB = cachedCall('race-b-first', 1000, fn);
+
+    // 先断言绑定已解除，避免旧实现在下面的 await 上一直挂住。
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    b.resolve('new');
+    await expect(readB).resolves.toBe('new');
+    await expect(cachedCall('race-b-first', 1000, fn)).resolves.toBe('new');
+
+    a.resolve('old');
+    await expect(readA).resolves.toBe('old');
+
+    // 旧请求完成时既不入缓存，也不清除新版本条目。
+    await expect(cachedCall('race-b-first', 1000, fn)).resolves.toBe('new');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('旧请求失败：不污染新版本，新版本在途请求仍可合并', async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const fn = vi.fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockImplementationOnce(() => b.promise);
+
+    const readA = cachedCall('race-old-fails', 1000, fn);
+    clearPbResponseCache();
+    const readB = cachedCall('race-old-fails', 1000, fn);
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    a.reject(new Error('old failed'));
+    await expect(readA).rejects.toThrow('old failed');
+
+    // 旧失败只清理自身条目：新版本在途请求仍可被后续读取合并。
+    const readC = cachedCall('race-old-fails', 1000, fn);
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    b.resolve('new');
+    await expect(readB).resolves.toBe('new');
+    await expect(readC).resolves.toBe('new');
+    await expect(cachedCall('race-old-fails', 1000, fn)).resolves.toBe('new');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('旧请求完成只清理自身条目，新版本并发读取继续合并', async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const fn = vi.fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockImplementationOnce(() => b.promise);
+
+    const readA = cachedCall('race-self-cleanup', 1000, fn);
+    clearPbResponseCache();
+    const readB = cachedCall('race-self-cleanup', 1000, fn);
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    a.resolve('old');
+    await expect(readA).resolves.toBe('old');
+
+    // 若旧条目结束误删了新条目，这里会再发一次请求。
+    const readC = cachedCall('race-self-cleanup', 1000, fn);
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    b.resolve('new');
+    await expect(readB).resolves.toBe('new');
+    await expect(readC).resolves.toBe('new');
+  });
+
+  it('clear 之后的新版本并发读取仍然合并为一次底层请求', async () => {
+    const a = deferred<string>();
+    const b = deferred<string>();
+    const fn = vi.fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockImplementationOnce(() => b.promise);
+
+    const readA = cachedCall('race-merge', 1000, fn);
+    clearPbResponseCache();
+    const readB = cachedCall('race-merge', 1000, fn);
+    const readC = cachedCall('race-merge', 1000, fn);
+
+    // A 一份 + B/C 合并一份。
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    b.resolve('new');
+    await expect(Promise.all([readB, readC])).resolves.toEqual(['new', 'new']);
+
+    a.resolve('old');
+    await expect(readA).resolves.toBe('old');
+    await expect(cachedCall('race-merge', 1000, fn)).resolves.toBe('new');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('clear 之后才完成的旧请求结果不写入缓存', async () => {
+    const fn = vi.fn().mockResolvedValueOnce('old').mockResolvedValueOnce('new');
+
+    const readA = cachedCall('race-stale-no-cache', 1000, fn);
+    clearPbResponseCache();
+    await expect(readA).resolves.toBe('old');
+
+    // 旧结果不入缓存：下一次读取必须重新回源并拿到新值。
+    await expect(cachedCall('race-stale-no-cache', 1000, fn)).resolves.toBe('new');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('写请求成功触发的失效同样解除旧在途读取的绑定', async () => {
+    const { pb, send } = fakePb();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    send
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => Promise.resolve({ ok: true }))
+      .mockImplementationOnce(() => second.promise);
+    wrapPocketBaseSend(pb);
+
+    const readA = pb.send('/api/collections/posts/records', { filter: 'a' });
+    await expect(pb.send('/api/x', { method: 'POST', body: {} })).resolves.toEqual({ ok: true });
+    const readB = pb.send('/api/collections/posts/records', { filter: 'a' });
+
+    // 写成功清空缓存也是失效操作：同键读取不能复用旧 promise。
+    expect(send).toHaveBeenCalledTimes(3);
+
+    first.resolve({ v: 'old' });
+    await expect(readA).resolves.toEqual({ v: 'old' });
+    second.resolve({ v: 'new' });
+    await expect(readB).resolves.toEqual({ v: 'new' });
+    await expect(pb.send('/api/collections/posts/records', { filter: 'a' })).resolves.toEqual({ v: 'new' });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+});

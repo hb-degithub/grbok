@@ -13,7 +13,9 @@ import type { SendOptions } from 'pocketbase';
  * - 仅缓存无 auth token 的匿名 GET；任何带 token 的请求直接穿透（后台/用户态数据永不进缓存）；
  * - 任何非 GET 请求成功后清空全部缓存（写后立即可见）；
  * - 失败响应不缓存；
- * - 命中时返回深拷贝，避免多个调用方共享同一对象引用被原地修改。
+ * - 命中时返回深拷贝，避免多个调用方共享同一对象引用被原地修改；
+ * - 失效操作递增代次：失效前发起的在途请求既不能再充当新读取的代理，
+ *   其迟到结果也不得写入缓存；请求完成/失败只清理自己的 single-flight 条目。
  */
 
 export const PB_CACHE_TTL_MS = 30_000;
@@ -24,8 +26,29 @@ interface CacheEntry {
   data: unknown;
 }
 
+interface InflightEntry {
+  /** 发起请求时的失效代次；只有同代次请求可以合并、可以入缓存。 */
+  generation: number;
+  /** 在途请求的独立身份；完成/失败时只有它仍是当前条目才可以被清理。 */
+  id: number;
+  promise: Promise<unknown>;
+}
+
 const cache = new Map<string, CacheEntry>();
-const inflight = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, InflightEntry>();
+
+/**
+ * 失效代次：任何失效操作（clearPbResponseCache，包含写请求成功后的自动清空）都会 +1。
+ * 失效前发起的请求仍带着旧代次，既不能把结果写入缓存，也不能再充当同键新读取的代理。
+ */
+let generation = 0;
+/** 在途请求序号：每个请求取一个独立身份，避免旧请求结束时误删新请求的条目。 */
+let inflightSeq = 0;
+
+/** 只有当前条目仍是该请求时才清除，避免旧请求结束误删新请求的 single-flight 条目。 */
+function releaseInflight(key: string, id: number): void {
+  if (inflight.get(key)?.id === id) inflight.delete(key);
+}
 
 function clone<T>(data: unknown): T {
   if (data === null || data === undefined) return data as T;
@@ -46,30 +69,41 @@ function evictIfNeeded(): void {
   }
 }
 
-/** 单飞（single-flight）执行：同一 key 的并发调用共享一次底层请求。 */
+/**
+ * 单飞（single-flight）执行：同一 key、同一失效代次的并发调用共享一次底层请求。
+ * 失效代次不同（例如请求还在途中被 clearPbResponseCache 打断）则互不合并。
+ */
 export async function cachedCall<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
   const hit = cache.get(key);
   if (hit && hit.expiry > Date.now()) return clone<T>(hit.data);
 
+  const requestGeneration = generation;
   const pending = inflight.get(key);
-  if (pending) return clone<T>(await pending);
+  // 只合并同代次请求：clear 之后旧请求已解除绑定，新读取必须重新回源。
+  if (pending && pending.generation === requestGeneration) return clone<T>(await pending.promise);
 
+  // 每次请求都取一个独立身份，作为完成/失败时只清理自身条目的凭证。
+  const requestId = ++inflightSeq;
   const promise = fn()
     .then((data) => {
-      cache.set(key, { expiry: Date.now() + ttlMs, data });
-      evictIfNeeded();
-      inflight.delete(key);
+      // 仅同代次结果可以入缓存：失效之后才返回的旧结果不得复活旧值。
+      if (requestGeneration === generation) {
+        cache.set(key, { expiry: Date.now() + ttlMs, data });
+        evictIfNeeded();
+      }
+      releaseInflight(key, requestId);
       return data;
     })
     .catch((err) => {
-      inflight.delete(key);
+      releaseInflight(key, requestId);
       throw err;
     });
-  inflight.set(key, promise);
+  inflight.set(key, { generation: requestGeneration, id: requestId, promise });
   return clone<T>(await promise);
 }
 
 export function clearPbResponseCache(): void {
+  generation += 1;
   cache.clear();
 }
 
