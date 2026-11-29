@@ -44,18 +44,25 @@ function findDedupe(dao, key) {
   if (rows.length > 1) invalid('duplicate outbox state');
   return rows.length ? rows[0] : null;
 }
+// 入队（不自行开事务：调用方用 txDao 把它与自己的业务写入放在同一事务里）。
+//
+// 返回值明确三态，调用方据此决定对外语义：
+//   { queued: true,  status: 'queued',    outboxId }  已确认写入队列行；
+//   { queued: false, status: 'limited',   limited: true, retryAfterSeconds }  配额已满，未写行；
+//   { queued: false, status: 'duplicate', outboxId }  同 dedupe_key 已存在（本次未写行）；
+// 其余错误（schema/DB/variables 校验）直接抛出，由调用方事务回滚。
 function enqueue(txDao, input) {
   if (!txDao || !input || typeof input !== 'object') invalid();
   var dedupeKey = string(input.dedupeKey, 180, 'dedupeKey');
   var existing = findDedupe(txDao, dedupeKey);
-  if (existing) return { queued: false, outboxId: existing.id };
+  if (existing) return { queued: false, status: 'duplicate', outboxId: existing.id };
   var category = string(input.category, 64, 'category');
   if (category !== 'comment_notification' && category !== 'account_retention_notice' && category !== 'account_verification' && category !== 'comment_reply_notification' && category !== 'comment_verification') invalid('invalid category');
   var policyKey = category;
   var limit = rateLimit.consume(txDao, { nowMs: Date.now(), entries: [
     { policyKey: policyKey, subject: 'v1' }, { policyKey: 'outbound_global', subject: 'v1' },
   ] });
-  if (!limit.allowed) return { queued: false, outboxId: null, limited: true };
+  if (!limit.allowed) return { queued: false, status: 'limited', outboxId: null, limited: true, retryAfterSeconds: limit.retryAfterSeconds };
   var templateKey = string(input.templateKey, 64, 'templateKey');
   if ((category === 'comment_notification' && templateKey !== 'comment_new') ||
       (category === 'account_retention_notice' && templateKey !== 'account_retention_notice') ||
@@ -73,10 +80,10 @@ function enqueue(txDao, input) {
   try { txDao.saveRecord(record); }
   catch (error) {
     existing = findDedupe(txDao, dedupeKey);
-    if (existing) return { queued: false, outboxId: existing.id };
+    if (existing) return { queued: false, status: 'duplicate', outboxId: existing.id };
     throw error;
   }
-  return { queued: true, outboxId: record.id };
+  return { queued: true, status: 'queued', outboxId: record.id };
 }
 function leaseBatch(nowMs, limit) {
   var leased = [];

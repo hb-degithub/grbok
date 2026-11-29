@@ -1,13 +1,24 @@
 'use strict';
 
 // 评论编辑/删除邮箱验证码服务
-// 使用 PocketBase 的 verificationCodes 集合存储验证码
+// 使用 PocketBase 的 verificationCodes 集合存储验证码，通过 mail_outbox 异步投递。
+//
+// 发码事务边界（2026-11-28 计划第 7 项）：同一邮箱的旧码替换、新码保存与
+// mail_outbox 入队必须在同一个 runInTransaction 内完成。对外语义只有三种：
+//   * queued    —— 已确认入队，返回 { ok: true, status: 'queued', expiresAt }；
+//   * limited   —— 类别/总配额已满（enqueue 未写行），429 VERIFICATION_RATE_LIMITED；
+//   * 异常      —— 队列写失败等（事务回滚），503 VERIFICATION_MAIL_FAILED。
+// 后两种都必须回滚旧码删除与新码写入，因此失败时旧码继续有效、新码不落库。
+// 日志只记录状态与计数，不记录邮箱、验证码或 outbox id。
 
 var rateLimit = require('./security_rate_limit.js');
+var mailOutbox = require('./mail_outbox.js');
 
 var CODE_LENGTH = 6;
 var CODE_EXPIRY_MINUTES = 10;
 var MAX_ATTEMPTS = 5;
+var OUTBOX_CATEGORY = 'comment_verification';
+var OUTBOX_TEMPLATE = 'comment_verification';
 
 function detailedError(status, code, retryAfter) {
   var data = {
@@ -47,6 +58,8 @@ function checkRateLimit(ip, policyKey) {
 
 /**
  * 生成并发送验证码
+ *
+ * 返回体只在确认入队后构造；失败一律抛 ApiError，由全局错误处理映射为 4xx/5xx。
  */
 function sendVerificationCode(email, ip) {
   if (!email) throw new BadRequestError('Email is required');
@@ -61,53 +74,82 @@ function sendVerificationCode(email, ip) {
   // 存储验证码（10 分钟过期）
   var expiresAt = new Date(Date.now() + CODE_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
+  // 集合是迁移产物；只有本地未迁移的空库才会走惰性创建回退。
+  // 建集合是 DDL，不能放进下面的写事务。
   try {
-    // 删除该邮箱的旧验证码
-    var oldCodes = $app.dao().findRecordsByFilter('verificationCodes', 'email = {:email}', '', 10, 0, { email: email });
-    for (var i = 0; i < oldCodes.length; i++) {
-      $app.dao().deleteRecord(oldCodes[i]);
-    }
+    ensureVerificationCollection();
+  } catch (_) {
+    console.error('[comment-verification] operation=send status=mail_failed count=1');
+    throw detailedError(503, 'VERIFICATION_MAIL_FAILED');
+  }
 
-    // 创建新验证码
-    var record = new Record($app.dao().findCollectionByNameOrId('verificationCodes'));
-    record.set('email', email);
-    record.set('code', code);
-    record.set('expires_at', expiresAt);
-    record.set('attempts', 0);
-    $app.dao().saveRecord(record);
-  } catch (err) {
-    // verificationCodes 集合不存在，创建它
-    if (String(err).indexOf('collection') !== -1) {
-      createVerificationCollection();
-      // 重试
-      var record = new Record($app.dao().findCollectionByNameOrId('verificationCodes'));
+  var state = { queued: false, limited: false, duplicate: false, retryAfterSeconds: 0 };
+  try {
+    $app.dao().runInTransaction(function (txDao) {
+      // 1) 删除该邮箱的旧验证码（与后续写入同事务，失败时自动恢复）
+      var oldCodes = txDao.findRecordsByFilter('verificationCodes', 'email = {:email}', '', 10, 0, { email: email });
+      for (var i = 0; i < oldCodes.length; i++) {
+        txDao.deleteRecord(oldCodes[i]);
+      }
+
+      // 2) 保存新验证码
+      var record = new Record(txDao.findCollectionByNameOrId('verificationCodes'));
       record.set('email', email);
       record.set('code', code);
       record.set('expires_at', expiresAt);
       record.set('attempts', 0);
-      $app.dao().saveRecord(record);
-    } else {
-      throw err;
-    }
-  }
+      txDao.saveRecord(record);
 
-  // 发送验证码邮件
-  try {
-    $app.dao().runInTransaction(function (txDao) {
-      require('./mail_outbox.js').enqueue(txDao, {
+      // 3) 同一事务内入队；只有 queued === true 才算投递成立
+      var result = mailOutbox.enqueue(txDao, {
         dedupeKey: 'comment_verification:' + email + ':' + Date.now(),
-        category: 'comment_verification',
+        category: OUTBOX_CATEGORY,
         recipient: email,
-        templateKey: 'comment_verification',
+        templateKey: OUTBOX_TEMPLATE,
         variables: { code: code },
       });
+      if (!result || result.queued !== true) {
+        state.limited = Boolean(result && result.limited === true);
+        state.duplicate = Boolean(result && result.status === 'duplicate');
+        state.retryAfterSeconds = Number(result && result.retryAfterSeconds) || 0;
+        // 抛出以回滚旧码删除、新码写入与 outbox 配额消耗
+        throw new Error('comment verification enqueue not queued');
+      }
+      state.queued = true;
     });
-  } catch (err) {
-    console.error('[comment-verification] operation=send result=MAIL_ERROR');
+  } catch (_) {
+    if (state.limited) {
+      console.log('[comment-verification] operation=send status=limited count=1');
+      throw detailedError(429, 'VERIFICATION_RATE_LIMITED', state.retryAfterSeconds);
+    }
+    if (state.duplicate) {
+      console.error('[comment-verification] operation=send status=duplicate count=1');
+    } else {
+      console.error('[comment-verification] operation=send status=mail_failed count=1');
+    }
     throw detailedError(503, 'VERIFICATION_MAIL_FAILED');
   }
 
-  return { ok: true, expiresAt: expiresAt };
+  if (!state.queued) {
+    console.error('[comment-verification] operation=send status=mail_failed count=1');
+    throw detailedError(503, 'VERIFICATION_MAIL_FAILED');
+  }
+
+  console.log('[comment-verification] operation=send status=queued count=1');
+  // 不返回 outboxId（内部标识）；客户端只需要到期时间。
+  return { ok: true, status: 'queued', expiresAt: expiresAt };
+}
+
+/**
+ * 确保 verificationCodes 集合存在（仅未迁移的本地空库需要）
+ */
+function ensureVerificationCollection() {
+  try {
+    return $app.dao().findCollectionByNameOrId('verificationCodes');
+  } catch (_) {
+    createVerificationCollection();
+    return $app.dao().findCollectionByNameOrId('verificationCodes');
+  }
 }
 
 /**
