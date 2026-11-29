@@ -29,23 +29,25 @@ export type { AltchaFieldHandle, AltchaGateStatus };
 /** 同源挑战接口（Caddy 转发到 PocketBase；SSR 与浏览器同源）。 */
 const CHALLENGE_URL = '/api/captcha/challenge';
 const WIDGET_TAG = 'altcha-widget';
-const CUSTOM_FETCH = 'blogAltchaFetch';
+
+/** 挂载后主动配置并验证；对应 altcha 自定义元素暴露的公开方法。 */
+interface ConfiguredAltchaWidget extends HTMLElement {
+  auto?: 'off' | 'onfocus' | 'onload';
+  challengeurl?: string;
+  credentials?: 'omit' | 'same-origin' | 'include';
+  customfetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  verify?: () => Promise<void>;
+}
 
 /**
  * altcha 2.3.0 在未配置 credentials 时会把 `null` 放进 RequestInit，
  * 浏览器对非法 enum 直接抛错。仅规范化该库的请求选项，不拦截/伪造挑战响应。
  */
-function fetchChallenge(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export function fetchAltchaChallenge(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const credentials = init?.credentials === 'same-origin' || init?.credentials === 'include' || init?.credentials === 'omit'
     ? init.credentials
     : 'same-origin';
   return window.fetch(input, { ...init, credentials });
-}
-
-declare global {
-  interface Window {
-    blogAltchaFetch?: typeof fetchChallenge;
-  }
 }
 
 /** widget 的 statechange.detail 结构（见 altcha 的 AltchaStateChangeEvent）。 */
@@ -132,8 +134,6 @@ const AltchaField = forwardRef<AltchaFieldHandle, AltchaFieldProps>(function Alt
   useEffect(() => {
     if (typeof window === 'undefined') return;
     let cancelled = false;
-    // 让 altcha 的自定义 fetch 只修正非法 RequestInit，不接管业务接口。
-    window[CUSTOM_FETCH] = fetchChallenge;
 
     const load = async () => {
       try {
@@ -158,6 +158,29 @@ const AltchaField = forwardRef<AltchaFieldHandle, AltchaFieldProps>(function Alt
       cancelled = true;
     };
   }, [applyStatus, attempt]);
+
+  /**
+   * 先配置、再主动发起挑战。
+   *
+   * 不能在标签上直接用 `auto="onload"`：自定义元素连接时就会取挑战，而 React
+   * 属性/自定义 fetch 的就绪顺序不能保证（实测移动视口偶发 `credentials=null`）。
+   * 这里把 element 自带的自动请求关掉（auto="off"），等元素注册完成后由本效果
+   * 写入完整配置并显式调用 `verify()`，
+   * 保证挑战请求一定带着合法 credentials 与自定义 fetch。
+   */
+  useEffect(() => {
+    if (!widgetReady) return;
+    const widget = widgetRef.current as ConfiguredAltchaWidget | null;
+    if (!widget) return;
+    // 顺序固定：先写请求策略，再写挑战地址，最后显式发起验证。
+    // 直接走元素自己的公开 setter，避免 configure() 在 2.3.0 里对对象参数
+    // 再做一次 JSON.parse 的运行时差异。
+    widget.credentials = 'same-origin';
+    widget.customfetch = fetchAltchaChallenge;
+    widget.challengeurl = CHALLENGE_URL;
+    // 元素自身的 auto setter 只更新状态、不会发起求解；必须显式 verify()。
+    void widget.verify?.();
+  }, [widgetReady, attempt]);
 
   /**
    * 监听 widget 的 `statechange`。
@@ -234,10 +257,9 @@ const AltchaField = forwardRef<AltchaFieldHandle, AltchaFieldProps>(function Alt
           // 与 React 的 RefObject（只读 current）不完全一致，这里显式对齐。
           ref={widgetRef as unknown as { current: HTMLElement | null }}
           challengeurl={CHALLENGE_URL}
-          customfetch={CUSTOM_FETCH}
           credentials="same-origin"
           name="altcha"
-          auto="onload"
+          auto="off"
           language="zh-cn"
           hidefooter={false}
         />
