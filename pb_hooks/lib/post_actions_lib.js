@@ -91,28 +91,25 @@ function findBookmark(txDao, postId, visitorHash, userId) {
 }
 
 function countBookmarks(txDao, postId) {
-  var total = 0;
-  var page = 0;
-  // 分批统计，避免单次 findRecordsByFilter 上限截断导致计数偏小。
-  while (true) {
-    var rows;
-    try {
-      rows = txDao.findRecordsByFilter(
-        'post_bookmarks',
-        'post = {:post}',
-        'created',
-        500,
-        page * 500,
-        { post: postId },
-      );
-    } catch (_) {
-      throw actionAuth.actionUnavailable();
-    }
-    total += rows.length;
-    if (rows.length < 500) break;
-    page++;
+  // 单条参数化聚合，由调用方的 txDao 执行：
+  //   1) COUNT 在 SQLite 内完成，不再把行读进 JS，也不再分页；
+  //   2) 与收藏/取消收藏的写入同属一个事务，count 能看到本事务内未提交的增删，
+  //      提交后与库内记录数一致；
+  //   3) WHERE post = {:post} 沿用 idx_post_bookmarks_unique (post, visitor_hash)
+  //      的 post 前缀（EXPLAIN QUERY PLAN: USING COVERING INDEX）。
+  var rows;
+  try {
+    rows = arrayOf(new DynamicModel({ total: 0 }));
+    txDao.db().newQuery('SELECT COUNT(*) AS total FROM post_bookmarks WHERE post = {:post}')
+      .bind({ post: postId })
+      .all(rows);
+  } catch (_) {
+    throw actionAuth.actionUnavailable();
   }
-  return total;
+
+  var total = rows.length ? Number(rows[0].total) : 0;
+  if (!isFinite(total) || total < 0) return 0;
+  return Math.floor(total);
 }
 
 // 统一的「鉴权 → 辅助信号 → 限流」前置流程。
@@ -404,6 +401,9 @@ module.exports = {
   unlikePost: unlikePost,
   bookmarkPost: bookmarkPost,
   unbookmarkPost: unbookmarkPost,
+  // 仅供隔离 PB 回归用例在事务内直接校验计数语义与耗时（tests/bookmark-count/）；
+  // 生产路由仍只通过 bookmarkPost / unbookmarkPost 间接调用。
+  countBookmarks: countBookmarks,
   // 保留旧名，避免外部引用（若有）失效；语义已从 toggle 收敛为「收藏」。
   toggleBookmark: bookmarkPost,
 };
