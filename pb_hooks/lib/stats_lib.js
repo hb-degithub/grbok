@@ -151,13 +151,50 @@ function isVisibleFriendTarget(dao, target) {
   }
 }
 
+// 公开页面榜（/api/blog-stats topPages）的匿名最小披露阈值：
+// 必须同时满足总浏览量 >= 5 且独立访客日 >= 3，防止单发/单 IP 刷榜污染公开榜单。
+const PUBLIC_TOP_PAGE_MIN_VIEWS = 5;
+const PUBLIC_TOP_PAGE_MIN_VISITORS = 3;
+// 公开来源榜匿名最小阈值：防止单发伪造 Referrer 污染公开来源榜。
+const PUBLIC_TOP_REFERRER_MIN_VIEWS = 3;
+const PUBLIC_TOP_REFERRER_MIN_VISITORS = 2;
+
+// 站内合法静态公开路由白名单（与 astro/src/pages 公开页一一对应，均已去除尾部斜杠）。
+// 仅白名单静态页、已发布文章（/posts/<slug>）与已存在标签（/tags/<slug>）允许落库 page_views
+// 并进入公开统计，杜绝任意自造路径（如 /zq1745a）写入 page_views 或挤占 topPages。
+const ALLOWED_STATIC_PATHS = {
+  '/': true,
+  '/posts': true,
+  '/tags': true,
+  '/archive': true,
+  '/about': true,
+  '/stats': true,
+  '/status': true,
+  '/links': true,
+  '/guestbook': true,
+  '/gallery': true,
+  '/projects': true,
+  '/subscribe': true,
+};
+
+function isAllowedStaticPath(path) {
+  return !!ALLOWED_STATIC_PATHS[path];
+}
+
 function safeReferrerOrigin(value) {
   if (typeof value !== 'string') return '';
   var source = value.trim();
   if (!source || /[\u0000-\u001f\u007f]/.test(source)) return '';
   var match = /^(https?):\/\/([^\/?#\\\s]+)(?:[\/?#]|$)/i.exec(source);
   if (!match || !match[2] || match[2].indexOf('@') !== -1) return '';
-  var origin = match[1].toLowerCase() + '://' + match[2];
+  var hostPort = match[2].toLowerCase();
+  var host = hostPort;
+  var colon = hostPort.indexOf(':');
+  if (colon !== -1) host = hostPort.slice(0, colon);
+  // 拒绝单段主机名（如 https://x）、localhost 与 RFC 2606 保留 .invalid 探测域名
+  if (!host || host.indexOf('.') === -1) return '';
+  if (host === 'localhost' || host.endsWith('.invalid') || host === 'invalid') return '';
+  var origin = match[1].toLowerCase() + '://' + hostPort;
   return origin.length <= 500 ? origin : '';
 }
 
@@ -254,6 +291,66 @@ function findPublishedPostBySlug(slug) {
     } catch (_) {}
   }
   return null;
+}
+
+function extractTagSlug(path) {
+  var p = normalizeTrackPath(path);
+  var prefix = '/tags/';
+  if (p.indexOf(prefix) !== 0) return '';
+  var slug = p.slice(prefix.length);
+  if (!slug || slug.indexOf('/') !== -1) return '';
+  return slug;
+}
+
+function findTagBySlug(slug) {
+  if (!slug) return null;
+  var dao = $app.dao();
+  var candidates = [slug];
+  var decoded = null;
+  try {
+    decoded = decodeURIComponent(slug);
+  } catch (_) {
+    decoded = null;
+  }
+  if (decoded && decoded !== slug) candidates.push(decoded);
+  for (var i = 0; i < candidates.length; i++) {
+    try {
+      var tag = dao.findFirstRecordByFilter(
+        'tags',
+        'slug = {:slug}',
+        { slug: candidates[i] },
+      );
+      if (tag) return tag;
+    } catch (_) {}
+  }
+  return null;
+}
+
+// 校验并规范化可公开统计的站内路径：
+//   1) 站内静态公开路由白名单（/、/posts、/about 等）
+//   2) 已发布文章 /posts/<slug>（统一规范为记录自身 slug，消除 /posts/%31 编码重复）
+//   3) 已存在标签 /tags/<slug>
+// 其余任意自造路径（如 /zq1745a、草稿/下架文章）一律返回 allowed: false。
+function resolveAllowedPagePath(rawNormalizedPath) {
+  var p = normalizeTrackPath(rawNormalizedPath);
+  if (isAllowedStaticPath(p)) {
+    return { allowed: true, canonicalPath: p, post: null };
+  }
+  var postSlug = extractPostSlug(p);
+  if (postSlug) {
+    var post = findPublishedPostBySlug(postSlug);
+    if (!post) return { allowed: false, canonicalPath: '', post: null };
+    var canonicalSlug = String(post.get('slug') || postSlug);
+    return { allowed: true, canonicalPath: '/posts/' + canonicalSlug, post: post };
+  }
+  var tagSlug = extractTagSlug(p);
+  if (tagSlug) {
+    var tag = findTagBySlug(tagSlug);
+    if (!tag) return { allowed: false, canonicalPath: '', post: null };
+    var canonicalTagSlug = String(tag.get('slug') || tagSlug);
+    return { allowed: true, canonicalPath: '/tags/' + canonicalTagSlug, post: null };
+  }
+  return { allowed: false, canonicalPath: '', post: null };
 }
 
 // 集合是否有某字段：迁移未应用的精简夹具环境里 post_id / geo_status 不存在，
@@ -394,17 +491,19 @@ function trackView(e) {
     return trackingUnavailable(e);
   }
 
-  // 文章路径必须在规范化之后解析，且只接受「存在且已发布」的文章。
-  // draft / archived / 未知 slug：按前端兼容的成功响应返回，不写 page_views、
-  // 不增 posts.views（渗透测试 #24 的采集安全契约，Task 2 未放宽）。
-  // 非 /posts/<slug> 路径仍作为普通页面浏览记录（/api/blog-stats 与既有统计夹具依赖）。
+  // 2026-11-30 复测加固：全路径统一收口为站内白名单静态页、已发布文章或已存在标签。
+  // 任意自造路径（如 /zq1745a）、草稿/归档/不存在的 slug：返回前端兼容的 202，
+  // 不写 page_views、不增 totalViews/todayViews/posts.views，杜绝污染公开统计榜。
   let post = null;
+  let canonicalPath = path;
   if (event === 'pageview') {
-    const slug = extractPostSlug(path);
-    if (slug) {
-      post = findPublishedPostBySlug(slug);
-      if (!post) return e.json(202, { ok: true });
-    }
+    const resolved = resolveAllowedPagePath(path);
+    if (!resolved.allowed) return e.json(202, { ok: true });
+    canonicalPath = resolved.canonicalPath;
+    post = resolved.post;
+  } else {
+    const resolvedLinkPath = resolveAllowedPagePath(path);
+    canonicalPath = resolvedLinkPath.allowed ? resolvedLinkPath.canonicalPath : '/links';
   }
 
   // 访客地理（仅 pageview 解析，link_click 复用意义不大且省一次内网调用）。
@@ -433,11 +532,11 @@ function trackView(e) {
       // 走到这里时 post 一定是 published（draft/archived/未知 slug 已在事务外返回），
       // 因此 posts.views 的累计口径与旧实现完全一致。
       var alreadyCounted = false;
-      if (post) alreadyCounted = hasExistingPageView(txDao, visitorHashValue, path);
+      if (post) alreadyCounted = hasExistingPageView(txDao, visitorHashValue, canonicalPath);
 
       const collection = txDao.findCollectionByNameOrId('page_views');
       const record = new Record(collection);
-      record.set('path', path);
+      record.set('path', canonicalPath);
       record.set('referrer', referrer);
       record.set('ua_category', category);
       record.set('visitor_hash', visitorHashValue);
@@ -526,12 +625,71 @@ function blogStats(e) {
     const dailyRaw = queryRows(
       'SELECT DATE(created, \'localtime\') AS d, COUNT(*) AS c FROM page_views WHERE event = {:ev} AND created >= {:from} GROUP BY DATE(created, \'localtime\') ORDER BY d ASC',
       { ev: 'pageview', from: from }, { d: '', c: 0 });
-    const topPagesRaw = queryRows(
-      'SELECT path, COUNT(*) AS c FROM page_views WHERE event = {:ev} AND created >= {:from} GROUP BY path ORDER BY c DESC LIMIT 10',
-      { ev: 'pageview', from: from }, { path: '', c: 0 });
-    const topRefRaw = queryRows(
-      'SELECT referrer, COUNT(*) AS c FROM page_views WHERE event = {:ev} AND referrer != \'\' AND created >= {:from} GROUP BY referrer ORDER BY c DESC LIMIT 10',
-      { ev: 'pageview', from: from }, { referrer: '', c: 0 });
+    // 2026-11-30 复测加固：topPages 读取侧按规范路径归并，并严格校验白名单/已发布文章，
+    // 清除历史脏路径（?query、/posts/%31、自造 /zq1745a、已下架文章）；匿名访问额外施加
+    // 最小浏览量 + 独立访客日门槛（k-匿名），杜绝单发/单 IP 挤榜。
+    const pageRows = queryRows(
+      'SELECT path, visitor_hash, COUNT(*) AS c FROM page_views WHERE event = {:ev} AND created >= {:from} GROUP BY path, visitor_hash',
+      { ev: 'pageview', from: from }, { path: '', visitor_hash: '', c: 0 });
+    const resolveMemo = {};
+    const pageBuckets = {};
+    for (let i = 0; i < pageRows.length; i++) {
+      const row = pageRows[i];
+      const norm = normalizeTrackPath(row.path);
+      let resolved = resolveMemo[norm];
+      if (!resolved) {
+        resolved = resolveAllowedPagePath(norm);
+        resolveMemo[norm] = resolved;
+      }
+      if (!resolved.allowed) continue;
+      const key = resolved.canonicalPath;
+      let bucket = pageBuckets[key];
+      if (!bucket) {
+        bucket = { path: key, views: 0, visitors: {}, uv: 0 };
+        pageBuckets[key] = bucket;
+      }
+      bucket.views += Number(row.c || 0);
+      const vh = String(row.visitor_hash || '');
+      if (vh && !bucket.visitors[vh]) {
+        bucket.visitors[vh] = true;
+        bucket.uv += 1;
+      }
+    }
+    const topPages = [];
+    const pageKeys = Object.keys(pageBuckets);
+    for (let i = 0; i < pageKeys.length; i++) {
+      const bucket = pageBuckets[pageKeys[i]];
+      if (!adminRequest && (bucket.views < PUBLIC_TOP_PAGE_MIN_VIEWS || bucket.uv < PUBLIC_TOP_PAGE_MIN_VISITORS)) {
+        continue;
+      }
+      const item = { path: bucket.path, views: bucket.views };
+      let insertAt = topPages.length;
+      for (let j = 0; j < topPages.length; j++) {
+        if (item.views > topPages[j].views || (item.views === topPages[j].views && item.path < topPages[j].path)) {
+          insertAt = j;
+          break;
+        }
+      }
+      topPages.splice(insertAt, 0, item);
+      if (topPages.length > 10) topPages.pop();
+    }
+
+    const refRows = queryRows(
+      'SELECT referrer, COUNT(*) AS c, COUNT(DISTINCT visitor_hash) AS uv FROM page_views WHERE event = {:ev} AND referrer != \'\' AND created >= {:from} GROUP BY referrer ORDER BY c DESC LIMIT 30',
+      { ev: 'pageview', from: from }, { referrer: '', c: 0, uv: 0 });
+    const topReferrers = [];
+    for (let i = 0; i < refRows.length; i++) {
+      const row = refRows[i];
+      const safeRef = safeReferrerOrigin(String(row.referrer || ''));
+      if (!safeRef) continue;
+      const views = Number(row.c || 0);
+      const uv = Number(row.uv || 0);
+      if (!adminRequest && (views < PUBLIC_TOP_REFERRER_MIN_VIEWS || uv < PUBLIC_TOP_REFERRER_MIN_VISITORS)) {
+        continue;
+      }
+      topReferrers.push({ referrer: safeRef, views: views });
+      if (topReferrers.length >= 10) break;
+    }
 
     const response = {
       range: range,
@@ -539,11 +697,8 @@ function blogStats(e) {
       todayViews: Number(baseStats.today_views || 0),
       uniqueVisitors: Number(baseStats.unique_visitors || 0),
       daily: dailyRaw.map((row) => ({ date: String(row.d), views: Number(row.c) })),
-      topPages: topPagesRaw.map((row) => ({ path: String(row.path), views: Number(row.c) })),
-      topReferrers: topRefRaw.map((row) => ({
-        referrer: String(row.referrer),
-        views: Number(row.c),
-      })),
+      topPages: topPages,
+      topReferrers: topReferrers,
     };
 
     if (wantDetail) {

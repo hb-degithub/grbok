@@ -33,6 +33,20 @@
         path_regexp (?i)%[0-9a-f]{2}
     }
     handle @residual_escape {
+        header Cache-Control "no-store"
+        respond "Not Found" 404
+    }
+
+    @residual_escape_root {
+        path_regexp (?i)^/[^/]*%[0-9a-f]{2}
+    }
+    handle @residual_escape_root {
+        header Cache-Control "no-store"
+        respond "Not Found" 404
+    }
+
+    handle /_image* {
+        header Cache-Control "no-store"
         respond "Not Found" 404
     }
 
