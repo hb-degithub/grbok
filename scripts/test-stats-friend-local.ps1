@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 param(
     [string]$PocketBasePath = (Join-Path $env:TEMP 'pb-0.22.21-track-a\pocketbase.exe'),
     [switch]$Offline
@@ -470,12 +470,12 @@ try {
         Assert-Status $valid 202 'visible friend target'
 
         $pageviews = @(
-            @{ Path = '/hash-a'; Referrer = '' },
-            @{ Path = '/hash-b'; Referrer = '' },
-            @{ Path = '/ref-token'; Referrer = 'https://ref.example/path?token=must-not-persist#fragment' },
-            @{ Path = '/ref-non-http'; Referrer = 'mailto:test@example.invalid' },
-            @{ Path = '/ref-userinfo'; Referrer = 'https://user:pass@ref.example/private' },
-            @{ Path = '/ref-control'; Referrer = ('https://ref.example/' + [char]1 + 'bad') }
+            @{ Path = '/'; Referrer = '' },
+            @{ Path = '/posts'; Referrer = '' },
+            @{ Path = '/tags'; Referrer = 'https://ref.example/path?token=must-not-persist#fragment' },
+            @{ Path = '/archive'; Referrer = 'mailto:test@example.invalid' },
+            @{ Path = '/about'; Referrer = 'https://user:pass@ref.example/private' },
+            @{ Path = '/projects'; Referrer = ('https://ref.example/' + [char]1 + 'bad') }
         )
         foreach ($view in $pageviews) {
             $response = Invoke-JsonRequest -Client $client -Method POST -Url "$baseUrl/api/track-view" -Headers $commonHeaders -Body @{

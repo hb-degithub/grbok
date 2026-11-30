@@ -502,12 +502,12 @@ async function runLegacyStatsFlow(pb) {
   assert(validClick.status === 202, `visible friend target returned ${brief(validClick)}`);
 
   const pageviews = [
-    { path: '/hash-a', referrer: '' },
-    { path: '/hash-b', referrer: '' },
-    { path: '/ref-token', referrer: 'https://ref.example/path?token=must-not-persist#fragment' },
-    { path: '/ref-non-http', referrer: 'mailto:test@example.invalid' },
-    { path: '/ref-userinfo', referrer: 'https://user:pass@ref.example/private' },
-    { path: '/ref-control', referrer: 'https://ref.example/\u0001bad' },
+    { path: '/', referrer: '' },
+    { path: '/posts', referrer: '' },
+    { path: '/tags', referrer: 'https://ref.example/path?token=must-not-persist#fragment' },
+    { path: '/archive', referrer: 'mailto:test@example.invalid' },
+    { path: '/about', referrer: 'https://user:pass@ref.example/private' },
+    { path: '/projects', referrer: 'https://ref.example/\u0001bad' },
   ];
   for (const item of pageviews) {
     const res = await trackView(
@@ -634,19 +634,24 @@ async function runAnalyticsFlow(pb, geoPort) {
   assert(goneRow.body.found === false, 'unresolved post slug was written as a raw page_views path');
   assert(goneRow.body.rowCount === 0, `unresolved slug wrote ${goneRow.body.rowCount} page_views row(s)`);
 
-  log('[analytics] non-post paths keep working with query/fragment stripped');
-  const plainProbe = await trackView(pb, { path: '/probe/plain?x=1#frag', event: 'pageview' });
+  log('[analytics] allowlisted static paths keep working with query/fragment stripped, forged paths ignored');
+  const forgedProbe = await trackView(pb, { path: '/zq1745a', event: 'pageview' });
+  assert(forgedProbe.status === 202, `forged track-view returned ${brief(forgedProbe)}`);
+  const forgedRow = await lookup(pb, '/zq1745a');
+  assert(forgedRow.body.found === false && forgedRow.body.rowCount === 0, `forged path must not be written: ${JSON.stringify(forgedRow.body)}`);
+
+  const plainProbe = await trackView(pb, { path: '/about?x=1#frag', event: 'pageview' });
   assert(plainProbe.status === 202, `non-post track-view returned ${brief(plainProbe)}`);
-  const plainRow = await lookup(pb, '/probe/plain');
+  const plainRow = await lookup(pb, '/about');
   assert(plainRow.body.found === true, 'non-post pageview was not recorded');
-  assert(plainRow.body.row.path === '/probe/plain', `non-post stored path is ${JSON.stringify(plainRow.body.row.path)}`);
+  assert(plainRow.body.row.path === '/about', `non-post stored path is ${JSON.stringify(plainRow.body.row.path)}`);
   assert(plainRow.body.row.postId === '', 'non-post pageview must not carry a post id');
 
   // 2026-11-26 复审：admin-auth 在 MMDB 缺失/不可读时返回 degraded:true。
   // PB 必须把它记成 unavailable（未部署），绝不能记成 unresolved（配置了却解析失败）。
   log('[analytics] degraded GeoLite2 stub maps to unavailable (not unresolved)');
   const degradedStamp = String(Date.now()).slice(-6);
-  const degradedPath = '/probe/degraded-' + degradedStamp;
+  const degradedPath = '/archive';
   const degradedMode = await setGeoStubDegraded(geoPort, true);
   assert(
     degradedMode.status === 200 && degradedMode.body && degradedMode.body.degraded === true,
@@ -676,9 +681,9 @@ async function runAnalyticsFlow(pb, geoPort) {
   const cacheStamp = String(Date.now()).slice(-6);
   const cacheUa = 'AnalyticsCacheUA/' + cacheStamp;
   const lookupBefore = await geoStubState(geoPort);
-  const cacheProbeA = await trackView(pb, { path: '/probe/cache-a-' + cacheStamp, event: 'pageview' }, { ua: cacheUa });
+  const cacheProbeA = await trackView(pb, { path: '/links', event: 'pageview' }, { ua: cacheUa });
   assert(cacheProbeA.status === 202, `cache probe A returned ${brief(cacheProbeA)}`);
-  const cacheProbeB = await trackView(pb, { path: '/probe/cache-b-' + cacheStamp, event: 'pageview' }, { ua: cacheUa });
+  const cacheProbeB = await trackView(pb, { path: '/projects', event: 'pageview' }, { ua: cacheUa });
   assert(cacheProbeB.status === 202, `cache probe B returned ${brief(cacheProbeB)}`);
   const lookupAfter = await geoStubState(geoPort);
   const lookups = Number(lookupAfter.body && lookupAfter.body.lookups || 0)
@@ -687,8 +692,8 @@ async function runAnalyticsFlow(pb, geoPort) {
     lookups === 1,
     `same visitor-day made ${lookups} GeoLite2 lookup(s), expected exactly 1 (second request must hit the cache)`,
   );
-  const cachedA = await lookup(pb, '/probe/cache-a-' + cacheStamp);
-  const cachedB = await lookup(pb, '/probe/cache-b-' + cacheStamp);
+  const cachedA = await lookup(pb, '/links');
+  const cachedB = await lookup(pb, '/projects');
   assert(cachedA.body.row.geoStatus === 'resolved' && cachedB.body.row.geoStatus === 'resolved',
     `cached and fresh pageviews must both be resolved (${JSON.stringify([cachedA.body.row.geoStatus, cachedB.body.row.geoStatus])})`);
 

@@ -180,8 +180,8 @@ routerAdd('GET', '/api/test/stats-friend/inspect', function (e) {
   expectEqual(headerOnlyResult.status, 503, 'header-only request fails closed');
   expectEqual(untrustedHeaderOnlyWriteCount, 0, 'untrusted header-only write count');
 
-  var hashARecord = findView(dao, '/hash-a');
-  var hashBRecord = findView(dao, '/hash-b');
+  var hashARecord = findView(dao, '/');
+  var hashBRecord = findView(dao, '/posts');
   var hashA = String(hashARecord.get('visitor_hash') || '');
   var hashB = String(hashBRecord.get('visitor_hash') || '');
   expectEqual(String(hashARecord.get('target') || ''), '', 'pageview ignores target');
@@ -209,10 +209,10 @@ routerAdd('GET', '/api/test/stats-friend/inspect', function (e) {
   });
   expectEqual(rateBucketKeysContainRawIp, false, 'rate bucket hides raw ip');
 
-  var storedReferrerForTokenUrl = String(findView(dao, '/ref-token').get('referrer') || '');
-  var storedReferrerForNonHttp = String(findView(dao, '/ref-non-http').get('referrer') || '');
-  var storedReferrerForUserInfo = String(findView(dao, '/ref-userinfo').get('referrer') || '');
-  var storedReferrerForControlChars = String(findView(dao, '/ref-control').get('referrer') || '');
+  var storedReferrerForTokenUrl = String(findView(dao, '/tags').get('referrer') || '');
+  var storedReferrerForNonHttp = String(findView(dao, '/archive').get('referrer') || '');
+  var storedReferrerForUserInfo = String(findView(dao, '/about').get('referrer') || '');
+  var storedReferrerForControlChars = String(findView(dao, '/projects').get('referrer') || '');
   expectEqual(storedReferrerForTokenUrl, 'https://ref.example', 'token referrer origin');
   expectEqual(storedReferrerForNonHttp, '', 'non-http referrer');
   expectEqual(storedReferrerForUserInfo, '', 'userinfo referrer');

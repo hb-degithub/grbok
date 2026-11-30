@@ -180,11 +180,26 @@ http://img.hlydwz.com {
     # 判据：解一层后若仍残留 %xx，说明 PB 还会再解一层，一律 404；与编码层数无关
     # （%2525… 三层同样被挡）。规则收窄到 /api/*、/_*、/admin*，普通页面路径不受影响。
     # 注：仅公网监听(:80)；:8080 是宿主 127.0.0.1:18081 隧道入口，不为此改动冒险。
+    # 2026-11-30 F42 复测加固：Caddy 只解一层百分号编码，/%255fimag%2565、/%25255fimag%252565
+    # 解一层后首段仍残留 %xx（/%5fimag%65、/%255fimag%2565），绕过了此前只匹配 %5f/%69mage 的正则。
+    # 合法站点首段路径（/, /posts, /tags, /api, /admin, /_astro 等）均为纯 ASCII 静态段，
+    # 单层解码后首段绝不会残留 %xx（中文 slug 如 /tags/%E6%8A%80%E6%9C%AF 单层解码后为 /tags/技术，
+    # 也不含残留 %xx）。因此直接封堵“首段残留 %xx”与 /api/*、/_*、/admin* 残留 %xx，
+    # 且响应带 Cache-Control: no-store 防止边缘缓存错误响应。
     @residual_escape {
         path /api/* /_ /_/* /admin /admin/*
         path_regexp (?i)%[0-9a-f]{2}
     }
     handle @residual_escape {
+        header Cache-Control "no-store"
+        respond "Not Found" 404
+    }
+
+    @residual_escape_root {
+        path_regexp (?i)^/[^/]*%[0-9a-f]{2}
+    }
+    handle @residual_escape_root {
+        header Cache-Control "no-store"
         respond "Not Found" 404
     }
 
@@ -193,19 +208,15 @@ http://img.hlydwz.com {
         not path /_astro/* /pagefind/*
     }
     handle @blocked_admin_access {
+        header Cache-Control "no-store"
         respond "Not Found" 404
     }
 
-    # 2026-11-27 F42/L3 加固：Astro 内置图片优化端点前端未使用（应用层已改 passthroughImageService）。
-    # Caddy 的 path 匹配器只解码一层，/%255fimage 会绕过字面 handle /_image*；
-    # 用正则同时拦截 /_image*、/%5fimage* 与 /%25xx 双重编码变体。
-    @blocked_image_endpoint {
-        path_regexp (?i)^/(?:_|%5f|%25[0-9a-f]{2})(?:image|%69mage)
-    }
-    handle @blocked_image_endpoint {
-        respond "Not Found" 404
-    }
+    # 2026-11-27 / 2026-11-30 F42/L3 加固：Astro 内置 /_image 端点前端未使用（应用层同步在
+    # astro/src/middleware.ts 迭代解码封堵）。此处与上方 @residual_escape_root 双重兜底，
+    # 拦截 /_image* 及任意多层编码变体，并禁止边缘缓存。
     handle /_image* {
+        header Cache-Control "no-store"
         respond "Not Found" 404
     }
 
