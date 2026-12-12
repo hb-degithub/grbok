@@ -39,7 +39,7 @@
 		"isomorphic-dompurify": "^3.19.0",
 		"katex": "^0.18.4",
 		"marked": "^18.2.1",
-		"mermaid": "^11.16.1",
+		"mermaid": "^12.4.1",
 		"pocketbase": "^0.27.3",
 		"qrcode-generator": "^2.0.4",
 		"react": "^19.2.8",
