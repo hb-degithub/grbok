@@ -52,10 +52,6 @@ function initializeNewUser(txDao, userRecord, nowMs) {
 }
 
 function findState(dao, userId) {
-  if (typeof dao.findFirstRecordByFilter === 'function') {
-    try { return dao.findFirstRecordByFilter('account_retention_state', 'user = {:user}', { user: userId }); }
-    catch (_) { return null; }
-  }
   var rows = dao.findRecordsByFilter('account_retention_state', 'user = {:user}', '', 1, 0, { user: userId });
   return rows && rows.length ? rows[0] : null;
 }
@@ -68,12 +64,8 @@ function cancelForVerifiedUser(dao, userRecord) {
 }
 
 function exists(dao, targetCollection, field, userId) {
-  if (typeof dao.findRecordsByFilter === 'function') {
-    var rows = dao.findRecordsByFilter(targetCollection, field + ' = {:user}', '', 1, 0, { user: userId });
-    return !!(rows && rows.length);
-  }
-  try { return !!dao.findFirstRecordByFilter(targetCollection, field + ' = {:user}', { user: userId }); }
-  catch (_) { return false; }
+  var rows = dao.findRecordsByFilter(targetCollection, field + ' = {:user}', '', 1, 0, { user: userId });
+  return !!(rows && rows.length);
 }
 
 function hasBusinessRelationship(dao, userRecord) {
@@ -83,7 +75,10 @@ function hasBusinessRelationship(dao, userRecord) {
     exists(dao, 'comments', 'author_user', userId) ||
     exists(dao, 'media_assets', 'uploader', userId) ||
     exists(dao, 'post_versions', 'editor', userId) ||
-    exists(dao, 'reactions', 'user_id', userId);
+    exists(dao, 'reactions', 'user_id', userId) ||
+    exists(dao, 'post_bookmarks', 'user', userId) ||
+    exists(dao, 'post_likes', 'user', userId) ||
+    exists(dao, 'comment_likes', 'user', userId);
 }
 
 function bindAuthenticatedComment(record, ownerUser, authRecord) {
@@ -148,12 +143,30 @@ function loadById(dao, targetCollection, id) {
   return dao.findRecordById(targetCollection, id);
 }
 
+function dateMs(value) {
+  return Date.parse(String(value || '').replace(' ', 'T'));
+}
+
+function confirmReminderDelivery(txDao, record, acceptedMs) {
+  if (record.get('category') !== 'account_retention_notice' || record.get('status') !== 'sent') return;
+  var prefix = 'account-retention:';
+  var key = String(record.get('dedupe_key') || '');
+  if (key.indexOf(prefix) !== 0) return;
+  var state = findState(txDao, key.slice(prefix.length));
+  if (!state || hasDateValue(state.get('reminder_sent_at'))) return;
+  var earliest = acceptedMs + 15 * DAY_MS;
+  var existingCleanupMs = dateMs(state.get('cleanup_eligible_at'));
+  state.set('cleanup_eligible_at', iso(Math.max(isFinite(existingCleanupMs) ? existingCleanupMs : 0, earliest)));
+  state.set('reminder_sent_at', iso(acceptedMs));
+  txDao.saveRecord(state);
+}
+
 function runDueReminders(nowMs, limit) {
   var deps = dependencies();
-  var nowIso = iso(nowMs);
+  var nowIso = iso(nowMs).replace('T', ' ');
   var due = deps.dao().findRecordsByFilter(
     'account_retention_state',
-    'reminder_sent_at = null && reminder_due_at <= {:now} && reminder_attempts < 3 && (next_attempt_at = null || next_attempt_at <= {:now})',
+    'reminder_queued_at = null && reminder_sent_at = null && reminder_due_at <= {:now} && reminder_attempts < 3 && (next_attempt_at = null || next_attempt_at <= {:now})',
     'reminder_due_at,id', boundedLimit(limit), 0, { now: nowIso }
   ) || [];
   var summary = { selected: due.length, queued: 0, cancelled: 0, failed: 0, error_classes: {} };
@@ -164,8 +177,8 @@ function runDueReminders(nowMs, limit) {
       try {
         deps.runInTransaction(function (txDao) {
           var state = loadById(txDao, 'account_retention_state', stateId);
-          if (hasDateValue(state.get('reminder_sent_at')) || Number(state.get('reminder_attempts') || 0) >= 3) return;
-          if (Date.parse(String(state.get('reminder_due_at'))) > nowMs) return;
+          if (hasDateValue(state.get('reminder_queued_at')) || hasDateValue(state.get('reminder_sent_at')) || Number(state.get('reminder_attempts') || 0) >= 3) return;
+          if (!(dateMs(state.get('reminder_due_at')) <= nowMs) || (hasDateValue(state.get('next_attempt_at')) && !(dateMs(state.get('next_attempt_at')) <= nowMs))) return;
           var user = loadById(txDao, 'users', String(state.get('user')));
           if (recordVerified(user) || hasBusinessRelationship(txDao, user)) {
             txDao.deleteRecord(state);
@@ -173,7 +186,7 @@ function runDueReminders(nowMs, limit) {
             return;
           }
 
-          var originalCleanupMs = Date.parse(String(state.get('cleanup_eligible_at') || ''));
+          var originalCleanupMs = dateMs(state.get('cleanup_eligible_at'));
           var extendedCleanupMs = Math.max(isFinite(originalCleanupMs) ? originalCleanupMs : 0, nowMs + 15 * DAY_MS);
           var extendedCleanupAt = iso(extendedCleanupMs);
           var result;
@@ -185,7 +198,7 @@ function runDueReminders(nowMs, limit) {
           var attempt = Number(state.get('reminder_attempts') || 0) + 1;
           state.set('reminder_attempts', attempt);
           if (result && result.queued) {
-            state.set('reminder_sent_at', nowIso);
+            state.set('reminder_queued_at', iso(nowMs));
             state.set('cleanup_eligible_at', extendedCleanupAt);
             state.set('next_attempt_at', null);
             state.set('last_error_class', '');
@@ -222,7 +235,7 @@ function runDueReminders(nowMs, limit) {
 
 function runDueCleanup(nowMs, limit) {
   var deps = dependencies();
-  var nowIso = iso(nowMs);
+  var nowIso = iso(nowMs).replace('T', ' ');
   var due = deps.dao().findRecordsByFilter(
     'account_retention_state', 'cleanup_eligible_at <= {:now} && reminder_sent_at != null',
     'cleanup_eligible_at,id', boundedLimit(limit), 0, { now: nowIso }
@@ -240,7 +253,7 @@ function runDueCleanup(nowMs, limit) {
       try {
         deps.runInTransaction(function (txDao) {
           var state = loadById(txDao, 'account_retention_state', stateId);
-          if (Date.parse(String(state.get('cleanup_eligible_at'))) > nowMs) return;
+          if (!(dateMs(state.get('cleanup_eligible_at')) <= nowMs)) return;
           if (!hasDateValue(state.get('reminder_sent_at'))) {
             outcome = { status: 'not_notified' };
             return;
@@ -251,6 +264,7 @@ function runDueCleanup(nowMs, limit) {
             outcome = { status: 'protected' };
             return;
           }
+          if (!(dateMs(state.get('reminder_sent_at')) + 15 * DAY_MS <= nowMs)) return;
           txDao.deleteRecord(state);
           txDao.deleteRecord(user);
           outcome = { status: 'deleted' };
@@ -291,6 +305,7 @@ module.exports = {
   cancelForVerifiedUser: cancelForVerifiedUser,
   bindAuthenticatedComment: bindAuthenticatedComment,
   hasBusinessRelationship: hasBusinessRelationship,
+  confirmReminderDelivery: confirmReminderDelivery,
   runDueReminders: runDueReminders,
   runDueCleanup: runDueCleanup,
   _setDependenciesForTests: setDependenciesForTests,
