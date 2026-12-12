@@ -5,6 +5,15 @@ var gateway = require('./mail_gateway.js');
 var logs = require('./mail_logs.js');
 var templates = require('./mail_templates.js');
 var ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
+// 业务类别对应队列模板、共享额度、网关类别和日志来源。
+var DELIVERY = {
+  comment_notification: { template: 'comment_new', policy: 'comment_notification', source: 'comment' },
+  comment_reply_notification: { template: 'comment_reply', policy: 'comment_reply_notification', source: 'comment' },
+  comment_report_notification: { template: 'comment_report', policy: 'comment_notification', source: 'comment' },
+  comment_verification: { template: 'comment_verification', policy: 'comment_verification', source: 'comment' },
+  account_verification: { template: 'account_verification', policy: 'account_verification', source: 'registration' },
+  account_retention_notice: { template: 'account_retention_notice', policy: 'account_retention_notice', source: 'retention' },
+};
 var BACKOFF_SECONDS = [60, 300, 1800, 7200, 43200];
 var LEASE_MS = 180000;
 var MAX_BATCH = 5;
@@ -54,7 +63,7 @@ function variables(value) {
     displayName: true, cleanupDate: true, siteUrl: true,
     actionUrl: true, expiresMinutes: true,
     parentCommenter: true, parentContent: true,
-    code: true,
+    code: true, reportReason: true, reporterIp: true,
   };
   // 长字段单独放宽上限：content（子评论正文）、actionUrl（含 token 的验证链接）。
   // parentContent 是“父评论引用”，固定受队列字段 500 上限约束，调用方须先 clipText。
@@ -89,18 +98,14 @@ function enqueue(txDao, input) {
   var existing = findDedupe(txDao, dedupeKey);
   if (existing) return { queued: false, status: 'duplicate', outboxId: existing.id };
   var category = string(input.category, 64, 'category');
-  if (category !== 'comment_notification' && category !== 'account_retention_notice' && category !== 'account_verification' && category !== 'comment_reply_notification' && category !== 'comment_verification') invalid('invalid category');
-  var policyKey = category;
+  if (!Object.prototype.hasOwnProperty.call(DELIVERY, category)) invalid('invalid category');
+  var delivery = DELIVERY[category];
+  var templateKey = string(input.templateKey, 64, 'templateKey');
+  if (delivery.template !== templateKey) invalid('invalid template');
   var limit = rateLimit.consume(txDao, { nowMs: Date.now(), entries: [
-    { policyKey: policyKey, subject: 'v1' }, { policyKey: 'outbound_global', subject: 'v1' },
+    { policyKey: delivery.policy, subject: 'v1' }, { policyKey: 'outbound_global', subject: 'v1' },
   ] });
   if (!limit.allowed) return { queued: false, status: 'limited', outboxId: null, limited: true, retryAfterSeconds: limit.retryAfterSeconds };
-  var templateKey = string(input.templateKey, 64, 'templateKey');
-  if ((category === 'comment_notification' && templateKey !== 'comment_new') ||
-      (category === 'account_retention_notice' && templateKey !== 'account_retention_notice') ||
-      (category === 'account_verification' && templateKey !== 'account_verification') ||
-      (category === 'comment_reply_notification' && templateKey !== 'comment_reply') ||
-      (category === 'comment_verification' && templateKey !== 'comment_verification')) invalid('invalid template');
   var record = new Record(txDao.findCollectionByNameOrId('mail_outbox'));
   record.set('dedupe_key', dedupeKey);
   record.set('event_id', $security.randomStringWithAlphabet(22, ALPHABET));
@@ -122,13 +127,16 @@ function leaseBatch(nowMs, limit) {
   var batchSize = Math.max(1, Math.min(MAX_BATCH, Number(limit) || MAX_BATCH));
   var now = new Date(nowMs).toISOString().replace('T', ' ');
   $app.dao().runInTransaction(function (txDao) {
+    var due = '(status = "pending" || (status = "retry" && next_attempt_at <= {:now}) || (status = "processing" && lease_until <= {:now}))';
+    // 先保留一个位置给验证码，其余位置按全队列 FIFO 领取。
+    var priority = true;
     while (leased.length < batchSize) {
+      var filter = priority ? due + ' && category = "comment_verification"' : due;
       var rows = txDao.findRecordsByFilter(
-        'mail_outbox',
-        'status = "pending" || (status = "retry" && next_attempt_at <= {:now}) || (status = "processing" && lease_until <= {:now})',
-        'created', batchSize - leased.length, 0, { now: now }
+        'mail_outbox', filter, 'created,id', priority ? 1 : batchSize - leased.length, 0, { now: now }
       );
-      if (!rows.length) break;
+      if (!rows.length && !priority) break;
+      priority = false;
       for (var i = 0; i < rows.length; i++) {
         if (rows[i].getInt('attempt') >= 5) {
           rows[i].set('status', 'failed'); rows[i].set('lease_until', ''); rows[i].set('lease_token', '');
@@ -206,6 +214,18 @@ function render(record) {
     var codeRendered = templates.render('comment_verification', { code: code });
     return { subject: codeRendered.subject, html: codeRendered.html, text: codeRendered.text };
   }
+  if (record.getString('template_key') === 'comment_report') {
+    var lines = [
+      '文章：' + vars.postTitle,
+      '评论作者：' + vars.commenter,
+      '评论内容：' + vars.content,
+      '举报理由：' + vars.reportReason,
+      '举报来源 IP：' + vars.reporterIp,
+      '文章地址：' + vars.postUrl,
+    ];
+    var reportText = lines.join('\n');
+    return { subject: '博客评论举报待审核', html: '<pre>' + templates.escapeHtml(reportText) + '</pre>', text: reportText };
+  }
   if (record.getString('template_key') === 'comment_reply') {
     var subject = '评论回复: ' + string(vars.postTitle, 160, 'postTitle');
     // 校验与渲染之间再裁剪一次：历史行若来自旧版本/直接写库，也不会把超长父评论
@@ -237,15 +257,28 @@ function finish(id, leaseToken, nowMs, result, errorClass, retryable) {
     var record = txDao.findRecordById('mail_outbox', id);
     if (record.getString('status') !== 'processing' || record.getString('lease_token') !== String(leaseToken || '')) return;
     var attempt = record.getInt('attempt');
-    if (result === 'sent') record.set('status', 'sent');
+    if (result === 'sent' || result === 'cancelled') record.set('status', result);
     else if (retryable && attempt < 5) {
       record.set('status', 'retry'); record.set('next_attempt_at', new Date(nowMs + BACKOFF_SECONDS[attempt - 1] * 1000).toISOString());
     } else record.set('status', 'failed');
     record.set('lease_until', ''); record.set('lease_token', ''); record.set('last_error_class', errorClass);
-    if (record.getString('status') === 'sent' || record.getString('status') === 'failed') { record.set('recipient', ''); record.set('variables_json', {}); }
-    txDao.saveRecord(record); finished = true;
+    if (record.getString('status') !== 'retry') { record.set('recipient', ''); record.set('variables_json', {}); }
+    txDao.saveRecord(record);
+    if (result === 'sent' && record.getString('category') === 'account_retention_notice') {
+      require('./account_retention.js').confirmReminderDelivery(txDao, record, Date.now());
+    }
+    finished = true;
   });
   return finished;
+}
+// 核验当前一条有效验证码，跳过已消费、替换或到期的队列项。
+function currentVerification(record) {
+  var rows = $app.dao().findRecordsByFilter(
+    'verificationCodes', 'email = {:email}', '-created', 1, 0, { email: record.getString('recipient') }
+  );
+  if (!rows.length) return false;
+  var deadline = Date.parse(rows[0].getString('expires_at').replace(' ', 'T'));
+  return deadline > Date.now() && rows[0].getString('code') === recordVariables(record).code;
 }
 function processBatch(nowMs, limit) {
   var leases = leaseBatch(nowMs, limit); var summary = { leased: leases.length, sent: 0, failed: 0, retry: 0 };
@@ -254,8 +287,24 @@ function processBatch(nowMs, limit) {
     var record = $app.dao().findRecordById('mail_outbox', leases[i].id);
     var rendered; var result = 'failed'; var errorClass = 'INTERNAL_ERROR'; var retryable = false;
     try {
+      if (record.getString('category') === 'comment_verification') {
+        var current;
+        try { current = currentVerification(record); }
+        catch (_) { throw { code: 'INTERNAL_ERROR', retryable: true }; }
+        if (!current) {
+          finish(record.id, leases[i].leaseToken, Date.now(), 'cancelled', '', false);
+          continue;
+        }
+      }
       rendered = render(record);
-      gateway.send({ requestId: record.getString('event_id') + '_' + record.getInt('attempt'), messageId: record.getString('event_id'), category: record.getString('category'), to: record.getString('recipient'), subject: rendered.subject, html: rendered.html, text: rendered.text });
+      var messageId = 'mail_' + record.getString('event_id');
+      gateway.send({
+        requestId: messageId + '_' + record.getInt('attempt'),
+        messageId: messageId,
+        category: DELIVERY[record.getString('category')].template,
+        to: record.getString('recipient'),
+        subject: rendered.subject, html: rendered.html, text: rendered.text,
+      });
       result = 'sent'; errorClass = 'NONE'; summary.sent++;
     } catch (error) {
       errorClass = stableError(error); retryable = Boolean(error && error.retryable);
@@ -263,18 +312,8 @@ function processBatch(nowMs, limit) {
     }
     if (finish(record.id, leases[i].leaseToken, nowMs, result, errorClass, retryable)) {
       try {
-        var cat = record.getString('category');
-        var logCategory = cat === 'comment_notification' ? 'comment_new'
-          : cat === 'comment_reply_notification' ? 'comment_reply'
-          : cat === 'account_verification' ? 'account_verification'
-          : cat === 'comment_verification' ? 'comment_verification'
-          : 'account_retention_notice';
-        var logSource = cat === 'comment_notification' ? 'comment'
-          : cat === 'comment_reply_notification' ? 'comment'
-          : cat === 'account_verification' ? 'registration'
-          : cat === 'comment_verification' ? 'comment'
-          : 'retention';
-        logs.delivery({ event_id: $security.randomStringWithAlphabet(22, ALPHABET), category: logCategory, source_kind: logSource, result: result, duration_ms: 0, attempt: record.getInt('attempt'), error_class: errorClass });
+        var delivery = DELIVERY[record.getString('category')];
+        logs.delivery({ event_id: $security.randomStringWithAlphabet(22, ALPHABET), category: delivery.template, source_kind: delivery.source, result: result, duration_ms: 0, attempt: record.getInt('attempt'), error_class: errorClass });
       } catch (_) {}
     }
   }

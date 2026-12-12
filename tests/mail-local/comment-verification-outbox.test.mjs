@@ -25,6 +25,7 @@ const EMAIL_GLOBAL = 'b7-global-limit@example.test';
 const EMAIL_WRITE_FAILURE = 'b7-write-failure@example.test';
 const EMAIL_PRIVATE = 'b7-private-owner@example.test';
 const EMAIL_STRANGER = 'b7-private-stranger@example.test';
+const EMAIL_CANCELLED = 'b7-cancelled@example.test';
 
 before(async () => {
   harness = new MailLocalHarness();
@@ -140,15 +141,14 @@ async function assertRecoveredAfterFailure({ email, commentId, oldCode, failedRe
   const staleEdit = await harness.editComment(commentId, email, 'B7 stale code must fail', oldCode);
   assert.equal(staleEdit.status, 403, `old code must be invalid after recovery: ${staleEdit.status} ${staleEdit.text}`);
 
-  // 新码完成一次合法编辑，且只能用一次。
+  // 恢复后的投递先落到本地收件箱，内容包含新码，随后用户持新码完成一次合法编辑（且只能用一次）。
+  await harness.drainOutbox();
+  assertRendered(await latestInbox(email), email, newCode);
+
   const legalEdit = await harness.editComment(commentId, email, `B7 legal edit ${Date.now()}`, newCode);
   assert.equal(legalEdit.status, 200, `new code must authorize one edit: ${legalEdit.status} ${legalEdit.text}`);
   const reuseEdit = await harness.editComment(commentId, email, 'B7 code reuse must fail', newCode);
   assert.equal(reuseEdit.status, 403, `a consumed code must not authorize a second edit: ${reuseEdit.status} ${reuseEdit.text}`);
-
-  // 恢复后的投递落到本地收件箱，内容包含新码。
-  await harness.drainOutbox();
-  assertRendered(await latestInbox(email), email, newCode);
 }
 
 test('queued：只有确认入队才返回成功与到期时间，旧码替换且模板渲染进本地收件箱', async () => {
@@ -295,6 +295,36 @@ test('隐私：他人邮箱 + 他人评论仍返回同构 200，零验证码、�
   assert.equal(harness.inboxFor(EMAIL_PRIVATE).length, 0, 'the owner must not receive mail from a stranger request');
 });
 
+test('过期/已替换/已消费的验证码在出队时自动取消且清空收件人，不再补发旧码', async () => {
+  await harness.resetRate();
+  const seeded = await harness.seedComment(EMAIL_CANCELLED, 'B7 cancel fixture');
+  const first = await harness.sendCode(EMAIL_CANCELLED, seeded.commentId);
+  assertQueued(first, 'first send before replacement');
+  const firstState = await harness.state(EMAIL_CANCELLED);
+  const firstCode = firstState.codes[0].code;
+  const firstOutboxId = firstState.outbox[0].id;
+
+  // 在 worker 出队前再次发码：旧码被替换，队列中现在有两条 pending。
+  await harness.resetRate();
+  const second = await harness.sendCode(EMAIL_CANCELLED, seeded.commentId);
+  assertQueued(second, 'second send replacing first');
+  const secondState = await harness.state(EMAIL_CANCELLED);
+  const secondCode = secondState.codes[0].code;
+  assert.notEqual(secondCode, firstCode);
+
+  const inboxBefore = harness.inboxFor(EMAIL_CANCELLED).length;
+  await harness.drainOutbox();
+  const inboxAfter = harness.inboxFor(EMAIL_CANCELLED);
+  assert.equal(inboxAfter.length, inboxBefore + 1, 'only the active replacement code may be delivered');
+  assertRendered(inboxAfter[inboxAfter.length - 1], EMAIL_CANCELLED, secondCode);
+
+  const afterState = await harness.state(EMAIL_CANCELLED);
+  const cancelledRow = afterState.outbox.find((row) => row.id === firstOutboxId);
+  assert.ok(cancelledRow, 'replaced outbox row must remain recorded');
+  assert.equal(cancelledRow.status, 'cancelled', `replaced outbox row must be cancelled, got ${cancelledRow.status}`);
+  assert.equal(cancelledRow.recipient, '', 'cancelled outbox row must clear recipient PII');
+});
+
 test('日志：只记录状态与计数，不含邮箱或验证码', async () => {
   await new Promise((resolve) => setTimeout(resolve, 100));
   const text = await harness.readLog();
@@ -307,7 +337,7 @@ test('日志：只记录状态与计数，不含邮箱或验证码', async () =>
     const match = /^\[comment-verification\] operation=send status=([a-z_]+) count=(\d+)$/.exec(marker);
     assert.ok(match, `unexpected log shape (only status/count allowed): ${marker}`);
     statuses.add(match[1]);
-    for (const email of [EMAIL_QUEUED, EMAIL_CATEGORY, EMAIL_GLOBAL, EMAIL_WRITE_FAILURE, EMAIL_PRIVATE, EMAIL_STRANGER]) {
+    for (const email of [EMAIL_QUEUED, EMAIL_CATEGORY, EMAIL_GLOBAL, EMAIL_WRITE_FAILURE, EMAIL_PRIVATE, EMAIL_STRANGER, EMAIL_CANCELLED]) {
       assert.equal(marker.indexOf(email), -1, `log line must not contain an email address: ${marker}`);
     }
     assert.equal(marker.indexOf('@'), -1, `log line must not contain an email address: ${marker}`);
