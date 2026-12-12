@@ -133,7 +133,11 @@ async function loadModule({ rateLimit, totpBehavior, auditRows, bucketRows }) {
       hs256(input) { return 'h:' + input; },
       equal(a, b) { return a === b; },
     },
-    $http: { send() { return { statusCode: 200, raw: JSON.stringify({ record: {}, credential: 'cred' }) }; } },
+    $http: {
+      send() {
+        throw new Error('unexpected cross-container $http.send during TOTP step-up issue');
+      },
+    },
     require(name) {
       if (name === './security_rate_limit.js') return rateLimit;
       if (name === './admin_totp.js') {
@@ -146,7 +150,12 @@ async function loadModule({ rateLimit, totpBehavior, auditRows, bucketRows }) {
       if (name === './admin_security_audit.js') {
         return { writeSecurityAudit(daoArg, secureContext, event) { auditRows.push({ secureContext, event }); } };
       }
-      if (name === './admin_step_up.js') return { ipBindKey(ip) { return ip; } };
+      if (name === './admin_step_up.js') {
+        return {
+          ipBindKey(ip) { return ip; },
+          issueStepUpCredential() { return { record: {}, credential: 'cred', expiresAt: new Date(Date.now() + 900000).toISOString() }; },
+        };
+      }
       if (name === './client_ip.js') return { clientIp() { return '127.0.0.1'; } };
       return {};
     },

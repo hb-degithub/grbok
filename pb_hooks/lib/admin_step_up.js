@@ -1,34 +1,15 @@
 /**
  * ============================================================================
- * STEP-UP 凭证算法 —— 镜像实现（MIRROR，非权威）
+ * STEP-UP 凭证签发与校验 —— 唯一权威实现（SOURCE OF TRUTH）
  * ============================================================================
- * 本文件中的 requireAdminStepUp 是 step-up HMAC 绑定校验算法的【镜像实现】。
- *
- * 权威实现（SOURCE OF TRUTH）：
- *   - admin-auth/src/step-up-policy.mjs （verifyStepUpCredential）
- *
- * 任何修改必须【先改 admin-auth 端权威实现】，再逐行同步到本文件，
- * 并核对共享常量清单：docs/step-up-shared-constants.md。
- * 禁止在本文件独立调整 namespace、拼接顺序、凭证格式、窗口值或比较方式。
- * 两端漂移 = 验证不一致 / 绕过路径（P0 安全风险）。
- * ============================================================================
- */
-/**
- * ============================================================================
- * STEP-UP 凭证算法 —— 镜像实现（MIRROR，非权威）
- * ============================================================================
- * 本文件中的 requireAdminStepUp 是 step-up HMAC 绑定校验算法的【镜像实现】。
- *
- * 权威实现（SOURCE OF TRUTH）：
- *   - admin-auth/src/step-up-policy.mjs （verifyStepUpCredential）
- *
- * 任何修改必须【先改 admin-auth 端权威实现】，再逐行同步到本文件，
- * 并核对共享常量清单：docs/step-up-shared-constants.md。
- * 禁止在本文件独立调整 namespace、拼接顺序、凭证格式、窗口值或比较方式。
- * 两端漂移 = 验证不一致 / 绕过路径（P0 安全风险）。
+ * 本文件同时负责管理员 step-up HMAC 绑定凭证的签发（issueStepUpCredential）
+ * 与校验（requireAdminStepUp），不再依赖 admin-auth 跨容器 HTTP 往返，
+ * 彻底消除双端手工镜像漂移风险，且确保邮件/GeoIP 容器异常不阻塞管理员应急登录。
  * ============================================================================
  */
 'use strict';
+
+var DEFAULT_SESSION_TTL_SECONDS = 900;
 
 var CREDENTIAL_PATTERN = /^v1\.([A-Za-z0-9_-]{24})\.([A-Za-z0-9_-]{43})$/;
 var ADMIN_ROLES = ['author', 'admin', 'super_admin'];
@@ -337,7 +318,59 @@ function auditManagedWrite(e, action) {
   }
 }
 
+function resolveSessionTtlSeconds() {
+  var raw = parseInt(String($os.getenv('ADMIN_AUTH_SESSION_TTL_SECONDS') || ''), 10);
+  return isFinite(raw) && raw >= 60 && raw <= 86400 ? raw : DEFAULT_SESSION_TTL_SECONDS;
+}
+
+function issueStepUpCredential(binding, options) {
+  options = options || {};
+  var hashSecret = String(options.hashSecret || $os.getenv('ADMIN_AUTH_HASH_SECRET') || '');
+  if (hashSecret.length < 32) {
+    throw new Error('ADMIN_AUTH_HASH_SECRET must be at least 32 characters');
+  }
+  if (
+    !binding ||
+    !binding.userId ||
+    !binding.clientSession ||
+    !binding.fingerprint ||
+    !binding.ip ||
+    !binding.userAgent
+  ) {
+    throw new Error('Invalid step-up binding');
+  }
+
+  var nowMs = typeof options.nowMs === 'number' && isFinite(options.nowMs) ? options.nowMs : Date.now();
+  var ttlSeconds =
+    typeof options.sessionTtlSeconds === 'number' && isFinite(options.sessionTtlSeconds) && options.sessionTtlSeconds >= 60
+      ? options.sessionTtlSeconds
+      : resolveSessionTtlSeconds();
+
+  var selector = $security.randomStringWithAlphabet(24, REFERENCE_ALPHABET);
+  var rawSecret = $security.randomStringWithAlphabet(43, REFERENCE_ALPHABET);
+  var verifiedAt = new Date(nowMs).toISOString();
+  var expiresAt = new Date(nowMs + ttlSeconds * 1000).toISOString();
+
+  return {
+    credential: 'v1.' + selector + '.' + rawSecret,
+    expiresAt: expiresAt,
+    record: {
+      user: String(binding.userId),
+      selector: selector,
+      secret_hmac: hash(hashSecret, 'step-up-secret', rawSecret),
+      client_session_hmac: hash(hashSecret, 'step-up-client-session', binding.clientSession),
+      fingerprint_hash: hash(hashSecret, 'step-up-fingerprint', binding.fingerprint),
+      ip_hash: hash(hashSecret, 'step-up-ip', binding.ip),
+      user_agent_hash: hash(hashSecret, 'step-up-ua', binding.userAgent),
+      verified_at: verifiedAt,
+      expires_at: expiresAt,
+      revoked_at: null,
+    },
+  };
+}
+
 module.exports = {
+  issueStepUpCredential: issueStepUpCredential,
   requireAdminStepUp: requireAdminStepUp,
   requireProtectedWrite: requireProtectedWrite,
   auditManagedWrite: auditManagedWrite,
