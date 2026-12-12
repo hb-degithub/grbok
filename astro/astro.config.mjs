@@ -4,27 +4,7 @@ import { loadEnv } from 'vite';
 import node from '@astrojs/node';
 
 import tailwindcss from '@tailwindcss/vite';
-import mdx from '@astrojs/mdx';
 import react from '@astrojs/react';
-
-// Vite plugin to inject a build timestamp into JS modules at transform stage,
-// forcing content hash changes so CDN caches are invalidated.
-function buildStampPlugin() {
-  const stamp = `/* _bs:${Date.now()} */`;
-  return {
-    name: 'build-stamp',
-    /**
-     * @param {string} code
-     * @param {string} id
-     */
-    transform(code, id) {
-      if (id.endsWith('.ts') || id.endsWith('.tsx') || id.endsWith('.js') || id.endsWith('.jsx')) {
-        return stamp + '\n' + code;
-      }
-      return null;
-    },
-  };
-}
 
 // .env 文件不会自动进入 process.env，必须显式 loadEnv：
 // 2026-08-31 事故——生产构建时 .env.production 存在但本配置直读 process.env，
@@ -58,7 +38,7 @@ export default defineConfig({
   }),
 
   vite: {
-    plugins: [tailwindcss(), buildStampPlugin()],
+    plugins: [tailwindcss()],
     ssr: {
       // 生产部署只同步 dist/（服务器上没有 node_modules），因此这些运行时依赖
       // 必须由 Vite 打进 dist/server；否则 Node 解析裸包名会 ERR_MODULE_NOT_FOUND，
@@ -71,31 +51,24 @@ export default defineConfig({
       // 按 unicode-range 按需拉取，也能长期缓存。
       assetsInlineLimit: (filePath) => (/[.](woff2?|ttf|otf)$/i.test(filePath) ? false : undefined),
       // Split heavy vendor libraries into separate chunks so pages that don't use
-      // them (every page except login/home) don't pay the download cost.
-      // three+postprocessing (~700KB) only load on /login; ogl/gsap only on home.
+      // them don't pay the download cost.
       rollupOptions: {
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return;
-            if (/[\\/]node_modules[\\/](three|postprocessing)[\\/]/.test(id)) return 'three-vendor';
-            if (/[\\/]node_modules[\\/]ogl[\\/]/.test(id)) return 'ogl-vendor';
+            if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) return 'three-vendor';
             if (/[\\/]node_modules[\\/]gsap[\\/]/.test(id)) return 'gsap-vendor';
             if (/[\\/]node_modules[\\/]framer-motion[\\/]/.test(id)) return 'framer-vendor';
             if (/[\\/]node_modules[\\/]pocketbase[\\/]/.test(id)) return 'pocketbase-vendor';
-            if (/[\\/]node_modules[\\/]echarts[\\/]/.test(id)) return 'echarts-vendor';
-            if (/[\\/]node_modules[\\/]zrender[\\/]/.test(id)) return 'echarts-vendor';
+            if (/[\\/]node_modules[\\/](echarts|zrender)[\\/]/.test(id)) return 'echarts-vendor';
           },
         },
       },
     },
   },
 
-  // R4（2026-11）：构建期 `@astrojs/sitemap` 已移除。
-  // SSR 站点没有预渲染文章页，它只能产出 22 个静态 URL（还会收录 /offline/、/posts/demo/），
-  // 且产物 `dist/client/sitemap-*.xml` 会被 Caddy file_server 当真实文件直出，遮蔽
-  // SSR 动态路由、发布/撤稿永远不生效。sitemap 改由 src/pages/sitemap-*.xml.ts 动态生成。
+  // R4（2026-11）：构建期 `@astrojs/sitemap` 已移除，改由 src/pages/sitemap-*.xml.ts 动态生成。
   integrations: [
-    mdx(),
     react(),
   ],
 });
