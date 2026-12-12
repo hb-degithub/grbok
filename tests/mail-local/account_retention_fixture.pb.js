@@ -96,10 +96,9 @@ function runSchemaTests() {
 
   var relationshipQueries = [];
   var relationshipDao = {
-    findFirstRecordByFilter: function (collection, filter, params) {
+    findRecordsByFilter: function (collection, filter, sort, limit, offset, params) {
       relationshipQueries.push([collection, filter, params]);
-      if (collection === 'comments') return { id: 'comment-1' };
-      throw new Error('not found');
+      return collection === 'comments' ? [{ id: 'comment-1' }] : [];
     },
   };
   assertEqual(retention.hasBusinessRelationship(relationshipDao, { id: 'user-related' }), true, 'trusted comment relation protects user');
@@ -151,7 +150,7 @@ function runJobTests() {
         return states.filter(function (state) {
           if (deleted.indexOf('state:' + state.id) !== -1) return false;
           if (filter.indexOf('reminder_due_at') !== -1) {
-            return !state.get('reminder_sent_at') && state.get('reminder_attempts') < 3 && Date.parse(state.get('reminder_due_at')) <= Date.parse(params.now) && (!state.get('next_attempt_at') || Date.parse(state.get('next_attempt_at')) <= Date.parse(params.now));
+            return !state.get('reminder_queued_at') && !state.get('reminder_sent_at') && state.get('reminder_attempts') < 3 && Date.parse(state.get('reminder_due_at')) <= Date.parse(params.now) && (!state.get('next_attempt_at') || Date.parse(state.get('next_attempt_at')) <= Date.parse(params.now));
           }
           if (filter.indexOf('cleanup_eligible_at') !== -1) {
             var dueForCleanup = Date.parse(state.get('cleanup_eligible_at')) <= Date.parse(params.now);
@@ -164,7 +163,7 @@ function runJobTests() {
       }
       var userId = params && params.user;
       if (userId && relationships[userId] === 'error') throw new Error('simulated relationship query failure');
-      if (userId && relationships[userId]) return [{ id: 'trusted-' + collection }];
+      if (userId && (relationships[userId] === true || relationships[userId] === collection)) return [{ id: 'trusted-' + collection }];
       return [];
     },
     saveRecord: function () {},
@@ -233,7 +232,7 @@ function runJobTests() {
   assert(deleted.indexOf('user:verified') === -1 && deleted.indexOf('user:related') === -1, 'protected users remain');
 
   addAccount('day59', 59, false, false);
-  addAccount('day60', 60, false, false).set('reminder_sent_at', new Date(now - retention.DAY_MS).toISOString());
+  addAccount('day60', 60, false, false).set('reminder_sent_at', new Date(now - 15 * retention.DAY_MS).toISOString());
   var cleanup = retention.runDueCleanup(now, 20);
   assertEqual(cleanup.deleted, 1, 'day 60 deletes one eligible account');
   assert(deleted.indexOf('user:day60') !== -1 && deleted.indexOf('state:state-day60') !== -1, 'user and lifecycle state delete together');
@@ -254,6 +253,31 @@ function runJobTests() {
   assertEqual(failedCleanup.failed, 1, 'relationship query failure fails closed');
   assert(deleted.indexOf('user:queryerror') === -1 && deleted.indexOf('state:state-queryerror') === -1, 'query failure keeps user and state');
   assertEqual(queryErrorState.get('last_error_class'), 'RETENTION_RECHECK_FAILED', 'query failure records a stable aggregate error');
+
+  ['post_bookmarks', 'post_likes', 'comment_likes'].forEach(function (collection) {
+    var state = addAccount(collection, 70, false, false);
+    state.set('reminder_sent_at', new Date(now - 20 * retention.DAY_MS).toISOString());
+    relationships[collection] = collection;
+    assertEqual(retention.runDueCleanup(now, 20).protected, 1, collection + ' alone protects the account');
+  });
+
+  assertEqual(lateReminderState.get('reminder_sent_at'), null, 'queue acceptance records no delivery');
+  var accepted = now + 20 * retention.DAY_MS;
+  retention.runDueCleanup(accepted, 100);
+  assert(deleted.indexOf('user:late-reminder') === -1, 'a stalled or failed email cannot open deletion');
+  var message = fakeRecord({ name: 'mail_outbox' });
+  message.set('category', 'account_retention_notice');
+  message.set('dedupe_key', 'account-retention:late-reminder');
+  message.set('status', 'sent');
+  retention.confirmReminderDelivery(dao, message, accepted);
+  var deadline = accepted + 15 * retention.DAY_MS;
+  assertEqual(lateReminderState.get('cleanup_eligible_at'), new Date(deadline).toISOString(), 'gateway acceptance extends grace');
+  retention.confirmReminderDelivery(dao, message, accepted + retention.DAY_MS);
+  assertEqual(lateReminderState.get('reminder_sent_at'), new Date(accepted).toISOString(), 'repeat confirmation preserves original acceptance');
+  retention.runDueCleanup(deadline - 1, 100);
+  assert(deleted.indexOf('user:late-reminder') === -1, 'full grace period precedes deletion');
+  retention.runDueCleanup(deadline, 100);
+  assert(deleted.indexOf('user:late-reminder') !== -1, 'confirmed delivery plus fifteen days permits deletion');
 
   var hook = read('pb_hooks/account_retention.pb.js');
   assert(hook.indexOf('ACCOUNT_RETENTION_REMINDER_ENABLED') !== -1, 'reminder schedule has an environment gate');
