@@ -42,6 +42,7 @@ export function useMailCenter() {
       const data = await mailService.getMailOverview();
       setOverview(data);
     } catch (err: unknown) {
+      setOverview(null);
       if (notifyStepUpExpired(err)) { setError('管理会话已过期，请重新验证动态口令'); return; }
       setError(describePbError(err, errorCode(err) || '无法读取邮件概览'));
     } finally {
