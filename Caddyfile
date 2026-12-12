@@ -6,13 +6,24 @@
         # 自动回退 XFF → RemoteAddr。注意 Caddy 仅在 immediate peer 属于 trusted_proxies
         # 时才采信这些头，雷池/OpenResty 回源地址必须在 $OPENRESTY_TRUSTED_PROXY 内。
         #
-        # 2026-11-08 Task 3：Caddy 到 PocketBase 的所有反向代理都写 header_up
+        # 2026-11-08 Task 3：Caddy 到 PocketBase 的所有反向代理都经 (pb_proxy_headers) 写
         # Ali-Real-Client-Ip {client_ip}；PB 侧只在 TCP peer 命中 PB_TRUSTED_PROXY_IPS
-        # 时才采信该头（见 pb_hooks/lib/client_ip.js）。生产必须在 .env 显式设置
-        # PB_TRUSTED_PROXY_IPS 为 Caddy 容器网 CIDR（如 172.18.0.0/16），否则 PB 只看到
-        # Caddy 的容器 IP：安全但所有客户端共用一个 per-IP 限流桶。
+        # 时才采信该头（见 pb_hooks/lib/client_ip.js）。
         client_ip_headers Ali-Real-Client-Ip X-Forwarded-For X-Real-IP
     }
+}
+
+# 统一 PocketBase 反代头策略：传递可信客户端 IP，并剥离客户端可伪造的地理头
+# （地理归属改由 GeoLite2 内网解析提供，禁止上游采信外部地理头）。
+(pb_proxy_headers) {
+    header_up Ali-Real-Client-Ip {client_ip}
+    header_up X-Real-IP {client_ip}
+    header_up X-Forwarded-For {client_ip}
+    header_up X-Forwarded-Proto {scheme}
+    header_up -Ali-Ip-Country
+    header_up -Ali-Geo-Country
+    header_up -Ali-Geo-Region
+    header_up -Ali-Geo-City
 }
 # 图片专用域名（ESA 图片优化加速域）：仅放行 PocketBase 文件下载，
 # 其余路径一律 404，避免整站与 PB API 在第二域名上镜像暴露（SEO 重复/攻击面）。
@@ -32,20 +43,7 @@ http://img.hlydwz.com {
     handle /api/files/* {
         header X-Robots-Tag "noindex, nofollow, noarchive"
         reverse_proxy pocketbase:8090 {
-            # 2026-11-08 Task 3：只有该头与 PB 侧 PB_TRUSTED_PROXY_IPS 同时配置才生效；
-            # 客户端自带同名头在可信 peer 之外一律被 PB 忽略。
-            header_up Ali-Real-Client-Ip {client_ip}
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up X-Forwarded-Proto {scheme}
-            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
-            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
-            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
-            # 提供，无法在这里验证来源的地理头一律不向上游透传。
-            header_up -Ali-Ip-Country
-            header_up -Ali-Geo-Country
-            header_up -Ali-Geo-Region
-            header_up -Ali-Geo-City
+            import pb_proxy_headers
         }
     }
 
@@ -80,20 +78,7 @@ http://img.hlydwz.com {
         header Cache-Control "no-store"
         header X-Robots-Tag "noindex, nofollow, noarchive"
         reverse_proxy pocketbase:8090 {
-            # 2026-11-08 Task 3：只有该头与 PB 侧 PB_TRUSTED_PROXY_IPS 同时配置才生效；
-            # 客户端自带同名头在可信 peer 之外一律被 PB 忽略。
-            header_up Ali-Real-Client-Ip {client_ip}
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up X-Forwarded-Proto {scheme}
-            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
-            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
-            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
-            # 提供，无法在这里验证来源的地理头一律不向上游透传。
-            header_up -Ali-Ip-Country
-            header_up -Ali-Geo-Country
-            header_up -Ali-Geo-Region
-            header_up -Ali-Geo-City
+            import pb_proxy_headers
         }
     }
 }
@@ -205,7 +190,7 @@ http://img.hlydwz.com {
 
     @blocked_admin_access {
         path /_ /_/* /api/admins /api/admins/*
-        not path /_astro/* /pagefind/*
+        not path /_astro/*
     }
     handle @blocked_admin_access {
         header Cache-Control "no-store"
@@ -298,7 +283,7 @@ http://img.hlydwz.com {
     #      把 PB 文件 URL 从 file_server 返回 404（历史踩坑）；
     #    - 排除 /_astro/*：哈希产物已由上方规则接管。
     @fixed_static {
-        path /pagefind/* *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
+        path *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
         not path /sw.js /api/* /_astro/*
     }
     handle @fixed_static {
@@ -350,28 +335,6 @@ http://img.hlydwz.com {
         respond "Not Found" 404
     }
 
-    @admin_api_proxy path /api/admins /api/admins/*
-    handle @admin_api_proxy {
-        header X-Robots-Tag "noindex, nofollow, noarchive"
-        header Cache-Control "no-store"
-        reverse_proxy pocketbase:8090 {
-            # 2026-11-08 Task 3：只有该头与 PB 侧 PB_TRUSTED_PROXY_IPS 同时配置才生效；
-            # 客户端自带同名头在可信 peer 之外一律被 PB 忽略。
-            header_up Ali-Real-Client-Ip {client_ip}
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up X-Forwarded-Proto {scheme}
-            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
-            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
-            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
-            # 提供，无法在这里验证来源的地理头一律不向上游透传。
-            header_up -Ali-Ip-Country
-            header_up -Ali-Geo-Country
-            header_up -Ali-Geo-Region
-            header_up -Ali-Geo-City
-        }
-    }
-
     # 文件下载（图片）从 /api/* 的 no-store 中豁免：PB 文件响应自带
     # Cache-Control: max-age=2592000（apis/filesystem Serve），应保留给浏览器与
     # ESA 边缘缓存。文件 URL 含随机文件名、内容不可变；删除文件后旧 URL 即 404。
@@ -381,20 +344,7 @@ http://img.hlydwz.com {
         header Content-Security-Policy "default-src 'none'; sandbox"
         header X-Content-Type-Options "nosniff"
         reverse_proxy pocketbase:8090 {
-            # 2026-11-08 Task 3：只有该头与 PB 侧 PB_TRUSTED_PROXY_IPS 同时配置才生效；
-            # 客户端自带同名头在可信 peer 之外一律被 PB 忽略。
-            header_up Ali-Real-Client-Ip {client_ip}
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up X-Forwarded-Proto {scheme}
-            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
-            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
-            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
-            # 提供，无法在这里验证来源的地理头一律不向上游透传。
-            header_up -Ali-Ip-Country
-            header_up -Ali-Geo-Country
-            header_up -Ali-Geo-Region
-            header_up -Ali-Geo-City
+            import pb_proxy_headers
         }
     }
 
@@ -412,20 +362,7 @@ http://img.hlydwz.com {
         }
 
         reverse_proxy pocketbase:8090 {
-            # 2026-11-08 Task 3：只有该头与 PB 侧 PB_TRUSTED_PROXY_IPS 同时配置才生效；
-            # 客户端自带同名头在可信 peer 之外一律被 PB 忽略。
-            header_up Ali-Real-Client-Ip {client_ip}
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up X-Forwarded-Proto {scheme}
-            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
-            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
-            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
-            # 提供，无法在这里验证来源的地理头一律不向上游透传。
-            header_up -Ali-Ip-Country
-            header_up -Ali-Geo-Country
-            header_up -Ali-Geo-Region
-            header_up -Ali-Geo-City
+            import pb_proxy_headers
 
             # 2026-11-29 #50 修复：使用 header_down 覆盖（而非前置 header 追加）上游
             # Cache-Control，避免 /api/post-engagement 等路由下发两条冲突的 Cache-Control。
@@ -434,33 +371,6 @@ http://img.hlydwz.com {
             header_down Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
             header_down Access-Control-Allow-Headers "Content-Type, Authorization, X-Admin-Step-Up, X-Admin-Session, X-Browser-Fingerprint, X-Admin-Recovery-Code"
             header_down Access-Control-Max-Age "86400"
-        }
-    }
-
-    @pb_admin {
-        path /_ /_/*
-        not path /_astro/*
-    }
-    handle @pb_admin {
-        header X-Robots-Tag "noindex, nofollow, noarchive"
-        # 2026-09-18：ESA 曾把伪造 XFF 拿到的 PB 后台 HTML 缓存 30 天并全网分发，
-        # 管理界面响应必须禁止一切缓存
-        header Cache-Control "no-store"
-        reverse_proxy pocketbase:8090 {
-            # 2026-11-08 Task 3：只有该头与 PB 侧 PB_TRUSTED_PROXY_IPS 同时配置才生效；
-            # 客户端自带同名头在可信 peer 之外一律被 PB 忽略。
-            header_up Ali-Real-Client-Ip {client_ip}
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up X-Forwarded-Proto {scheme}
-            # 2026-11-26 Task 2：PB 只把 Caddy 当作可信 peer（PB_TRUSTED_PROXY_IPS），
-            # 因此 Caddy 必须删除客户端可伪造的地理头；否则伪造值会被 PB 当成
-            # ESA 权威值“洗白”。地理改由 GeoLite2 内网解析（stats_geo 通道 B）
-            # 提供，无法在这里验证来源的地理头一律不向上游透传。
-            header_up -Ali-Ip-Country
-            header_up -Ali-Geo-Country
-            header_up -Ali-Geo-Region
-            header_up -Ali-Geo-City
         }
     }
 
