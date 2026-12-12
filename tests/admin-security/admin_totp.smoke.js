@@ -1,5 +1,5 @@
 // 冒烟测试：在 Node.js 中验证 admin_totp.js 的纯 JS 实现（不依赖 $security / $os）
-// 运行：node pb_hooks/lib/admin_totp.smoke.js
+// 运行：node tests/admin-security/admin_totp.smoke.js
 
 const crypto = require('crypto');
 

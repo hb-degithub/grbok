@@ -55,7 +55,7 @@
     # 因为 client_ip 头可伪造、remote_ip 恒为 docker 网关，唯一不可伪造判据是入口端口。
     @blocked_admin_access {
         path /admin* /_/* /api/admins/* /api/blog-admin/*
-        not path /_astro/* /pagefind/*
+        not path /_astro/*
         not client_ip {$ADMIN_IP}
     }
     # 必须用 handle 包裹：裸 respond 在 Caddy 2.8 的指令排序中位于所有 handle 之后，
@@ -153,7 +153,7 @@
     }
 
     @fixed_static {
-        path /pagefind/* *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
+        path *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
         # 后缀通配（*.jpg 等）会盖过 handle /api/files/* 的路径特异性，
         # 导致 PB 文件 URL（/api/files/media_assets/...）被 file_server 拦截返回 404。
         # 生产 Caddyfile 早有该排除，本地此前缺失（2026-10-16 实验台实测 404）。
