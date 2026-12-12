@@ -136,34 +136,16 @@ else
     bad "astro/public/robots.txt should disallow /admin/, /login/, /api/, and /_/ ."
 fi
 
-if grep -Fq "'/admin/'" astro/astro.config.mjs && grep -Fq "'/login/'" astro/astro.config.mjs; then
-    ok "Astro sitemap excludes admin and login routes"
+if [ -f "astro/src/pages/sitemap-pages.xml.ts" ] && ! grep -Fq "'/admin" astro/src/pages/sitemap-pages.xml.ts && ! grep -Fq "'/login" astro/src/pages/sitemap-pages.xml.ts; then
+    ok "Dynamic sitemap excludes admin and login routes"
 else
-    bad "Astro sitemap must exclude /admin/* and /login/."
+    bad "Dynamic sitemap (astro/src/pages/sitemap-pages.xml.ts) must exclude /admin/* and /login/."
 fi
 
-if [ ! -f "docs/openresty-login-rate-limit.conf" ]; then
-    bad "Missing docs/openresty-login-rate-limit.conf"
+if command -v node >/dev/null 2>&1 && node --test tests/engineering/ops-config-gate.test.mjs >/dev/null 2>&1; then
+    ok "Cross-platform ops-config-gate assertions passed (Caddy/IP/Auth/Mail/TOTP boundaries)"
 else
-    for path in \
-        "/api/collections/users/auth-with-password" \
-        "/api/admins/auth-with-password" \
-        "/api/collections/users/request-otp" \
-        "/api/collections/users/auth-with-otp" \
-        "/api/collections/users/records" \
-        "/api/collections/users/request-password-reset" \
-        "/api/collections/users/confirm-password-reset" \
-        "/api/collections/users/request-verification" \
-        "/api/collections/users/confirm-verification" \
-        "/api/collections/users/request-email-change" \
-        "/api/collections/users/confirm-email-change" \
-        "/api/collections/comments/records"; do
-        if ! grep -Fq "$path" docs/openresty-login-rate-limit.conf; then
-            bad "OpenResty login rate-limit config does not cover $path"
-        fi
-    done
-    ok "OpenResty auth rate-limit config covers login, OTP, registration, email actions, and comments"
-    note "Before public production traffic, include docs/openresty-login-rate-limit.conf in the external OpenResty/1Panel site config."
+    bad "ops-config-gate assertions failed; run: node --test tests/engineering/ops-config-gate.test.mjs"
 fi
 
 if [ -f "docs/apply_security_rules.pb.js" ]; then

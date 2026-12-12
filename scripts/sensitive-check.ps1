@@ -10,22 +10,15 @@ $alwaysFiles = @(
     'docker-compose.local.yml',
     'admin-auth/src/config.mjs',
     'admin-auth/src/server.mjs',
-    'admin-auth/src/session-policy.mjs',
-    'admin-auth/src/step-up-policy.mjs',
-    'admin-auth/src/webauthn-service.mjs',
-    'pb_hooks/admin_webauthn.pb.js',
     'pb_hooks/admin_security.pb.js',
     'pb_hooks/security_policy_admin.pb.js',
     'pb_hooks/lib/mail_archive.js',
     'pb_hooks/lib/mail_logs.js',
-    'scripts/check-mail-config.ps1',
-    'scripts/check-mail-security-env.ps1',
-    'scripts/check-mail-archive-config.ps1',
+    'tests/engineering/ops-config-gate.test.mjs',
     'scripts/mail-archive.py',
     'scripts/run-mail-archive-1panel.sh',
     'scripts/verify-mail-archive-restore.py',
     'scripts/sensitive-check.ps1',
-    'scripts/pre-deploy-check.ps1',
     'docs/operations/mail-archive-1panel.md'
 )
 
