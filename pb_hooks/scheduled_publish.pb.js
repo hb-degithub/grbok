@@ -277,6 +277,20 @@
             + ' skipped=' + summary.skipped
             + ' failed=' + summary.failed,
           );
+          try {
+            var dao = $app.dao();
+            var slugs = [];
+            for (var p = 0; p < summary.published.length; p++) {
+              try {
+                var rec = dao.findRecordById('posts', summary.published[p]);
+                var slug = String(rec.getString('slug') || rec.id || '').trim();
+                if (slug) slugs.push(slug);
+              } catch (_) {}
+            }
+            require(__hooks + '/lib/cache_auto_purge.js').purgePosts(slugs, {
+              source: 'auto:scheduled_publish',
+            });
+          } catch (_) {}
         }
       } catch (err) {
         console.error(
