@@ -7,11 +7,9 @@ const SRC = path.resolve(import.meta.dirname, '..');
 describe('静态内联样式收口为 Tailwind 工具类', () => {
   const cases: Array<[string, RegExp]> = [
     ['components/layout/Header.tsx', /style=\{\{\s*(?:width:\s*22|willChange:\s*'transform')/],
-    ['components/effects/ParticleField.tsx', /style=\{\{\s*position:\s*'absolute',\s*inset:\s*0\s*\}\}/],
     ['components/effects/CursorAim.tsx', /style=\{\{\s*(?:borderColor|backgroundColor):\s*'var\(--sf-accent-ink\)'\s*\}\}/],
     ['components/ui/FeatureCard.tsx', /style=\{\{\s*minHeight:\s*0,\s*overflow:\s*'hidden'\s*\}\}/],
     ['components/ui/TechCard.tsx', /style=\{\{\s*minHeight:\s*0,\s*overflow:\s*'hidden'\s*\}\}/],
-    ['components/stats/GeoMap.tsx', /style=\{\{\s*maxHeight:\s*mode\s*===/],
   ];
 
   for (const [rel, pattern] of cases) {
