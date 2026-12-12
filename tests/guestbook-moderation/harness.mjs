@@ -21,92 +21,47 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { mkdir, mkdtemp, open, readFile, rm, writeFile, cp, access } from 'node:fs/promises';
-import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PB_VERSION = '0.22.48';
+import {
+  PB_VERSION,
+  REPO_ROOT,
+  log,
+  sleep,
+  getFreePort,
+  candidatePbBinaries,
+  resolvePbBinary,
+  pbVersion,
+  httpRequest,
+  readTail,
+  stopChild,
+} from '../_shared/pb-harness.mjs';
+export {
+  PB_VERSION,
+  REPO_ROOT,
+  log,
+  getFreePort,
+  candidatePbBinaries,
+  resolvePbBinary,
+  pbVersion,
+};
+
 export const ACCOUNT_PASSWORD = 'Test12345!';
 export const NATIVE_ADMIN = { email: 'b9-native-admin@example.local', password: 'NativeTest12345!' };
 export const READER = { email: 'b9-reader@example.local', name: 'B9 Reader', role: 'reader', level: 1 };
 export const SUPER_ADMIN = { email: 'b9-super-admin@example.local', name: 'B9 Super Admin', role: 'super_admin', level: 5 };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const REPO_ROOT = path.resolve(HERE, '..', '..');
 export const FIXTURES = [
   {
     source: path.join(HERE, 'fixtures', 'guestbook_moderation_fixture.pb.js'),
     target: 'zz_guestbook_moderation_fixture.pb.js',
   },
 ];
-
-export function log(message) {
-  process.stdout.write(message + '\n');
-}
-
-export function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      const port = address && typeof address === 'object' ? address.port : 0;
-      server.close(() => (port ? resolve(port) : reject(new Error('failed to allocate a loopback port'))));
-    });
-  });
-}
-
-export function candidatePbBinaries(explicit) {
-  return [
-    typeof explicit === 'string' ? explicit : '',
-    typeof process.env.PB_BINARY === 'string' ? process.env.PB_BINARY : '',
-    '/tmp/o2-verify-tools/pb/pocketbase',
-    path.join(REPO_ROOT, 'tmp', `pocketbase-v${PB_VERSION}`, process.platform === 'win32' ? 'pocketbase.exe' : 'pocketbase'),
-    path.join(REPO_ROOT, 'tmp', 'pocketbase', process.platform === 'win32' ? 'pocketbase.exe' : 'pocketbase'),
-  ].filter(Boolean);
-}
-
-async function isExecutable(candidate) {
-  try {
-    await access(candidate, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function resolvePbBinary(explicit) {
-  if (typeof explicit === 'string' && explicit.length > 0) {
-    const resolved = path.resolve(explicit);
-    if (!(await isExecutable(resolved))) throw new Error(`PocketBase binary is not executable: ${resolved}`);
-    return resolved;
-  }
-  for (const candidate of candidatePbBinaries('')) {
-    if (!path.isAbsolute(candidate)) continue;
-    if (await isExecutable(candidate)) return candidate;
-  }
-  const probe = spawnSync('pocketbase', ['--version'], { encoding: 'utf8', timeout: 10000 });
-  if (probe.status === 0) {
-    const which = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['pocketbase'], { encoding: 'utf8' });
-    const found = String(which.stdout || '').split(/\r?\n/).map((value) => value.trim()).find(Boolean);
-    if (found) return found;
-  }
-  throw new Error(
-    `PocketBase ${PB_VERSION} binary not found. Pass --pb <path> or set PB_BINARY. `
-    + `Tried: ${candidatePbBinaries('').join(', ')}, and "pocketbase" on PATH.`,
-  );
-}
-
-export function pbVersion(bin) {
-  const result = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 15000 });
-  const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
-  if (result.status !== 0) throw new Error(`"${bin} --version" exited ${result.status}: ${output}`);
-  return output;
-}
 
 function baseEnv(port, aiPort) {
   return {
@@ -137,49 +92,6 @@ function baseEnv(port, aiPort) {
     TZ: 'Asia/Shanghai',
     PB_TRUSTED_PROXY_IPS: '127.0.0.1,::1',
   };
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function httpRequest(base, method, urlPath, { body, token, headers = {}, timeoutMs = 20000 } = {}) {
-  const requestHeaders = { ...headers };
-  if (body !== undefined) requestHeaders['content-type'] = 'application/json';
-  if (token) requestHeaders.authorization = token;
-  const response = await fetch(base + urlPath, {
-    method,
-    headers: requestHeaders,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const text = await response.text();
-  let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = null;
-  }
-  return { status: response.status, json, text };
-}
-
-async function readTail(logFile, maxLines = 200) {
-  try {
-    const text = await readFile(logFile, 'utf8');
-    return text.split(/\r?\n/).slice(-maxLines).join('\n');
-  } catch {
-    return '(no pocketbase log)';
-  }
-}
-
-async function stopChild(child) {
-  if (!child || child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  let deadline = Date.now() + 10000;
-  while (Date.now() < deadline && child.exitCode === null) await sleep(100);
-  if (child.exitCode === null) {
-    child.kill('SIGKILL');
-    deadline = Date.now() + 5000;
-    while (Date.now() < deadline && child.exitCode === null) await sleep(100);
-  }
 }
 
 async function startInstance({ bin, root, port, hooksDir, migrationsDir, logFile, label, aiPort }) {
