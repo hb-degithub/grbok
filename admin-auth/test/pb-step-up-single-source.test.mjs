@@ -6,7 +6,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
-const HASH_SECRET = '0123456789abcdef'.repeat(3);
+const HASH_SECRET = 'test-step-up-hash-secret-00000000000000000000000';
 
 function loadAdminStepUp({ storedRecords = [], clientIpValue = '203.0.113.42', hashSecret = HASH_SECRET, ttl = '900' } = {}) {
   const source = fs.readFileSync(path.join(ROOT, 'pb_hooks/lib/admin_step_up.js'), 'utf8');
