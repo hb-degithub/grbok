@@ -142,6 +142,7 @@ services:
       - ADMIN_AUTH_INTERNAL_URL=http://admin-auth:8787
       - ADMIN_AUTH_INTERNAL_SECRET=${ADMIN_AUTH_INTERNAL_SECRET}
       - ADMIN_AUTH_HASH_SECRET=${ADMIN_AUTH_HASH_SECRET}
+      - ADMIN_AUTH_SESSION_TTL_SECONDS=${ADMIN_AUTH_SESSION_TTL_SECONDS:-900}
       - ADMIN_IP=${ADMIN_IP}
       # 2026-11-08 Task 3：可信反代来源（逗号分隔 IP/CIDR）。只有 TCP peer 命中该列表时，
       # pb_hooks/lib/client_ip.js 才采信 Caddy 写入的 Ali-Real-Client-Ip；否则一律用
