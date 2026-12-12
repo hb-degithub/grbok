@@ -5,7 +5,7 @@ var FIELD_SET = {};
 for (var f = 0; f < FIELDS.length; f++) FIELD_SET[FIELDS[f]] = true;
 var CATEGORIES = {
   account_verification: true, account_password_reset: true, account_email_change: true,
-  reader_otp: true, comment_new: true, comment_approved: true, comment_reply: true,
+  reader_otp: true, comment_new: true, comment_approved: true, comment_reply: true, comment_report: true,
   admin_test: true, ops_alert: true, account_retention_notice: true,
   // 评论编辑/删除验证码邮件（mail_outbox 的 comment_verification 类别）
   comment_verification: true,

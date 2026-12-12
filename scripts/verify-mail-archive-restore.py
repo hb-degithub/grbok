@@ -17,7 +17,7 @@ ARCHIVE_KEYS = {
     "schema_version", "event_id", "created_at", "category", "source_kind",
     "result", "duration_ms", "attempt", "error_class",
 }
-CATEGORIES = {"account_verification", "account_password_reset", "account_email_change", "reader_otp", "comment_new", "comment_approved", "comment_reply", "admin_test", "ops_alert", "account_retention_notice"}
+CATEGORIES = {"account_verification", "account_password_reset", "account_email_change", "reader_otp", "comment_new", "comment_approved", "comment_reply", "comment_report", "comment_verification", "admin_test", "ops_alert", "account_retention_notice"}
 SOURCE_KINDS = {"account", "reader", "comment", "admin", "operations", "retention", "registration"}
 RESULTS = {"sent", "failed"}
 ERROR_CLASSES = {"NONE", "MAIL_NOT_CONFIGURED", "SMTP_AUTH", "SMTP_CONNECTION", "SMTP_TIMEOUT", "RECIPIENT_TEMPORARY", "RECIPIENT_PERMANENT", "PAYLOAD_INVALID", "RATE_LIMITED", "INTERNAL_ERROR", "GATEWAY_UNAVAILABLE", "OUTBOX_UNAVAILABLE"}

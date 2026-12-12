@@ -57,7 +57,7 @@ function assertClippedExcerpt(variables, original) {
 function assertInboxReply(message, { parentEmail, childContent, excerpt }) {
   const body = message && message.body ? message.body : {};
   assert.equal(String(body.to || '').toLowerCase(), String(parentEmail).toLowerCase(), 'inbox recipient mismatch');
-  assert.equal(body.category, 'comment_reply_notification', `inbox category is ${JSON.stringify(body.category)}`);
+  assert.equal(body.category, 'comment_reply', `inbox category is ${JSON.stringify(body.category)}`);
   assert.ok(String(body.subject || '').indexOf('评论回复') !== -1, `inbox subject is ${JSON.stringify(body.subject)}`);
   assert.ok(String(body.html || '').indexOf(childContent) !== -1, 'rendered HTML must contain the child comment content');
   assert.ok(String(body.text || '').indexOf(childContent) !== -1, 'rendered text must contain the child comment content');

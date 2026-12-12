@@ -103,7 +103,7 @@ onRecordAfterCreateRequest((e) => {
 
     // 查找文章标题
     var postTitle = '(未知文章)';
-    var postUrl = '';
+    var postUrl = '未提供';
     if (postId) {
       try {
         var post = $app.dao().findRecordById('posts', postId);
@@ -115,30 +115,32 @@ onRecordAfterCreateRequest((e) => {
 
     // 查找所有管理员邮箱
     var admins = $app.dao().findRecordsByFilter('users', 'role = "admin" || role = "super_admin"', '', 10, 0);
-    var adminEmails = [];
+    var recipients = [];
     for (var i = 0; i < admins.length; i++) {
       var email = String(admins[i].getString('email') || '').trim().toLowerCase();
-      if (email) adminEmails.push(email);
+      if (email) recipients.push({ id: admins[i].id, email: email });
     }
 
-    if (adminEmails.length === 0) return;
+    if (recipients.length === 0) return;
 
     // 发送通知邮件给所有管理员
+    var mailOutbox = require(__hooks + '/lib/mail_outbox.js');
+    var safeVariables = {
+      commenter: mailOutbox.clipText(String(commentAuthor || '').trim() || '未知', mailOutbox.QUEUE_FIELD_MAX),
+      content: mailOutbox.clipText(String(commentContent || '').trim() || '(空)', 2000),
+      reportReason: mailOutbox.clipText(String(reason || '').trim() || '(未填写)', mailOutbox.QUEUE_FIELD_MAX),
+      reporterIp: mailOutbox.clipText(String(reporterIp || '').trim() || 'unknown', mailOutbox.QUEUE_FIELD_MAX),
+      postTitle: mailOutbox.clipText(String(postTitle || '').trim() || '(未知文章)', mailOutbox.QUEUE_FIELD_MAX),
+      postUrl: mailOutbox.clipText(String(postUrl || '').trim() || '未提供', mailOutbox.QUEUE_FIELD_MAX),
+    };
     $app.dao().runInTransaction(function (txDao) {
-      for (var i = 0; i < adminEmails.length; i++) {
-        require(__hooks + '/lib/mail_outbox.js').enqueue(txDao, {
-          dedupeKey: 'comment_report:' + record.id + ':admin:' + adminEmails[i],
+      for (var i = 0; i < recipients.length; i++) {
+        mailOutbox.enqueue(txDao, {
+          dedupeKey: 'comment_report:' + record.id + ':admin:' + recipients[i].id,
           category: 'comment_report_notification',
-          recipient: adminEmails[i],
+          recipient: recipients[i].email,
           templateKey: 'comment_report',
-          variables: {
-            commentAuthor: commentAuthor,
-            commentContent: commentContent,
-            reportReason: reason,
-            reporterIp: reporterIp,
-            postTitle: postTitle,
-            postUrl: postUrl,
-          },
+          variables: safeVariables,
         });
       }
     });

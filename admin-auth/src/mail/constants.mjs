@@ -6,6 +6,7 @@ export const MAIL_CATEGORIES = Object.freeze([
   'comment_new',
   'comment_approved',
   'comment_reply',
+  'comment_report',
   'comment_notification',
   // 评论编辑/删除的一次性验证码（PB 侧 comment_verification.js 入队时使用该类目）
   'comment_verification',
