@@ -5,10 +5,10 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 
-test('F42/L3: Caddyfile 封堵双重编码 /%255fimage 绕过，Astro 配置显式禁用 Sharp ImageService', () => {
+test('F42/L3: Caddyfile 封堵双重及多重编码 /_image 绕过，Astro 配置显式禁用 Sharp ImageService', () => {
   const caddy = fs.readFileSync(path.join(ROOT, 'Caddyfile'), 'utf8');
-  assert.match(caddy, /@blocked_image_endpoint/);
-  assert.match(caddy, /%5f|%25/i);
+  assert.match(caddy, /@residual_escape_root\s*\{[\s\S]*?path_regexp\s+\(\?i\)\^\/\[\^\/\]\*%\[0-9a-f\]\{2\}/);
+  assert.match(caddy, /handle\s+\/_image\*\s*\{[\s\S]*?Cache-Control\s+"no-store"[\s\S]*?respond\s+"Not Found"\s+404/);
 
   const astroCfg = fs.readFileSync(path.join(ROOT, 'astro/astro.config.mjs'), 'utf8');
   assert.match(astroCfg, /passthroughImageService/);

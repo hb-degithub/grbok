@@ -24,7 +24,6 @@ self.addEventListener('activate', e => {
 
 function isStaticAsset(url) {
   return url.pathname.startsWith('/_astro/') ||
-         url.pathname.startsWith('/pagefind/') ||
          STATIC_EXT.test(url.pathname);
 }
 

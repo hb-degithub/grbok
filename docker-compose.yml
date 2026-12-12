@@ -16,10 +16,6 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     environment:
-      # /_ 与 /api/admins 公网默认全封（Caddyfile 仅放行回环 127.0.0.1 = SSH 隧道，
-      # 以及此处显式配置的 ADMIN_IP）。默认 192.0.2.1 为保留测试地址（永不匹配），
-      # 切勿改回 0.0.0.0/0 —— 那会重新把 PB 管理后台暴露到公网。
-      - ADMIN_IP=${ADMIN_IP:-192.0.2.1}
       - OPENRESTY_TRUSTED_PROXY=${OPENRESTY_TRUSTED_PROXY}
     networks:
       - blog_network
@@ -146,6 +142,7 @@ services:
       - ADMIN_AUTH_INTERNAL_URL=http://admin-auth:8787
       - ADMIN_AUTH_INTERNAL_SECRET=${ADMIN_AUTH_INTERNAL_SECRET}
       - ADMIN_AUTH_HASH_SECRET=${ADMIN_AUTH_HASH_SECRET}
+      - ADMIN_AUTH_SESSION_TTL_SECONDS=${ADMIN_AUTH_SESSION_TTL_SECONDS:-900}
       - ADMIN_IP=${ADMIN_IP}
       # 2026-11-08 Task 3：可信反代来源（逗号分隔 IP/CIDR）。只有 TCP peer 命中该列表时，
       # pb_hooks/lib/client_ip.js 才采信 Caddy 写入的 Ali-Real-Client-Ip；否则一律用

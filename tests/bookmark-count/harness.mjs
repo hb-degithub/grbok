@@ -11,195 +11,45 @@
 // 直接 `node --test tests/bookmark-count/` 时按内置候选路径解析。
 
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { createServer as createTcpServer } from 'node:net';
 import { mkdir, mkdtemp, open, readFile, rm, cp, access, writeFile } from 'node:fs/promises';
-import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PB_VERSION = '0.22.48';
+import {
+  PB_VERSION,
+  REPO_ROOT,
+  log,
+  sleep,
+  getFreePort,
+  candidatePbBinaries,
+  resolvePbBinary,
+  pbVersion,
+  errorCodeOf,
+  buildBasePbEnv,
+  httpRequest,
+  readTail,
+  stopChild,
+  startPbInstance,
+} from '../_shared/pb-harness.mjs';
+export {
+  PB_VERSION,
+  REPO_ROOT,
+  log,
+  getFreePort,
+  candidatePbBinaries,
+  resolvePbBinary,
+  pbVersion,
+  errorCodeOf,
+};
+
+const startInstance = startPbInstance;
+
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const REPO_ROOT = path.resolve(HERE, '..', '..');
 const FIXTURE = {
   source: path.join(HERE, 'fixtures', 'bookmark_count_fixture.pb.js'),
   target: 'zz_bookmark_count_fixture.pb.js',
 };
-
-export function log(message) {
-  process.stdout.write(message + '\n');
-}
-
-export function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const server = createTcpServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      const port = address && typeof address === 'object' ? address.port : 0;
-      server.close(() => (port ? resolve(port) : reject(new Error('failed to allocate a loopback port'))));
-    });
-  });
-}
-
-export function candidatePbBinaries(explicit) {
-  return [
-    typeof explicit === 'string' ? explicit : '',
-    typeof process.env.PB_BINARY === 'string' ? process.env.PB_BINARY : '',
-    '/tmp/o2-verify-tools/pb/pocketbase',
-    path.join(REPO_ROOT, 'tmp', `pocketbase-v${PB_VERSION}`, process.platform === 'win32' ? 'pocketbase.exe' : 'pocketbase'),
-    path.join(REPO_ROOT, 'tmp', 'pocketbase', process.platform === 'win32' ? 'pocketbase.exe' : 'pocketbase'),
-  ].filter(Boolean);
-}
-
-async function isExecutable(candidate) {
-  try {
-    await access(candidate, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function resolvePbBinary(explicit) {
-  if (typeof explicit === 'string' && explicit.length > 0) {
-    const resolved = path.resolve(explicit);
-    if (!(await isExecutable(resolved))) throw new Error(`PocketBase binary is not executable: ${resolved}`);
-    return resolved;
-  }
-  for (const candidate of candidatePbBinaries('')) {
-    if (!path.isAbsolute(candidate)) continue;
-    if (await isExecutable(candidate)) return candidate;
-  }
-  const probe = spawnSync('pocketbase', ['--version'], { encoding: 'utf8', timeout: 10000 });
-  if (probe.status === 0) {
-    const which = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['pocketbase'], { encoding: 'utf8' });
-    const found = String(which.stdout || '').split(/\r?\n/).map((value) => value.trim()).find(Boolean);
-    if (found) return found;
-  }
-  throw new Error(
-    `PocketBase ${PB_VERSION} binary not found. Pass --pb <path> or set PB_BINARY. `
-      + `Tried: ${candidatePbBinaries('').join(', ')}, and "pocketbase" on PATH.`,
-  );
-}
-
-export function pbVersion(bin) {
-  const result = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 15000 });
-  const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
-  if (result.status !== 0) throw new Error(`"${bin} --version" exited ${result.status}: ${output}`);
-  return output;
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function baseEnv(port) {
-  return {
-    ...process.env,
-    // 仅本地测试 secret；永远不匹配生产。
-    PB_ENCRYPTION_KEY: '0'.repeat(64),
-    MAIL_HASH_SECRET: 'local-test-mail-hash-secret-000000000000',
-    MAIL_INTERNAL_SECRET: 'local-test-mail-internal-secret-000000',
-    MAIL_ARCHIVE_HMAC_SECRET: 'local-test-mail-archive-secret-0000000',
-    ADMIN_AUTH_INTERNAL_SECRET: 'local-test-admin-internal-secret-000000',
-    ADMIN_AUTH_RP_ID: 'localhost',
-    ADMIN_AUTH_ORIGIN: `http://127.0.0.1:${port}`,
-    // 出口全部关闭：本任务不涉及邮件、AI、归档投递。
-    MAIL_GATEWAY_ENABLED: 'false',
-    MAIL_ACCOUNT_ENABLED: 'false',
-    MAIL_OTP_ENABLED: 'false',
-    MAIL_ARCHIVE_API_ENABLED: 'false',
-    AI_ALLOWED_ORIGINS: 'http://127.0.0.1:9',
-    AI_API_KEY: '',
-    AI_BASE_URL: '',
-    AI_MODEL: '',
-    PUBLIC_SITE_URL: `http://127.0.0.1:${port}`,
-    PUBLIC_POCKETBASE_URL: `http://127.0.0.1:${port}`,
-    BLOG_AUTH_LOOPBACK_BASE: `http://127.0.0.1:${port}`,
-    TZ: 'Asia/Shanghai',
-    PB_TRUSTED_PROXY_IPS: '127.0.0.1,::1',
-  };
-}
-
-async function httpRequest(base, method, urlPath, { body, token, timeoutMs = 30000 } = {}) {
-  const headers = {};
-  if (body !== undefined) headers['content-type'] = 'application/json';
-  if (token) headers.authorization = String(token);
-  const response = await fetch(base + urlPath, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const text = await response.text();
-  let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = null;
-  }
-  return { status: response.status, json, text };
-}
-
-async function readTail(logFile, maxLines = 200) {
-  try {
-    const text = await readFile(logFile, 'utf8');
-    return text.split(/\r?\n/).slice(-maxLines).join('\n');
-  } catch {
-    return '(no pocketbase log)';
-  }
-}
-
-async function stopChild(child) {
-  if (!child || child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  let deadline = Date.now() + 10000;
-  while (Date.now() < deadline && child.exitCode === null) await sleep(100);
-  if (child.exitCode === null) {
-    child.kill('SIGKILL');
-    deadline = Date.now() + 5000;
-    while (Date.now() < deadline && child.exitCode === null) await sleep(100);
-  }
-}
-
-async function startInstance({ bin, root, port, hooksDir, migrationsDir, logFile, label }) {
-  const dataDir = path.join(root, 'pb_data');
-  await mkdir(dataDir, { recursive: true });
-  const fd = await open(logFile, 'a');
-  await fd.write(
-    `\n==== start ${new Date().toISOString()} [${label}] ${bin} serve --dir=${dataDir} --http=127.0.0.1:${port}\n`,
-  );
-  const child = spawn(bin, [
-    'serve',
-    `--dir=${dataDir}`,
-    `--hooksDir=${hooksDir}`,
-    `--migrationsDir=${migrationsDir}`,
-    `--http=127.0.0.1:${port}`,
-  ], {
-    cwd: root,
-    env: baseEnv(port),
-    stdio: ['ignore', fd.fd, fd.fd],
-    windowsHide: true,
-  });
-  await fd.close();
-
-  const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 180000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`PocketBase [${label}] exited early with code ${child.exitCode}\n${await readTail(logFile)}`);
-    }
-    try {
-      const health = await httpRequest(base, 'GET', '/api/health', { timeoutMs: 1500 });
-      if (health.status === 200) return child;
-    } catch {
-      /* not ready yet */
-    }
-    await sleep(150);
-  }
-  await stopChild(child);
-  throw new Error(`PocketBase [${label}] did not become healthy within 180s\n${await readTail(logFile)}`);
-}
 
 export class BookmarkCountHarness {
   constructor({ pbBinary, keep = false, logger = log } = {}) {

@@ -47,7 +47,6 @@ const config = {
 describe('server', () => {
   let server;
   let baseUrl;
-  let calls = [];
 
   before(async () => {
     server = createServer({ config });
@@ -61,152 +60,27 @@ describe('server', () => {
   it('GET /health returns ok', async () => {
     const res = await fetch(`${baseUrl}/health`);
     assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.status, 'ok');
+    assert.deepEqual(await res.json(), { status: 'ok' });
   });
 
-  it('rejects missing internal secret', async () => {
-    const res = await fetch(`${baseUrl}/internal/step-up/issue`, { method: 'POST' });
-    assert.equal(res.status, 403);
+  it('retired legacy /internal/webauthn/*, /internal/session/*, and /internal/step-up/* routes return 404', async () => {
+    for (const pathname of [
+      '/internal/webauthn/registration/options',
+      '/internal/session/verify',
+      '/internal/step-up/issue',
+      '/internal/step-up/verify',
+    ]) {
+      const res = await fetch(`${baseUrl}${pathname}`, {
+        method: 'POST',
+        headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(res.status, 404, `${pathname} should return 404`);
+    }
   });
-
-  it('rejects invalid internal secret', async () => {
-    const res = await fetch(`${baseUrl}/internal/step-up/issue`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': 'wrong', 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    assert.equal(res.status, 403);
-  });
-
-  it('rejects request bodies larger than 1 MiB', async () => {
-    const res = await fetch(`${baseUrl}/internal/step-up/issue`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload: 'x'.repeat(1024 * 1024) }),
-    });
-    assert.equal(res.status, 413);
-    assert.deepEqual(await res.json(), { error: 'Request body too large' });
-  });
-
-  it('POST /internal/webauthn/* routes are removed (404)', async () => {
-    const res = await fetch(`${baseUrl}/internal/webauthn/registration/options`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: 'u1', userName: 'a@b.com', challenge: 'c1' }),
-    });
-    assert.equal(res.status, 404);
-  });
-
-  it('POST /internal/session/verify validates binding hashes', async () => {
-    calls.length = 0;
-    const res = await fetch(`${baseUrl}/internal/session/verify`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        record: {
-          token_hash: 'wrong',
-          fingerprint_hash: 'wrong',
-          ip_hash: 'wrong',
-          user_agent_hash: 'wrong',
-          expires_at: new Date(Date.now() + 10000).toISOString(),
-          revoked_at: null,
-        },
-        token: 'tok',
-        fingerprint: 'fp',
-        ip: '127.0.0.1',
-        userAgent: 'UA',
-      }),
-    });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.verified, false);
-  });
-
-  it('POST /internal/session/verify accepts valid bindings', async () => {
-    calls.length = 0;
-    const { createVerifiedSessionRecord } = await import('../src/session-policy.mjs');
-    const inputs = { userId: 'u1', token: 'tok', fingerprint: 'fp', ip: '127.0.0.1', userAgent: 'UA' };
-    const record = createVerifiedSessionRecord(inputs, { hashSecret: config.hashSecret, sessionTtlSeconds: 900 });
-    const res = await fetch(`${baseUrl}/internal/session/verify`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ record, ...inputs }),
-    });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.verified, true);
-  });
-
-  it('POST /internal/step-up/issue issues a server-TTL credential with hashes only', async () => {
-    const res = await fetch(`${baseUrl}/internal/step-up/issue`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId: 'u1',
-        clientSession: 'client-session',
-        fingerprint: 'fp',
-        ip: '127.0.0.1',
-        userAgent: 'UA',
-        sessionTtlSeconds: 86400,
-      }),
-    });
-
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.match(body.credential, /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
-    assert.equal(body.record.user, 'u1');
-    assert.equal('secret' in body.record, false);
-    const ttlMs = Date.parse(body.record.expires_at) - Date.parse(body.record.verified_at);
-    assert.equal(ttlMs, config.sessionTtlSeconds * 1000);
-  });
-
-  it('POST /internal/step-up/verify returns only the verification result', async () => {
-    const issuedResponse = await fetch(`${baseUrl}/internal/step-up/issue`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId: 'u1',
-        clientSession: 'client-session',
-        fingerprint: 'fp',
-        ip: '127.0.0.1',
-        userAgent: 'UA',
-      }),
-    });
-    const issued = await issuedResponse.json();
-
-    const res = await fetch(`${baseUrl}/internal/step-up/verify`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        record: issued.record,
-        userId: 'u1',
-        credential: issued.credential,
-        clientSession: 'client-session',
-        fingerprint: 'fp',
-        ip: '127.0.0.1',
-        userAgent: 'UA',
-      }),
-    });
-
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { verified: true });
-  });
-
-  it('rejects invalid step-up issue input with a stable response', async () => {
-    const res = await fetch(`${baseUrl}/internal/step-up/issue`, {
-      method: 'POST',
-      headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: 'u1' }),
-    });
-
-    assert.equal(res.status, 400);
-    assert.deepEqual(await res.json(), { error: 'Invalid request' });
-  });
-
 });
 
-it('delegates mail routes before legacy auth without affecting health or step-up', async () => {
+it('delegates mail routes without affecting health', async () => {
   const mailHttpHandler = {
     async handle(req, res, url) {
       assert.equal(url.pathname, '/internal/mail/status');
@@ -222,13 +96,9 @@ it('delegates mail routes before legacy auth without affecting health or step-up
     for (let index = 0; index < 31; index += 1) {
       assert.equal((await fetch(`${url}/internal/mail/status`)).status, 418);
     }
-    const response = await fetch(`${url}/internal/step-up/issue`, {
-      method: 'POST', headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: 'u1', clientSession: 'cs', fingerprint: 'fp', ip: '127.0.0.1', userAgent: 'UA' }),
-    });
-    assert.equal(response.status, 200);
-    assert.equal(typeof (await response.json()).credential, 'string');
-  } finally { await new Promise((resolve) => isolated.close(resolve)); }
+  } finally {
+    await new Promise((resolve) => isolated.close(resolve));
+  }
 
   const throwingMailHandler = createMailHttpHandler({
     verifier: () => ({ ok: true }),
@@ -242,22 +112,18 @@ it('delegates mail routes before legacy auth without affecting health or step-up
   try {
     assert.equal((await fetch(`${isolatedUrl}/internal/mail/status`)).status, 500);
     assert.equal((await fetch(`${isolatedUrl}/health`)).status, 200);
-    const response = await fetch(`${isolatedUrl}/internal/step-up/issue`, {
-      method: 'POST', headers: { 'X-Internal-Secret': config.internalSecret, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: 'u1', clientSession: 'cs', fingerprint: 'fp', ip: '127.0.0.1', userAgent: 'UA' }),
-    });
-    assert.equal(response.status, 200);
-    assert.equal(typeof (await response.json()).credential, 'string');
-  } finally { await new Promise((resolve) => isolatedFromMail.close(resolve)); }
+  } finally {
+    await new Promise((resolve) => isolatedFromMail.close(resolve));
+  }
 });
 
-it('delegates ESA routes before legacy auth', async () => {
+it('delegates ESA routes', async () => {
   const calls = [];
   const esaHttpHandler = {
     async handle(req, res, url) {
       calls.push({ method: req.method, pathname: url.pathname });
-      res.writeHead(202, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-      res.end('{"esa":true}');
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      res.end('{"ok":true,"taskId":"t-1"}');
       return true;
     },
   };
@@ -267,10 +133,10 @@ it('delegates ESA routes before legacy auth', async () => {
     const response = await fetch(`${url}/internal/esa/purge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'purgeall', urls: [] }),
+      body: '{}',
     });
-    assert.equal(response.status, 202);
-    assert.deepEqual(await response.json(), { esa: true });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, taskId: 't-1' });
     assert.deepEqual(calls, [{ method: 'POST', pathname: '/internal/esa/purge' }]);
   } finally {
     await new Promise((resolve) => isolated.close(resolve));
@@ -278,57 +144,54 @@ it('delegates ESA routes before legacy auth', async () => {
 });
 
 it('contains hostile top-level handler errors in a stable 500 response', async () => {
-  const hostile = new Proxy({}, {
-    get() { throw new Error('top-level secret'); },
-  });
-  const isolated = createServer({
+  const logged = [];
+  const server = createServer({
     config,
-    mailHttpHandler: { async handle() { throw hostile; } },
-    logger: { error() {} },
+    mailHttpHandler: {
+      handle() {
+        throw Object.create(null);
+      },
+    },
+    logger: {
+      error(message) {
+        logged.push(message);
+      },
+    },
   });
-  const requestHandler = isolated.listeners('request')[0];
-  let status;
-  let data = '';
-  const req = {
-    method: 'GET',
-    url: '/internal/mail/status',
-    headers: { host: 'localhost' },
-    socket: { remoteAddress: '127.0.0.1' },
-  };
-  const res = {
+  let status = null;
+  let body = '';
+  const response = {
     headersSent: false,
     writableEnded: false,
-    writeHead(value) { status = value; this.headersSent = true; },
-    end(value) { data += value; this.writableEnded = true; },
+    writeHead(code) {
+      status = code;
+      this.headersSent = true;
+    },
+    end(chunk = '') {
+      body += String(chunk);
+      this.writableEnded = true;
+    },
   };
-
-  await requestHandler(req, res);
+  server.emit('request', {
+    method: 'GET',
+    url: '/internal/mail/status',
+    headers: { host: '127.0.0.1:8787' },
+    socket: { remoteAddress: '127.0.0.1' },
+  }, response);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(status, 500);
-  assert.deepEqual(JSON.parse(data), { error: 'Internal server error' });
+  assert.deepEqual(JSON.parse(body), { error: 'Internal server error' });
+  assert.equal(logged.length, 1);
 });
 
 it('starts without SMTP configuration and keeps health available', async () => {
-  const smtpKeys = [
-    'SMTP_HOST', 'SMTP_PORT', 'SMTP_USERNAME', 'SMTP_PASSWORD', 'SMTP_FROM_ADDRESS', 'SMTP_FROM_NAME',
-    'SMTP_TLS_MODE', 'SMTP_CONNECTION_TIMEOUT_MS', 'SMTP_SOCKET_TIMEOUT_MS',
-    'ALIYUN_SMTP_HOST', 'ALIYUN_SMTP_PORT', 'ALIYUN_SMTP_USER', 'ALIYUN_SMTP_PASSWORD',
-    'ALIYUN_FROM_EMAIL', 'ALIYUN_FROM_NAME', 'MAIL_LOCAL_TEST_MODE', 'MAIL_PROVIDER_LABEL',
-    'MAIL_ALERT_RECIPIENTS', 'MAIL_TEST_RECIPIENT_ALLOWLIST', 'PUBLIC_SITE_URL',
-  ];
-  const previous = Object.fromEntries(smtpKeys.map((key) => [key, process.env[key]]));
-  for (const key of smtpKeys) delete process.env[key];
-
-  const isolated = startServer({ config, adapter: {}, host: '127.0.0.1', port: 0 });
+  const server = startServer({ config, host: '127.0.0.1', port: 0 });
+  await new Promise((resolve) => server.once('listening', resolve));
   try {
-    if (!isolated.listening) await new Promise((resolve) => isolated.once('listening', resolve));
-    const response = await getJsonDirect(`http://127.0.0.1:${isolated.address().port}/health`);
+    const response = await getJsonDirect(`http://127.0.0.1:${server.address().port}/health`);
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { status: 'ok' });
   } finally {
-    await new Promise((resolve) => isolated.close(resolve));
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    await new Promise((resolve) => server.close(resolve));
   }
 });

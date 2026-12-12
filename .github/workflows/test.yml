@@ -88,6 +88,10 @@ jobs:
           bash -n scripts/deploy-ssr.sh
           node --test scripts/tests/o1-release-path-alignment.test.mjs
 
+      # 跨平台 Ops 安全配置硬门禁（替代原 windows-latest PowerShell 5.1 门禁）
+      - name: Ops config security gate
+        run: node --test tests/engineering/ops-config-gate.test.mjs tests/engineering/o4-local-parity.test.mjs tests/offline-cache/caddy-cache-policy.test.mjs
+
       # 前端代码规范检查（eslint，项目级扁平配置 astro/eslint.config.mjs）
       - name: Lint
         run: cd astro && npm run lint

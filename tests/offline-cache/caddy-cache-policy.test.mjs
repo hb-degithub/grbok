@@ -92,7 +92,7 @@ test('生产 Caddyfile：固定路径静态资源改为可重新验证短缓存�
   const matcher = extractBlock(source, /^\s*@fixed_static\b/);
   const handle = extractBlock(source, /^\s*handle\s+@fixed_static\b/);
 
-  for (const required of ['/pagefind/*', '*.svg', '*.ico', '*.png', '*.jpg', '*.json']) {
+  for (const required of ['*.js', '*.svg', '*.ico', '*.png', '*.jpg', '*.json']) {
     assert.ok(
       matcher.includes(required),
       `@fixed_static 必须覆盖 ${required}（固定路径图标/图片/地图 JSON）`
@@ -136,7 +136,7 @@ test('Caddyfile.local：同步哈希/固定路径分层，并注明与生产差�
 
   const fixedMatcher = extractBlock(source, /^\s*@fixed_static\b/);
   const fixedHandle = extractBlock(source, /^\s*handle\s+@fixed_static\b/);
-  assert.ok(fixedMatcher.includes('/pagefind/*'), '本地 @fixed_static 必须覆盖 /pagefind/*');
+  assert.ok(fixedMatcher.includes('*.svg') && fixedMatcher.includes('*.json'), '本地 @fixed_static 必须覆盖固定路径静态资源');
   const notPath = fixedMatcher.match(/not path (.+)/);
   assert.ok(notPath, '本地 @fixed_static 必须有 not path 排除项');
   for (const excluded of ['/sw.js', '/api/*', '/_astro/*']) {

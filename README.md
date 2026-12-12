@@ -1,58 +1,52 @@
 ﻿# 胡巴的博客
 
-基于 Astro + PocketBase 的个人博客系统。
+基于 Astro 7 SSR + PocketBase 0.22.48 + Caddy 的个人技术博客与观测站系统（域名：`hlydwz.com`）。
 
 ## 技术栈
 
-- **前端框架**: Astro (SSG + React islands)
-- **后端/数据**: PocketBase (SQLite + Auth + API)
-- **Web 服务器**: Caddy (HTTPS + 反向代理)
-- **邮件通知**: msmtp
-- **安全部署**: Docker Compose
+- **前端框架**: Astro 7 (`@astrojs/node` standalone SSR) + React 19 + TailwindCSS 4（「轨道日志」明暗双主题）
+- **后端/数据**: PocketBase `0.22.48`（自建补丁镜像 `pocketbase:0.22.48-hlydwz`，SQLite + Auth + API + JSVM Hooks）
+- **内部网关**: `admin-auth`（Node.js >=22 ESM，Docker 内网 `:8787`，负责 Nodemailer SMTP 发信、MaxMind GeoLite2 查询与 ESA 缓存刷新）
+- **反向代理**: Caddy 2.8.4-alpine（公网 `:80` + 宿主机回环 `:8080` 管理隧道）
+- **边缘防护**: 阿里云 ESA + SafeLine WAF
+- **部署架构**: systemd (`blog-astro-ssr`) + Docker Compose
 
 ## 目录结构
 
-```
+```text
 个人博客/
-├── docker-compose.yml       # 生产环境 Docker 配置
-├── docker-compose.local.yml # 本地开发 Docker 配置
-├── Caddyfile                # 生产 Caddy 配置
+├── docker-compose.yml       # 生产环境 Docker 编排 (caddy / admin-auth / pocketbase)
+├── docker-compose.local.yml # 本地开发 Docker 编排
+├── Caddyfile                # 生产 Caddy 配置 (:80 公网 / :8080 管理隧道 / img 域)
 ├── Caddyfile.local          # 本地 Caddy 配置
-├── .env.local               # PocketBase/Caddy 环境变量
-├── .env.astro               # Astro 环境变量
-├── start-local.sh           # 本地启动脚本 (Linux/macOS)
-├── start-local.bat          # 本地启动脚本 (Windows)
-├── astro/                   # Astro 前端项目
-│   ├── src/                 # 源代码
-│   │   ├── components/      # React 组件 (admin, auth, comments, effects, layout, posts, search, sidebar, ui)
-│   │   ├── layouts/         # 布局 (BaseLayout, AdminLayout, AuthLayout, PostLayout)
-│   │   ├── hooks/           # 自定义 hooks (认证、设置、评论)
-│   │   ├── lib/             # 工具库 (安全清理、PocketBase 客户端)
-│   │   ├── pages/           # 页面路由
-│   │   ├── styles/          # 全局样式
-│   │   ├── types/           # 类型定义
-│   │   └── config/          # 站点配置
+├── astro/                   # Astro 7 SSR 前端项目
+│   ├── src/                 # 源码 (components / layouts / hooks / lib / pages / styles / types)
 │   └── package.json
-├── pb_hooks/                # PocketBase Hooks
-├── pb_migrations/           # PocketBase 迁移脚本
-├── docs/                    # 文档
-└── scripts/                 # 运维脚本
+├── admin-auth/              # 内部 Node 网关服务 (SMTP / GeoLite2 / ESA)
+├── pb_hooks/                # PocketBase 服务端 Hooks (.pb.js + lib/*.js)
+├── pb_migrations/           # PocketBase 数据库迁移脚本 (*.pb.js)
+├── tests/                   # 跨平台配置门禁、共享 PB 测试装置与集成测试
+├── scripts/                 # 部署 (deploy-ssr.sh)、加密备份 (backup-pb-data.sh) 与校验脚本
+└── docs/                    # 运维手册、架构与发布记录
 ```
 
 ## 本地开发
 
 ```bash
-# Windows
-start-local.bat
-
 # Linux/macOS
 chmod +x start-local.sh && ./start-local.sh
 
+# Windows
+start-local.bat
+
 # 手动控制 Docker
 docker compose -f docker-compose.local.yml --env-file .env.local up -d
+
+# 启动前端开发服务器
+cd astro && npm run dev
 ```
 
-后台地址: http://localhost:8090/_/admin
+本地 PocketBase 后台地址: `http://localhost:8090/_/`（生产环境必须通过 SSH 隧道 `ssh -L 18081:127.0.0.1:18081 root@<server>` 访问 `http://127.0.0.1:18081/_/`）。
 
 ### 本地 PocketBase 镜像（与生产同源）
 
@@ -114,155 +108,78 @@ docker compose -f docker-compose.local.yml config | grep 'image:'
 | `make check` | `cd astro && ALLOW_LOCALHOST_SITE=1 npm run check` | Check（CI 用 `PUBLIC_SITE_URL` 生产域名） |
 | `make test` | `cd astro && npx vitest run` | Run unit tests |
 | `make test-auth` | `cd astro && npm run test:admin-auth` + `cd admin-auth && npm test` | Admin auth lifecycle tests / Admin-auth tests |
+| `node --test tests/engineering/ops-config-gate.test.mjs` | 跨平台安全配置门禁 | Ops config security gate |
 | `make e2e` | `cd astro && npx playwright test` | 按需本地执行 |
 | `make pre-deploy` | `bash security-check.sh` | 部署前安全检查（失败即阻断） |
 
 以上目标都真实传播退出码：任一依赖失败时 `make` 返回非零，不再打印“跳过”后返回 0。
 可用 `make -n <target>` 预演实际命令。
 
-O4 回归（Makefile 退出码、compose 镜像同源、本文章节）：
+O4 与跨平台配置门禁回归：
 
 ```bash
-node --test tests/engineering/o4-local-parity.test.mjs
+node --test tests/engineering/o4-local-parity.test.mjs tests/engineering/ops-config-gate.test.mjs tests/offline-cache/caddy-cache-policy.test.mjs
 # 若本机 make 不在 PATH：MAKE=/path/to/make O4_REQUIRE_MAKE=1 node --test tests/engineering/o4-local-parity.test.mjs
 ```
 
 ## 生产部署
 
-### 标准化部署脚本（推荐）
+### 标准化 SSR 部署脚本（`scripts/deploy-ssr.sh`）
 
-**重要：2025-07-29 全站 404 事故根因是部署时删除重建了 `/opt/hlydwz-blog/current/astro/dist` 目录，导致 blog-caddy 的 bind mount (`./astro/dist:/srv`) inode 悬空，前台全站 404 持续 5.7 天。**
+生产环境运行 Astro SSR（`blog-astro-ssr` systemd 服务监听 `:4321`），构建产物仅含 `dist/client`（静态资产）与 `dist/server`（服务端入口），**不包含预渲染 HTML 页面**。
 
-整改方案：使用 `rsync -a --delete` 原地更新（只同步差异，目录 inode 不变，容器无需因挂载问题重启）。
+**重要红线**：
+1. **严禁删除重建挂载目录（如 `rm -rf dist`）**：Docker bind mount 依赖宿主机目录 inode，删除重建会导致 Caddy `/srv` 悬空全站 404；必须通过 `deploy-ssr.sh` 内部的 `rsync -a --delete` 原地更新。
+2. **更新 `Caddyfile` 后需 `docker restart blog-caddy`**：单文件 bind mount 换 inode 后仅 `caddy reload` 不会读到新文件。
+3. **涉及数据库迁移前必须先执行 `scripts/backup-pb-data.sh`**：生成 `age` 加密备份（`.tar.gz.age`）并确认恢复路径可用。
 
-**严禁使用任何 `rm -rf dist` 或删除重建目录的命令。**
-
-#### 使用方法
-
-```bash
-# 1. 构建 Astro 静态文件
-cd astro && npm run build && cd ..
-
-# 2. 执行部署脚本（推荐，含完整自检）
-bash scripts/deploy-dist.sh ./astro/dist
-
-# Windows PowerShell 包装（自动检测 Git Bash，无则提供 scp 兜底）
-powershell -ExecutionPolicy Bypass -File scripts/deploy-dist.ps1 ./astro/dist
-```
-
-#### 部署流程
-
-脚本自动执行以下步骤：
-
-1. **前置检查**：验证 dist 目录存在且包含 `index.html`
-2. **环境检查**：验证 rsync、ssh、SSH 密钥可用
-3. **SSH 连接测试**：确保能连接到生产服务器
-4. **远端环境检查**：验证远端 rsync、dist 目录、Caddy 容器状态
-5. **rsync 原地同步**：`rsync -a --delete <dist>/ root@47.115.134.238:/opt/hlydwz-blog/current/astro/dist/`
-6. **远端自检**：
-   - Caddy 容器内 `/srv` 目录非空校验
-   - 源站探活：`curl -sf http://127.0.0.1:18080/`
-   - 外网探活：`curl -sf https://hlydwz.com/`（注意尾随斜杠）
-7. **任一自检失败**：明确报错退出非零码，并提示恢复命令
-
-#### 为什么禁止删除重建挂载目录？
-
-Docker bind mount 通过 inode 关联宿主机目录和容器内挂载点。当执行 `rm -rf dist && mkdir dist` 或 `mv dist dist.bak && mv dist.new dist` 时：
-
-- 原目录 inode 被删除，新目录获得新 inode
-- 容器内 `/srv` 仍指向已删除的旧 inode（悬空挂载）
-- Caddy 无法访问新文件，返回 404
-- 必须重启容器才能重新绑定新 inode
-
-`rsync -a --delete` 原地更新只同步文件差异，目录 inode 保持不变，bind mount 持续有效，无需重启容器。
-
-#### 回滚方法
-
-**方法 1：重新部署上一版本（推荐）**
+#### 标准发布步骤
 
 ```bash
-# 如果有上一版本的 dist 备份
-bash scripts/deploy-dist.sh /path/to/previous/dist
+# 1. 本地构建生产 SSR 制品（确认 client bundle 不含 localhost:8090）
+cd astro && PUBLIC_SITE_URL=https://hlydwz.com PUBLIC_POCKETBASE_URL=https://hlydwz.com npm run build && cd ..
 
-# 或从 Git 历史重新构建
-git checkout <previous-commit>
-cd astro && npm run build && cd ..
-bash scripts/deploy-dist.sh ./astro/dist
+# 2. 打包 client + server 并生成 sha256 校验文件
+tar -czf dist_pkg.tar.gz -C astro/dist client server
+sha256sum dist_pkg.tar.gz > dist_pkg.tar.gz.sha256
+
+# 3. 上传至生产机专属临时目录并执行加固部署脚本（含 sha256 校验、flock 串行、原地 rsync、重启 SSR 与冒烟校验）
+RELEASE_ID="<release-id>" DIST_PKG_TAR="/tmp/blog-deploy-<id>/dist_pkg.tar.gz" \
+  DIST_PKG_SHA256="/tmp/blog-deploy-<id>/dist_pkg.tar.gz.sha256" \
+  bash /opt/hlydwz-blog/current/scripts/deploy-ssr.sh
 ```
 
-**方法 2：紧急重启 Caddy（仅当 bind mount 已失效时）**
-
-```bash
-ssh root@47.115.134.238
-cd /opt/hlydwz-blog/current
-docker compose restart caddy
-```
-
-**注意**：重启 Caddy 会导致短暂服务中断（通常 < 5 秒），仅在 bind mount 已失效（容器内 `/srv` 为空）时使用。
-
-#### SSH 密钥配置
-
-脚本默认使用密钥 `C:\tmp\blog-ssh\blog_deploy_ed25519`（Windows）或对应 Linux 路径。
-
-如需修改，可通过环境变量覆盖：
-
-```bash
-# Git Bash / Linux
-SSH_KEY=/path/to/your/key bash scripts/deploy-dist.sh
-
-# PowerShell
-$env:SSH_KEY="C:\path\to\your\key"; powershell -ExecutionPolicy Bypass -File scripts/deploy-dist.ps1
-```
-
-#### 故障排查
-
-| 问题 | 可能原因 | 解决方案 |
-|------|----------|----------|
-| rsync 同步失败 | 网络不通、磁盘满、权限不足 | 检查网络、磁盘空间、SSH 密钥权限 |
-| Caddy 容器内 /srv 为空 | bind mount 失效（inode 悬空） | `docker compose restart caddy` |
-| 源站探活失败 | Caddy 未正确加载文件 | 检查 Caddy 日志：`docker logs blog-caddy` |
-| 外网探活失败 | CDN 缓存、DNS 问题、源站异常 | 检查 ESA/CDN 缓存、手动访问确认 |
+详见 [docs/OPERATIONS_MANUAL.md](docs/OPERATIONS_MANUAL.md) 与 [docs/releases/2026-11-29-release-runbook.md](docs/releases/2026-11-29-release-runbook.md)。
 
 ## 功能特性
 
 ### 前台
-- 文章列表、详情、归档
-- 标签云与标签筛选
-- 全文搜索 (Pagefind)
-- 响应式布局（桌面端 + 移动端适配）
-- 深色/浅色主题
-- 评论系统（需审核）
-- RSS / Sitemap
+- 文章列表、详情（Markdown / highlight.js / KaTeX / 按需 Mermaid）、归档、标签筛选
+- 服务端相关性全文搜索（`/api/search`）
+- 响应式布局与明暗双主题（「轨道日志」设计系统）
+- 登录与邮箱验证后的嵌套评论系统（审核、编辑复审、举报、点赞）、文章点赞与收藏
+- 留言板、相册、友链、项目展示、公开访问统计观测站（2D/3D 地理视图）与系统运行状态页
+- 动态 RSS（`/feed.xml`）与动态 Sitemap（`/sitemap-index.xml`）
 
 ### 后台
-- 仪表盘
-- 文章管理（编辑、发布、草稿、归档、批量操作）
-- 评论审核（待审、已通过、垃圾、批量操作）
-- 标签管理
-- 用户管理（角色权限分层）
-- 站点设置
-- 安全中心
-- 操作日志
+- 仪表盘、文章管理（含定时发布 `scheduled_at`、版本历史、AI 辅助写作）
+- 评论/留言审核（含 AI 辅助审核）、标签、媒体库、相册、友链、公告、用户管理
+- 分析下钻与 CSV 导出、站点监控、邮件管理中心、ESA 缓存管理、安全审计日志
 
 ### 安全
-- Caddy 安全头（HSTS、CSP、X-Frame-Options）
-- 后台管理端 IP 白名单
-- 登录限流（OpenResty）
-- 评论 XSS 清理
-- 角色权限保护（PocketBase rules + hooks）
-- 敏感扫描路径拦截
-- 危险操作二次确认
+- 公网 `:80` 封死 `/_`、`/api/admins`、`/_image*` 及残余 `%xx` 编码；PB 后台仅走 `:8080` SSH 隧道
+- 管理员 TOTP 二次验证（Step-up 凭证签发与校验单一收口于 `pb_hooks/lib/admin_step_up.js`）
+- 持久化登录/评论/接口限流、可信代理真实 IP 解析与 ALTCHA PoW 防刷
+- SSR + CSR 双端 DOMPurify XSS 净化与强制 `age` 加密数据库备份
 
 ## 文档
 
-- [补全路线图](/docs/blog-completion-roadmap.md) — 项目开发计划
-- [移动端适配方案](/docs/mobile-adaptation-plan.md) — 移动端适配策略
-- [PocketBase 数据结构](/docs/pocketbase-schema.md) — 数据库表结构
-- [安全配置](/docs/pocketbase-security-rules.json) — PocketBase 安全规则
-- [迁移验证](/docs/migration-validation.md) — 数据库迁移验证
-- [管理员认证加固运维手册](/docs/admin-auth-hardening-runbook.md) — 部署、注册、恢复与回滚
+- [运维手册](docs/OPERATIONS_MANUAL.md) — 生产拓扑、备份恢复与故障处理
+- [发布手册](docs/releases/2026-11-29-release-runbook.md) — 跨版本发布与验收流程
+- [PocketBase 数据结构](docs/pocketbase-schema.md) — 数据库集合说明
+- [迁移验证](docs/migration-validation.md) — 数据库迁移验证步骤
+- [管理员认证加固运维手册](docs/admin-auth-hardening-runbook.md) — TOTP 绑定、恢复与回滚
 
 ## 许可
 
 私有项目
-

@@ -10,7 +10,7 @@
 
 - `astro/src/` — Astro 前端源码（React 岛屿、页面、布局、hooks、lib）
 - `pb_hooks/` — PocketBase 服务端 hooks（`.pb.js` 后缀，涉及安全/邮件/验证逻辑）
-- `pb_migrations/` — PocketBase 数据库 schema 迁移（仅允许 `.js` 文件）
+- `pb_migrations/` — PocketBase 数据库 schema 迁移（仅允许 `.pb.js` / `.js` 文件，禁止修改已应用迁移）
 - `Caddyfile` / `Caddyfile.local` — Caddy 反向代理与安全标头配置
 - `docker-compose.yml` / `docker-compose.local.yml` — 容器编排
 - `.github/workflows/` — CI/CD 流水线
@@ -22,7 +22,7 @@
 
 ## 2. 变更流程 (Change Process)
 
-- **核心路径变更**：必须先说明变更理由与影响范围，优先派遣匹配的自定义子智能体（见 CLAUDE.md 的子智能体表）执行，变更后必须通过验收标准。
+- **核心路径变更**：必须先说明变更理由与影响范围，变更后必须通过全部验收标准。
 - **`pb_migrations/` 变更**：仅允许新增迁移文件，禁止修改已应用的迁移；禁用原生数组方法（参考项目已知陷阱）。
 - **`pb_hooks/` 变更**：修改限流/安全逻辑后必须本地验证登录与评论流程。
 - **`astro/src/` React 组件**：必须使用 `export default`，禁止命名导出。
@@ -32,11 +32,13 @@
 
 核心路径变更完成前必须满足：
 
-- `cd astro && npm run build` 构建成功
+- `cd astro && npm run build` 构建成功（生产构建需带 `PUBLIC_SITE_URL` / `PUBLIC_POCKETBASE_URL`）
+- `cd astro && npm run lint` 与 `cd astro && ALLOW_LOCALHOST_SITE=1 npm run check` 通过
 - `cd astro && npx vitest run` 单元测试通过（硬门禁，不允许跳过）
-- `cd astro && npm run test:admin-auth` 认证生命周期测试通过（涉及 auth/admin 变更时）
-- 涉及 PocketBase schema 变更时，迁移脚本在本地 PB 实例应用成功
-- 涉及 Caddy/部署变更时，`docker compose config` 校验通过
+- `cd astro && npm run test:admin-auth` 与 `cd admin-auth && npm test` 通过（涉及 auth/admin/hook/Caddy 变更时）
+- `node --test tests/engineering/ops-config-gate.test.mjs tests/engineering/o4-local-parity.test.mjs tests/offline-cache/caddy-cache-policy.test.mjs` 通过
+- 涉及 PocketBase schema 变更时，迁移脚本在本地 PB 0.22.48 实例应用成功
+- 涉及 Caddy/部署变更时，`docker compose config -q` 与 `caddy validate` 校验通过
 
 ## 4. 回滚路径 (Rollback Path)
 
