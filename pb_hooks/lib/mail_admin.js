@@ -57,13 +57,14 @@ function nowMillisMinus24h() {
   return Date.now() - 24 * 60 * 60 * 1000;
 }
 
-function countByFilter(dao, collection, filter, params) {
-  try {
-    var rows = dao.findRecordsByFilter(collection, filter, '', 500, 0, params || {});
-    return rows.length;
-  } catch (_) {
-    return 0;
+function groupedCounts(dao, sql, params) {
+  var rows = arrayOf(new DynamicModel({ bucket: '', total: 0 }));
+  dao.db().newQuery(sql).bind(params).all(rows);
+  var counts = {};
+  for (var i = 0; i < rows.length; i++) {
+    counts[rows[i].bucket] = Number(rows[i].total);
   }
+  return counts;
 }
 
 function overview(c) {
@@ -81,32 +82,20 @@ function overview(c) {
     gatewayStatus = { configured: false, error: String(error && error.message || 'unavailable') };
   }
 
-  var sent24h = 0;
-  var failed24h = 0;
+  var delivery;
+  var queueCounts;
   try {
-    var sentRows = dao.findRecordsByFilter(
-      'mail_delivery_logs',
-      'created >= {:since} && result = {:result}',
-      '', 500, 0,
-      { since: sinceIso, result: 'sent' }
-    );
-    sent24h = sentRows.length;
-  } catch (_) {}
-  try {
-    var failedRows = dao.findRecordsByFilter(
-      'mail_delivery_logs',
-      'created >= {:since} && result = {:result}',
-      '', 500, 0,
-      { since: sinceIso, result: 'failed' }
-    );
-    failed24h = failedRows.length;
-  } catch (_) {}
-
-  var pending = countByFilter(dao, 'mail_outbox', 'status = "pending"', {});
-  var processing = countByFilter(dao, 'mail_outbox', 'status = "processing"', {});
-  var retry = countByFilter(dao, 'mail_outbox', 'status = "retry"', {});
-  var failedOutbox = countByFilter(dao, 'mail_outbox', 'status = "failed"', {});
-
+    delivery = groupedCounts(dao,
+      'SELECT result AS bucket, COUNT(*) AS total FROM mail_delivery_logs WHERE created >= {:since} GROUP BY result',
+      { since: sinceIso });
+    queueCounts = groupedCounts(dao,
+      "SELECT status AS bucket, COUNT(*) AS total FROM mail_outbox WHERE status IN ('pending', 'processing', 'retry', 'failed') GROUP BY status",
+      {});
+  } catch (_) {
+    return c.json(503, { code: 'MAIL_OVERVIEW_UNAVAILABLE', message: '邮件统计暂时不可用，请稍后重试' });
+  }
+  var sent24h = delivery.sent || 0;
+  var failed24h = delivery.failed || 0;
   var total24h = sent24h + failed24h;
   var successRate = total24h > 0 ? Math.round((sent24h / total24h) * 100) : 0;
 
@@ -116,10 +105,10 @@ function overview(c) {
       sent_24h: sent24h,
       failed_24h: failed24h,
       success_rate: successRate,
-      pending: pending,
-      processing: processing,
-      retry: retry,
-      failed_outbox: failedOutbox,
+      pending: queueCounts.pending || 0,
+      processing: queueCounts.processing || 0,
+      retry: queueCounts.retry || 0,
+      failed_outbox: queueCounts.failed || 0,
     },
     checked_at: new Date().toISOString(),
   });
