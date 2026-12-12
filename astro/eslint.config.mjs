@@ -51,7 +51,6 @@ export default tseslint.config(
     files: [
       'astro.config.mjs',
       'vitest.config.ts',
-      'jsrepo.config.ts',
       'pw-screenshot.cjs',
       'test/**/*.{ts,mjs}',
       'e2e/**/*.ts',
