@@ -57,7 +57,6 @@ export default defineConfig({
           manualChunks(id) {
             if (!id.includes('node_modules')) return;
             if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) return 'three-vendor';
-            if (/[\\/]node_modules[\\/]gsap[\\/]/.test(id)) return 'gsap-vendor';
             if (/[\\/]node_modules[\\/]framer-motion[\\/]/.test(id)) return 'framer-vendor';
             if (/[\\/]node_modules[\\/]pocketbase[\\/]/.test(id)) return 'pocketbase-vendor';
             if (/[\\/]node_modules[\\/](echarts|zrender)[\\/]/.test(id)) return 'echarts-vendor';
