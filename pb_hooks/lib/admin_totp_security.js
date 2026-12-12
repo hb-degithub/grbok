@@ -2,8 +2,7 @@
 
 // ============================================================================
 // 管理员 TOTP 二次验证 — HTTP 处理器
-// 替代原 WebAuthn Passkey 链路（admin_security.js 的 passkey 部分）。
-// step-up 会话签发复用 admin-auth 的 /internal/step-up/issue（与因子无关）。
+// step-up 会话签发与校验均内聚在 ./admin_step_up.js（单一权威实现，无跨容器依赖）。
 // ============================================================================
 
 var stepUp = require('./admin_step_up.js');
@@ -12,8 +11,6 @@ var totp = require('./admin_totp.js');
 var rateLimit = require('./security_rate_limit.js');
 var clientIpModule = require('./client_ip.js');
 
-var INTERNAL_URL = String($os.getenv('ADMIN_AUTH_INTERNAL_URL') || '').trim() || 'http://admin-auth:8787';
-var INTERNAL_SECRET = String($os.getenv('ADMIN_AUTH_INTERNAL_SECRET') || '').trim();
 var HASH_SECRET = String($os.getenv('ADMIN_AUTH_HASH_SECRET') || '').trim();
 var SITE_NAME = String($os.getenv('PUBLIC_SITE_NAME') || '').trim() || '个人博客';
 var ADMIN_ROLES = ['author', 'admin', 'super_admin'];
@@ -77,19 +74,6 @@ function records(dao, collection, filter, sort, limit, params) {
   return dao.findRecordsByFilter(collection, filter, sort || '', limit || 100, 0, params || {});
 }
 
-function postInternal(path, payload) {
-  if (!INTERNAL_SECRET) throw new Error('admin-auth internal secret missing');
-  var response = $http.send({
-    url: INTERNAL_URL + path,
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': INTERNAL_SECRET },
-    body: JSON.stringify(payload),
-    timeout: 10,
-  });
-  if (response.statusCode < 200 || response.statusCode >= 300) throw new Error('admin-auth request failed');
-  return JSON.parse(String(response.raw || '{}'));
-}
-
 // ---------- TOTP 状态 ----------
 
 function totpState(dao, userId) {
@@ -134,17 +118,16 @@ function requestMeta(c) {
   return { clientSession: clientSession, fingerprint: fingerprint, userAgent: userAgent, ip: stepUp.ipBindKey(ip) };
 }
 
-// 签发 step-up 会话（复用 admin-auth，与因子无关）
+// 签发 step-up 会话（直接调用 admin_step_up 单一权威实现，无跨容器网络依赖）
 function issueStepUpSession(c, user) {
   var meta = requestMeta(c);
-  var issued = postInternal('/internal/step-up/issue', {
+  return stepUp.issueStepUpCredential({
     userId: user.id,
     clientSession: meta.clientSession,
     fingerprint: meta.fingerprint,
     ip: meta.ip,
     userAgent: meta.userAgent,
   });
-  return issued;
 }
 
 function saveStepUpRecord(txDao, issued) {
