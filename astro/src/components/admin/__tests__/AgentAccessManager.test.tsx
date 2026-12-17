@@ -99,8 +99,21 @@ describe('AgentAccessManager', () => {
       });
     });
 
-    const tokenEl = await screen.findByTestId('issued-plaintext-token');
-    expect(tokenEl.textContent).toBe(fakePlaintext);
+    const tokenEl = await screen.findByTestId('issued-plaintext-token') as HTMLTextAreaElement;
+    expect(tokenEl.value).toBe(fakePlaintext);
+
+    // 验证当 navigator.clipboard 不可用时自动降级到 execCommand('copy')
+    const execMock = vi.fn(() => true);
+    Object.defineProperty(document, 'execCommand', { value: execMock, configurable: true });
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+      configurable: true,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '复制明文 Token' }));
+    await waitFor(() => {
+      expect(execMock).toHaveBeenCalledWith('copy');
+    });
+    expect(await screen.findByRole('button', { name: '已复制到剪贴板' })).toBeTruthy();
 
     // 展开接入模板，确认绝不泄露明文 Token
     fireEvent.click(screen.getByRole('button', { name: '展开预览' }));

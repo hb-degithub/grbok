@@ -67,7 +67,29 @@ const SCOPE_PRESETS: { id: string; label: string; scopes: AgentScope[] }[] = [
   },
 ];
 
-const TTL_PRESETS = [7, 30, 90] as const;
+const TTL_PRESETS = [1, 7, 30, 90] as const;
+
+function fallbackCopyText(text: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '0';
+  textarea.style.left = '0';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
 
 function formatTime(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -92,6 +114,7 @@ export default function AgentAccessManager() {
   // 一次性明文展示弹窗
   const [issuedResult, setIssuedResult] = useState<CreateAgentTokenResult | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
+  const tokenFieldRef = React.useRef<HTMLTextAreaElement>(null);
 
   // 吊销确认弹窗
   const [revokeTarget, setRevokeTarget] = useState<AgentTokenRecord | null>(null);
@@ -215,13 +238,27 @@ export default function AgentAccessManager() {
     }
   };
 
-  const copyText = async (text: string, onSuccess: () => void) => {
+  const copyText = async (text: string, onSuccess: () => void, fallbackField?: HTMLTextAreaElement | null) => {
+    setError('');
     try {
-      await navigator.clipboard.writeText(text);
-      onSuccess();
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        onSuccess();
+        return;
+      }
     } catch {
-      setError('当前浏览器不允许自动复制，请手动全选复制');
+      // 回退到 execCommand
     }
+    if (fallbackCopyText(text)) {
+      onSuccess();
+      return;
+    }
+    if (fallbackField) {
+      fallbackField.focus();
+      fallbackField.select();
+      fallbackField.setSelectionRange(0, text.length);
+    }
+    setError('浏览器限制了自动剪贴板写入，已为你全选明文，请直接按 Ctrl+C / 长按复制');
   };
 
   return (
@@ -238,45 +275,78 @@ export default function AgentAccessManager() {
         </div>
       )}
 
-      {/* 一次性明文 Token 展示区 */}
+      {/* 一次性明文 Token 居中弹窗（签发后立即置顶弹出，防止滚动位置导致漏看） */}
       {issuedResult && (
-        <section aria-label="新签发令牌明文" className="rounded-[3px] border-2 border-[var(--sf-accent)] bg-[var(--sf-surface)] p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--sf-ink)]">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="新签发令牌明文"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <section className="w-full max-w-xl rounded-[3px] border-2 border-[var(--sf-accent)] bg-[var(--sf-surface)] p-5 shadow-2xl">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-[var(--sf-ink)]">
                 令牌「{issuedResult.record.label}」已签发 — 仅展示这一次
               </h2>
-              <p className="mt-1 text-xs text-[var(--sf-ink-3)]">
+              <p className="text-xs leading-5 text-[var(--sf-ink-3)]">
                 服务端只保存加密摘要，关闭后无法再次找回。请立即复制并妥善保管，切勿提交到公开仓库。
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setIssuedResult(null)}
-              className={cn(BTN_BASE, BTN_SECONDARY)}
-            >
-              我已保存，关闭
-            </button>
-          </div>
-          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <code
-              data-testid="issued-plaintext-token"
-              className="min-w-0 flex-1 overflow-x-auto rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-3 py-2.5 font-mono text-xs text-[var(--sf-ink)] select-all"
-            >
-              {issuedResult.token}
-            </code>
-            <button
-              type="button"
-              onClick={() => void copyText(issuedResult.token, () => {
-                setCopiedToken(true);
-                setTimeout(() => setCopiedToken(false), 2000);
-              })}
-              className={cn(BTN_BASE, BTN_PRIMARY, 'shrink-0')}
-            >
-              {copiedToken ? '已复制' : '复制明文 Token'}
-            </button>
-          </div>
-        </section>
+
+            <div className="mt-4">
+              <label htmlFor="issued-plaintext-token-field" className={LABEL_CLS}>
+                明文 Token（点击文本框即可自动全选）
+              </label>
+              <textarea
+                id="issued-plaintext-token-field"
+                ref={tokenFieldRef}
+                data-testid="issued-plaintext-token"
+                readOnly
+                rows={3}
+                value={issuedResult.token}
+                onFocus={(e) => {
+                  e.currentTarget.select();
+                  e.currentTarget.setSelectionRange(0, issuedResult.token.length);
+                }}
+                onClick={(e) => {
+                  e.currentTarget.select();
+                  e.currentTarget.setSelectionRange(0, issuedResult.token.length);
+                }}
+                className="w-full resize-none break-all rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-canvas)] p-3 font-mono text-xs leading-5 text-[var(--sf-ink)] outline-none focus-visible:border-[var(--sf-accent)] focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)]"
+              />
+            </div>
+
+            {error && (
+              <p role="alert" className="mt-2 text-xs text-[var(--sf-danger)]">
+                {error}
+              </p>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void copyText(
+                  issuedResult.token,
+                  () => {
+                    setCopiedToken(true);
+                    setTimeout(() => setCopiedToken(false), 2000);
+                  },
+                  tokenFieldRef.current,
+                )}
+                className={cn(BTN_BASE, BTN_PRIMARY)}
+              >
+                {copiedToken ? '已复制到剪贴板' : '复制明文 Token'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIssuedResult(null)}
+                className={cn(BTN_BASE, BTN_SECONDARY)}
+              >
+                我已保存，关闭
+              </button>
+            </div>
+          </section>
+        </div>
       )}
 
       {/* 1. 全局状态与应急熔断 */}
