@@ -9,8 +9,8 @@
     "mail:cli": "node src/mail/cli.mjs"
   },
   "dependencies": {
-    "maxmind": "^5.1.0",
-    "nodemailer": "^10.1.1"
+    "maxmind": "^5.1.1",
+    "nodemailer": "^10.6.6"
   },
   "devDependencies": {
     "altcha-lib": "^2.10.0"
