@@ -165,6 +165,32 @@
         file_server
     }
 
+    @agent_post_api path /api/agent/v1/posts /api/agent/v1/posts/*
+    request_body @agent_post_api {
+        max_size 2MB
+    }
+    @agent_other_api {
+        path /api/agent/*
+        not path /api/agent/v1/posts /api/agent/v1/posts/*
+    }
+    request_body @agent_other_api {
+        max_size 64KB
+    }
+
+    handle /api/agent/* {
+        header X-Robots-Tag "noindex, nofollow, noarchive"
+        reverse_proxy pocketbase:8090 {
+            header_up X-Real-IP {client_ip}
+            header_up X-Forwarded-For {client_ip}
+            header_up X-Forwarded-Proto {scheme}
+            header_up -Ali-Ip-Country
+            header_up -Ali-Geo-Country
+            header_up -Ali-Geo-Region
+            header_up -Ali-Geo-City
+            header_down Cache-Control "no-store"
+        }
+    }
+
     handle /api/* {
         @preflight method OPTIONS
         handle @preflight {

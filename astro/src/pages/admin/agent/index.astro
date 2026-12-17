@@ -1,0 +1,8 @@
+---
+import AdminLayout from '../../../layouts/AdminLayout.astro';
+import AgentAccessManager from '../../../components/admin/AgentAccessManager';
+---
+
+<AdminLayout title="Agent 接入" requiredRole="admin">
+  <AgentAccessManager client:only="react" />
+</AdminLayout>

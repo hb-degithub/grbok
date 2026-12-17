@@ -98,6 +98,7 @@ const ADMIN_NAV: AdminNavEntry[] = [
   { href: '/admin/cache', label: '缓存管理', hint: 'ESA', section: '系统', role: 'super_admin' },
   { href: '/admin/audit', label: '审计日志', hint: '操作记录', section: '系统', role: 'super_admin' },
   { href: '/admin/ai', label: 'AI 助手', hint: 'AI', section: '系统', role: 'super_admin' },
+  { href: '/admin/agent', label: 'Agent 接入', hint: '受限 API', section: '系统', role: 'admin' },
   { href: '/admin/features', label: '功能开关', hint: '开关', section: '系统', role: 'admin' },
   { href: '/admin/versions', label: '版本历史', hint: '版本', section: '系统', role: 'admin' },
 ];
@@ -125,14 +126,14 @@ describe('科幻简约 · 后台组件与登录页设计契约', () => {
     }
   });
 
-  it('AdminSidebar 覆盖 20 个导航项、分组与文案（Task 9 合并统计入口）', () => {
-    expect(ADMIN_NAV).toHaveLength(20);
+  it('AdminSidebar 覆盖 21 个导航项、分组与文案（含 Agent 接入入口）', () => {
+    expect(ADMIN_NAV).toHaveLength(21);
 
     const src = files['AdminSidebar.tsx'];
     // navItems 每项都是单行对象字面量：先锁总数，再逐项锁字段，避免
     // `toContain('href')` 这种跨项误判（同一 href 出现在别处也能通过）。
     const itemLines = src.split('\n').filter((line) => /^\s*\{ href: '\/admin/.test(line));
-    expect(itemLines, '导航项数量必须与契约一致（原 16 项 + 新增 5 项 − 合并的统计入口）').toHaveLength(20);
+    expect(itemLines, '导航项数量必须与契约一致').toHaveLength(21);
 
     for (const { href, label, hint, section, role } of ADMIN_NAV) {
       const line = itemLines.find((item) => item.includes(`href: '${href}'`));
@@ -147,11 +148,10 @@ describe('科幻简约 · 后台组件与登录页设计契约', () => {
     expect(src).toContain('素材仓库：文章封面、正文插图');
     expect(src).toContain('对外展示的照片墙');
 
-    // 权限门槛分布：author 6 项、admin 4 项、super_admin 10 项
-    // （Task 9 之后：/admin/stats 入口删除、数据洞察降为 author → admin 由 5 降为 4）。
+    // 权限门槛分布：author 6 项、admin 5 项（新增 /admin/agent）、super_admin 10 项
     const count = (re: RegExp) => (src.match(re) ?? []).length;
     expect(count(/requiredRole: 'author'/g)).toBe(6);
-    expect(count(/requiredRole: 'admin'/g)).toBe(4);
+    expect(count(/requiredRole: 'admin'/g)).toBe(5);
     expect(count(/requiredRole: 'super_admin'/g)).toBe(10);
 
     // 合并后不能再出现重复的数据入口。
