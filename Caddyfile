@@ -101,9 +101,20 @@ http://img.hlydwz.com {
     request_body @editor_api {
         max_size 4MB
     }
+    @agent_post_api path /api/agent/v1/posts /api/agent/v1/posts/*
+    request_body @agent_post_api {
+        max_size 2MB
+    }
+    @agent_other_api {
+        path /api/agent/*
+        not path /api/agent/v1/posts /api/agent/v1/posts/*
+    }
+    request_body @agent_other_api {
+        max_size 64KB
+    }
     @other_api {
         path /api/*
-        not path /api/collections/comments/* /api/comments/* /api/blog-auth/* /api/collections/guestbook_messages/* /api/collections/comment_likes/* /api/collections/reactions/* /api/posts/* /api/track-view /api/collections/media_assets/* /api/collections/gallery_items/* /api/collections/posts/* /api/collections/post_versions/* /api/blog-admin/*
+        not path /api/collections/comments/* /api/comments/* /api/blog-auth/* /api/collections/guestbook_messages/* /api/collections/comment_likes/* /api/collections/reactions/* /api/posts/* /api/track-view /api/collections/media_assets/* /api/collections/gallery_items/* /api/collections/posts/* /api/collections/post_versions/* /api/blog-admin/* /api/agent/*
     }
     request_body @other_api {
         max_size 1MB

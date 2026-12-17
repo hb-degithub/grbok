@@ -35,6 +35,7 @@ const navItems: NavItem[] = [
   { href: '/admin/cache', label: '缓存管理', icon: 'M4 4v5h5M20 20v-5h-5M5.5 9A7.5 7.5 0 0118.36 6M18.5 15a7.5 7.5 0 01-12.86 3', section: '系统', requiredRole: 'super_admin', hint: 'ESA' },
   { href: '/admin/audit', label: '审计日志', icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4', section: '系统', requiredRole: 'super_admin', hint: '操作记录' },
   { href: '/admin/ai', label: 'AI 助手', icon: 'M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z', section: '系统', requiredRole: 'super_admin', hint: 'AI' },
+  { href: '/admin/agent', label: 'Agent 接入', icon: 'M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z', section: '系统', requiredRole: 'admin', hint: '受限 API' },
   { href: '/admin/features', label: '功能开关', icon: 'M8 7h8a5 5 0 010 10H8A5 5 0 018 7zM16 9.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z', section: '系统', requiredRole: 'admin', hint: '开关' },
   { href: '/admin/versions', label: '版本历史', icon: 'M12 15a3 3 0 100-6 3 3 0 000 6zM12 3v6M12 15v6M3 12h6M15 12h6', section: '系统', requiredRole: 'admin', hint: '版本' },
 ];
