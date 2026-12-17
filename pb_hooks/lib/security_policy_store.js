@@ -78,6 +78,13 @@ var DEFAULTS = {
   // 消耗 1 次；窗口 600s == challenge 有效期（altcha.js DEFAULT_TTL_SECONDS），
   // 覆盖 challenge 可用的整个时间窗。bucket 行由 security_rate_cleanup.pb.js 清理。
   captcha_challenge_use: { limit: 1, windowSeconds: 600 },
+  // 2026-12-17 Gemini Agent 受限接口限流策略（与迁移 20261217120000 严格同步）：
+  //   agent_auth_fail_ip  按客户端 IP 计，防暴力猜解 Token（10 次 / 15 分钟）
+  //   agent_api_read      按 Token id 计，读取配额（60 次 / 分钟）
+  //   agent_api_write     按 Token id 计，写入配额（20 次 / 分钟，防失控刷屏）
+  agent_auth_fail_ip: { limit: 10, windowSeconds: 900 },
+  agent_api_read: { limit: 60, windowSeconds: 60 },
+  agent_api_write: { limit: 20, windowSeconds: 60 },
 };
 
 var BOUNDS = {
@@ -126,6 +133,9 @@ var BOUNDS = {
   captcha_challenge_ip: { minLimit: 10, maxLimit: 120, minWindow: 60, maxWindow: 300 },
   // 一次性标记必须恒为 1 次，窗口恒为 600s（= challenge TTL），不允许后台调松。
   captcha_challenge_use: { minLimit: 1, maxLimit: 1, minWindow: 600, maxWindow: 600 },
+  agent_auth_fail_ip: { minLimit: 5, maxLimit: 30, minWindow: 900, maxWindow: 900 },
+  agent_api_read: { minLimit: 10, maxLimit: 180, minWindow: 60, maxWindow: 300 },
+  agent_api_write: { minLimit: 5, maxLimit: 60, minWindow: 60, maxWindow: 300 },
 };
 
 function coded(code, message) {
