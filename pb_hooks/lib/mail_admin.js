@@ -4,6 +4,15 @@ var gateway = require('./mail_gateway.js');
 var stepUp = require('./admin_step_up.js');
 var smtpConfig = require('./mail_smtp_config.js');
 var mailTemplates = require('./mail_templates.js');
+var mailLogs = require('./mail_logs.js');
+
+var TEST_EVENT_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
+var VALID_ERROR_CLASSES = {
+  NONE: true, MAIL_NOT_CONFIGURED: true, SMTP_AUTH: true, SMTP_CONNECTION: true,
+  SMTP_TIMEOUT: true, RECIPIENT_TEMPORARY: true, RECIPIENT_PERMANENT: true,
+  PAYLOAD_INVALID: true, RATE_LIMITED: true, INTERNAL_ERROR: true,
+  GATEWAY_UNAVAILABLE: true, OUTBOX_UNAVAILABLE: true,
+};
 
 var QUEUE_STATUSES = ['pending', 'processing', 'retry', 'sent', 'failed', 'cancelled'];
 var LOG_RESULTS = ['sent', 'failed'];
@@ -453,6 +462,25 @@ function sendTest(c) {
     return c.json(200, { sent: false, stage: 'render', error: String(e && e.message || e) });
   }
 
+  var startedAt = Date.now();
+  var eventId = 'test_' + $security.randomStringWithAlphabet(24, TEST_EVENT_ALPHABET);
+  function recordTestDelivery(resultStatus, rawErrorClass) {
+    try {
+      var normalizedErr = String(rawErrorClass || 'NONE').toUpperCase();
+      if (!VALID_ERROR_CLASSES[normalizedErr]) normalizedErr = 'INTERNAL_ERROR';
+      var durationMs = Math.min(120000, Math.max(0, Date.now() - startedAt));
+      mailLogs.delivery({
+        event_id: eventId,
+        category: 'admin_test',
+        source_kind: 'admin',
+        result: resultStatus,
+        duration_ms: durationMs,
+        attempt: 1,
+        error_class: normalizedErr,
+      });
+    } catch (_) {}
+  }
+
   try {
     var result = gateway.send({
       requestId: 'test-' + Date.now() + '-' + Math.floor(Math.random() * 100000),
@@ -463,9 +491,12 @@ function sendTest(c) {
       html: rendered.html,
       text: rendered.text,
     });
+    recordTestDelivery('sent', 'NONE');
     return c.json(200, { sent: true, to: maskRecipient(to), request_id: result.requestId, subject: rendered.subject });
   } catch (e) {
-    return c.json(200, { sent: false, stage: 'send', error: String(e && e.code || e && e.message || e), to: maskRecipient(to) });
+    var errCode = String(e && e.code || e && e.message || 'INTERNAL_ERROR');
+    recordTestDelivery('failed', errCode);
+    return c.json(200, { sent: false, stage: 'send', error: errCode, to: maskRecipient(to) });
   }
 }
 

@@ -270,22 +270,30 @@ if (showChrome) {
     {isShowcasePage && <CursorAim client:only="react" />}
   <ToastContainer client:idle />
     <script define:vars={{ pbBase: import.meta.env.PUBLIC_POCKETBASE_URL || '' }}>
-  // 访问统计探针：页面浏览（含客户端导航）通过 sendBeacon 上报。
-  // 尊重 DNT；静默失败绝不影响页面；guard 防止 ClientRouter 重复挂监听。
+  // 访问统计探针：页面浏览（含普通整页加载与未来客户端导航）通过 sendBeacon 上报。
+  // 尊重 DNT；静默失败绝不影响页面；同路径 1.5s 去重，避免 ClientRouter 开启时双倍计数。
   (() => {
     if (!pbBase) return;
     const send = () => {
       try {
         if (navigator.doNotTrack === '1') return;
-        const body = JSON.stringify({ path: location.pathname, referrer: document.referrer || '' });
+        const path = location.pathname;
+        const now = Date.now();
+        const last = window.__pvBeaconLast;
+        if (last && last.path === path && now - last.at < 1500) return;
+        window.__pvBeaconLast = { path, at: now };
+        const body = JSON.stringify({ path, referrer: document.referrer || '' });
         navigator.sendBeacon(`${pbBase}/api/track-view`, new Blob([body], { type: 'application/json' }));
       } catch (_) {}
     };
-    // astro:page-load 在首次加载与每次客户端导航都会触发，
-    // 挂一次监听器即可覆盖所有 pageview，不再单独立即 send（否则双倍计数）。
     if (!window.__pvBeaconBound) {
       window.__pvBeaconBound = true;
       document.addEventListener('astro:page-load', send);
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', send, { once: true });
+    } else {
+      send();
     }
   })();
 </script>
