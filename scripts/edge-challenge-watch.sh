@@ -19,7 +19,7 @@ set -eu
 
 ENV_FILE="${ENV_FILE:-/opt/hlydwz-blog/current/.env}"
 SITE="https://hlydwz.com"
-PATH_LIST="/about/ /archive/ /tags/ /posts/ /gallery/ /guestbook/ /projects/ /links/ /stats/ /status/"
+PATH_LIST="/about /about/ /archive /archive/ /tags /tags/ /posts /posts/ /gallery /gallery/ /guestbook /guestbook/ /projects /projects/ /links /links/ /stats /stats/ /status /status/"
 CHALLENGE_MARK='slg-title'
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1

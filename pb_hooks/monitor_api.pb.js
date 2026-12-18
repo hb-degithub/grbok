@@ -36,14 +36,14 @@
 
   // 防护统计:雷池采集器写入(内网+密钥)/ 公开聚合(脱敏)/ 后台明细
   routerAdd('POST', '/api/internal/monitor/protection', function (e) {
-    return require(__hooks + '/lib/protection' + '_lib.js').saveSnapshot(e);
+    return require(__hooks + '/lib/protection_lib.js').saveSnapshot(e);
   }, $apis.bodyLimit(4096));
 
   routerAdd('GET', '/api/public/protection', function (e) {
-    return require(__hooks + '/lib/protection' + '_lib.js').getPublicProtection(e);
+    return require(__hooks + '/lib/protection_lib.js').getPublicProtection(e);
   }, $apis.bodyLimit(1024));
 
   routerAdd('GET', '/api/blog-admin/monitor/protection', function (e) {
-    return require(__hooks + '/lib/protection' + '_lib.js').getAdminProtection(e);
+    return require(__hooks + '/lib/protection_lib.js').getAdminProtection(e);
   }, $apis.bodyLimit(4096));
 })();

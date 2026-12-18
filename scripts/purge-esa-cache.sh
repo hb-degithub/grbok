@@ -29,16 +29,28 @@ fi
 
 DEFAULT_URLS=(
   "https://hlydwz.com/"
+  # 站内导航链接均不带尾斜杠（/stats、/status、/posts 等），而 ESA 按精确 URL 分键缓存，
+  # 必须同时清理无尾斜杠与带尾斜杠两条键，避免部署后命中旧 HTML 引用已删除的 /_astro/*.js。
+  "https://hlydwz.com/posts"
   "https://hlydwz.com/posts/"
+  "https://hlydwz.com/tags"
   "https://hlydwz.com/tags/"
+  "https://hlydwz.com/archive"
   "https://hlydwz.com/archive/"
+  "https://hlydwz.com/about"
   "https://hlydwz.com/about/"
+  "https://hlydwz.com/links"
   "https://hlydwz.com/links/"
+  "https://hlydwz.com/guestbook"
   "https://hlydwz.com/guestbook/"
+  "https://hlydwz.com/gallery"
   "https://hlydwz.com/gallery/"
+  "https://hlydwz.com/status"
   "https://hlydwz.com/status/"
+  "https://hlydwz.com/stats"
   "https://hlydwz.com/stats/"
   "https://hlydwz.com/login"
+  "https://hlydwz.com/login/"
   "https://hlydwz.com/feed.xml"
   "https://hlydwz.com/sitemap-index.xml"
   "https://hlydwz.com/sitemap-0.xml"
