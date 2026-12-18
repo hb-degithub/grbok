@@ -4,6 +4,7 @@ import Dock from '../reactbits/Dock';
 import SideNav from './SideNav';
 import { useAuthStatus } from '../../hooks/useAuthStatus';
 import { getUserDisplayName, getUserInitial } from '../../hooks/useAuthStatus';
+import { SITE_CONFIG } from '../../config/site';
 import { EASE_OUT_EXPO, menuPopVariants } from '../../lib/motion';
 import { cn } from '../../lib/utils';
 
@@ -33,9 +34,10 @@ const navItems = [
 ];
 
 // 「更多」折叠栏条目：后续子项目（友链/留言板/相册/项目/订阅）逐个追加到这里
-const MORE_LINKS = [
+const MORE_LINKS: Array<{ href: string; label: string; description: string; icon: string; external?: boolean }> = [
   { href: '/stats', label: '访问统计', description: '全站访问数据与热门内容', icon: 'M3 3v18h18M7 14l4-4 3 3 5-6' },
   { href: '/status', label: '运行状态', description: '服务可用性与延迟实时监测', icon: 'M22 12h-4l-3 9L9 3l-3 9H2' },
+  { href: SITE_CONFIG.probeUrl, label: '服务器探针', description: '多节点实时负载与三网延迟', icon: 'M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01', external: true },
   { href: '/links', label: '友情链接', description: '朋友们的站点', icon: 'M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1' },
   { href: '/guestbook', label: '留言板', description: '留下你的足迹', icon: 'M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z' },
   { href: '/gallery', label: '相册', description: '照片与生活', icon: 'M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z' },
@@ -391,10 +393,12 @@ export default function Header() {
                   <a
                     key={item.href}
                     href={item.href}
+                    target={item.external ? '_blank' : undefined}
+                    rel={item.external ? 'noopener noreferrer' : undefined}
                     onClick={() => closeMenus(false)}
                     className={cn(
                       'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
-                      isActive(item.href)
+                      !item.external && isActive(item.href)
                         ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
                         : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'
                     )}

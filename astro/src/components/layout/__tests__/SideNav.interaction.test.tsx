@@ -27,9 +27,13 @@ describe('SideNav（移动端抽屉）', () => {
     const dialog = screen.getByRole('dialog', { name: '移动端侧边导航' });
     expect(dialog.getAttribute('aria-modal')).toBe('true');
 
-    for (const label of ['首页', '文章', '标签', '归档', '关于', '访问统计', '运行状态', '友情链接', '留言板', '相册', '项目', '订阅', '登录']) {
+    for (const label of ['首页', '文章', '标签', '归档', '关于', '访问统计', '运行状态', '服务器探针', '友情链接', '留言板', '相册', '项目', '订阅', '登录']) {
       expect(screen.getByRole('link', { name: label }), `菜单项丢失：${label}`).toBeTruthy();
     }
+    const probeLink = screen.getByRole('link', { name: '服务器探针' });
+    expect(probeLink.getAttribute('href')).toBe('https://probe.hlydwz.com');
+    expect(probeLink.getAttribute('target')).toBe('_blank');
+    expect(probeLink.getAttribute('rel')).toBe('noopener noreferrer');
   });
 
   it('补齐归档/状态入口，并沿用焦点与键盘机制', () => {

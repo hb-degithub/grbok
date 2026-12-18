@@ -45,6 +45,11 @@ const currentYear = new Date().getFullYear();
         <span class="inline-block h-2 w-2 rounded-full bg-[var(--sf-accent)]"></span>
         <span>运行状态</span>
       </a>
+      {SITE_CONFIG.probeUrl && (
+        <a href={SITE_CONFIG.probeUrl} target="_blank" rel="noopener noreferrer" class="beian-link">
+          <span>服务器探针 ↗</span>
+        </a>
+      )}
       {SITE_CONFIG.icp.url && (
         <a href={SITE_CONFIG.icp.url} target="_blank" rel="noopener noreferrer" class="beian-link">
           <span>{SITE_CONFIG.icp.text}</span>
