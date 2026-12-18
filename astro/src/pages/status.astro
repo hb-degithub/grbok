@@ -3,6 +3,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import PageShell from '../components/layout/PageShell.astro';
 import StatusPanel from '../components/status/StatusPanel';
 import ProtectionPanel from '../components/status/ProtectionPanel';
+import { SITE_CONFIG } from '../config/site';
 ---
 
 <BaseLayout title="运行状态" description="站点服务可用性、API 状态与你的访问延迟实时监测">
@@ -17,6 +18,43 @@ import ProtectionPanel from '../components/status/ProtectionPanel';
       <div id="protection">
         <ProtectionPanel client:load />
       </div>
+      <section
+        id="nodes-probe"
+        aria-labelledby="nodes-probe-heading"
+        class="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5"
+      >
+        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span aria-hidden="true" class="font-mono text-caption tracking-[0.16em] text-[var(--sf-ink-3)]">
+            NODES / 04
+          </span>
+          <h2 id="nodes-probe-heading" class="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">
+            多节点服务器探针
+          </h2>
+          <span class="ml-auto shrink-0 rounded-[3px] border border-[var(--sf-accent)] px-1.5 py-0.5 font-mono text-caption tracking-[0.04em] text-[var(--sf-accent-ink)]">
+            独立部署
+          </span>
+        </div>
+
+        <div class="mt-4 flex flex-col gap-4 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div class="space-y-1">
+            <p class="text-xs leading-5 text-[var(--sf-ink-2)]">
+              查看全部多地域服务器的秒级实时负载、网络速率、流量与连通性监测。探针独立部署并与博客主站故障域隔离，仅公开只读状态。
+            </p>
+            <p class="font-mono text-caption tracking-[0.04em] text-[var(--sf-ink-3)]">
+              probe.hlydwz.com · 实时 WebSocket 推送
+            </p>
+          </div>
+          <a
+            href={SITE_CONFIG.probeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="focus-ring inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-[3px] border border-[var(--sf-line-control)] bg-[var(--sf-surface)] px-4 py-2 font-mono text-caption tracking-[0.08em] text-[var(--sf-ink)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent-ink)]"
+          >
+            <span>打开多节点探针</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+      </section>
     </PageShell>
   </div>
 </BaseLayout>
