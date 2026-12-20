@@ -13,7 +13,23 @@ trap 'rm -rf "$TMPD"' EXIT
 
 SECRET=$(grep -E '^ADMIN_AUTH_INTERNAL_SECRET=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"\r')
 TOKEN=$(grep -E '^SAFELINE_API_TOKEN=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"\r')
+ORIGIN_SECRET=$(grep -E '^ESA_ORIGIN_SECRET=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"\r')
 [ -z "$SECRET" ] && exit 0
+
+post_snapshot() {
+  if [ -n "$ORIGIN_SECRET" ]; then
+    curl -s -o /dev/null -m 8 -X POST "$INGEST_URL" \
+      -H 'Content-Type: application/json' \
+      -H "X-Internal-Secret: $SECRET" \
+      -H "X-Origin-Verify: $ORIGIN_SECRET" \
+      -d "$1"
+  else
+    curl -s -o /dev/null -m 8 -X POST "$INGEST_URL" \
+      -H 'Content-Type: application/json' \
+      -H "X-Internal-Secret: $SECRET" \
+      -d "$1"
+  fi
+}
 
 SAMPLED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 NOW_MS=$(($(date +%s) * 1000))
@@ -33,8 +49,7 @@ try:
 except Exception: print(-1)
 ")
 if [ "$TOTAL" = "-1" ]; then
-  curl -s -o /dev/null -m 8 -X POST "$INGEST_URL" -H 'Content-Type: application/json' -H "X-Internal-Secret: $SECRET" \
-    -d "{\"ok\":false,\"error\":\"safeline api failed\",\"sampledAt\":\"$SAMPLED_AT\"}"
+  post_snapshot "{\"ok\":false,\"error\":\"safeline api failed\",\"sampledAt\":\"$SAMPLED_AT\"}"
   exit 0
 fi
 
@@ -58,13 +73,11 @@ print(f'{det} {blk} {len(rows)}')
 " 2>/dev/null)
 
 if [ -z "$COUNTS" ]; then
-  curl -s -o /dev/null -m 8 -X POST "$INGEST_URL" -H 'Content-Type: application/json' -H "X-Internal-Secret: $SECRET" \
-    -d "{\"ok\":false,\"error\":\"parse failed\",\"sampledAt\":\"$SAMPLED_AT\"}"
+  post_snapshot "{\"ok\":false,\"error\":\"parse failed\",\"sampledAt\":\"$SAMPLED_AT\"}"
   exit 0
 fi
 
 DETECTED=$(echo "$COUNTS" | awk '{print $1}'); BLOCKED=$(echo "$COUNTS" | awk '{print $2}')
 DETECTED=${DETECTED:-0}; BLOCKED=${BLOCKED:-0}
 
-curl -s -o /dev/null -m 8 -X POST "$INGEST_URL" -H 'Content-Type: application/json' -H "X-Internal-Secret: $SECRET" \
-  -d "{\"ok\":true,\"detected\":$DETECTED,\"blocked\":$BLOCKED,\"windowHours\":24,\"sampledAt\":\"$SAMPLED_AT\"}"
+post_snapshot "{\"ok\":true,\"detected\":$DETECTED,\"blocked\":$BLOCKED,\"windowHours\":24,\"sampledAt\":\"$SAMPLED_AT\"}"

@@ -10,6 +10,9 @@ services:
       # 管理通道：PB 原生后台/超管 API 专用（Caddyfile :8080 块），仅宿主机/SSH 隧道可达。
       # 公网 80 上这些路径已无条件 404（2026-09-20 审计修复：头伪造与网关源 IP 均不可作判据）。
       - "127.0.0.1:18081:8080"
+      # 内部回环通道：Astro SSR（PB_SERVER_URL）、部署冒烟与宿主机采集脚本专用（Caddyfile :8082 块），
+      # 与 SafeLine 公网入口 :80 物理隔离，避免启用 ESA 回源秘钥头校验后阻断内部调用。
+      - "127.0.0.1:${CADDY_INTERNAL_PORT:-18082}:8082"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./astro/dist:/srv:ro
@@ -17,6 +20,8 @@ services:
       - caddy_config:/config
     environment:
       - OPENRESTY_TRUSTED_PROXY=${OPENRESTY_TRUSTED_PROXY}
+      # ESA 回源秘钥头校验（X-Origin-Verify）：非空时公网 :80 与 img 域强制校验；留空为关闭态。
+      - ESA_ORIGIN_SECRET=${ESA_ORIGIN_SECRET:-}
     networks:
       - blog_network
     security_opt:
@@ -162,6 +167,8 @@ services:
       - MAIL_ACCOUNT_ENABLED=${MAIL_ACCOUNT_ENABLED:-false}
       - MAIL_OTP_ENABLED=${MAIL_OTP_ENABLED:-false}
       - PUBLIC_SITE_URL=${PUBLIC_SITE_URL:-https://hlydwz.com}
+      # 站点存活探针走 Caddy 内部回环监听 :8082（绕开公网 :80 的 ESA 回源秘钥校验，真实探测 Astro SSR）
+      - MONITOR_SITE_URL=${MONITOR_SITE_URL:-http://caddy:8082/}
       # AI 上游须配置精确 origin 白名单（逗号分隔）；空值默认拒绝。
       - AI_ALLOWED_ORIGINS=${AI_ALLOWED_ORIGINS:-}
     networks:

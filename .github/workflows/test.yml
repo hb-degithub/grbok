@@ -282,7 +282,7 @@ jobs:
             set -eu
             # 只读哈希门禁：旧脚本不识别 --print-version，执行探测会触发旧部署体。
             # 哈希由当前提交登记并由 O1 测试与文件实际内容比对，禁止自报版本伪造。
-            EXPECTED_DEPLOY_SCRIPT_SHA256="ec3c3b94eb88bcfbc2eb4c071b80dee042d75df13d3de866171117689d7d9ee9"
+            EXPECTED_DEPLOY_SCRIPT_SHA256="fa54098b4007e95ffc4f1f01f5123fe5d4051ae7e17db79a4f3c9d7417a60082"
             case "$RELEASE_ID" in *[!A-Za-z0-9._-]*|'')
               echo "ERROR: RELEASE_ID 缺失或包含非法字符" >&2; exit 1 ;;
             esac

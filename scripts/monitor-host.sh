@@ -7,6 +7,7 @@ ENV_FILE="/opt/hlydwz-blog/current/.env"
 INGEST_URL="http://127.0.0.1:18080/api/internal/monitor/host"
 
 SECRET=$(grep -E '^ADMIN_AUTH_INTERNAL_SECRET=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"\r')
+ORIGIN_SECRET=$(grep -E '^ESA_ORIGIN_SECRET=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"\r')
 [ -z "$SECRET" ] && exit 0
 
 # --- 第一次采样:CPU jiffies 与网卡字节数 ---
@@ -46,7 +47,15 @@ LOAD1=$(awk '{print $1}' /proc/loadavg)
 # CPU 核数(规格展示用)
 CPU_CORES=$(grep -c ^processor /proc/cpuinfo)
 
-curl -s -o /dev/null -m 5 -X POST "$INGEST_URL" \
-  -H 'Content-Type: application/json' \
-  -H "X-Internal-Secret: $SECRET" \
-  -d "{\"cpuPct\":$CPU_PCT,\"memPct\":$MEM_PCT,\"memUsedMb\":$MEM_USED,\"memTotalMb\":$MEM_TOTAL,\"rxKbps\":$RX_KBPS,\"txKbps\":$TX_KBPS,\"diskPct\":$DISK_PCT,\"load1\":$LOAD1,\"cpuCores\":$CPU_CORES}"
+if [ -n "$ORIGIN_SECRET" ]; then
+  curl -s -o /dev/null -m 5 -X POST "$INGEST_URL" \
+    -H 'Content-Type: application/json' \
+    -H "X-Internal-Secret: $SECRET" \
+    -H "X-Origin-Verify: $ORIGIN_SECRET" \
+    -d "{\"cpuPct\":$CPU_PCT,\"memPct\":$MEM_PCT,\"memUsedMb\":$MEM_USED,\"memTotalMb\":$MEM_TOTAL,\"rxKbps\":$RX_KBPS,\"txKbps\":$TX_KBPS,\"diskPct\":$DISK_PCT,\"load1\":$LOAD1,\"cpuCores\":$CPU_CORES}"
+else
+  curl -s -o /dev/null -m 5 -X POST "$INGEST_URL" \
+    -H 'Content-Type: application/json' \
+    -H "X-Internal-Secret: $SECRET" \
+    -d "{\"cpuPct\":$CPU_PCT,\"memPct\":$MEM_PCT,\"memUsedMb\":$MEM_USED,\"memTotalMb\":$MEM_TOTAL,\"rxKbps\":$RX_KBPS,\"txKbps\":$TX_KBPS,\"diskPct\":$DISK_PCT,\"load1\":$LOAD1,\"cpuCores\":$CPU_CORES}"
+fi

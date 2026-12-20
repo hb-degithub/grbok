@@ -28,8 +28,8 @@ set -euo pipefail
 # 内容变化时必须同步更新 CI 的 EXPECTED_DEPLOY_SCRIPT_SHA256（测试守住漂移）。
 # 远端在调用前只做内容哈希比对；不得为探测版本执行旧脚本。
 # 内容变化时必须同步更新 CI 的 EXPECTED_DEPLOY_SCRIPT_SHA256（测试守住漂移）。
-DEPLOY_SCRIPT_VERSION="2026-11-29.1"
-DEPLOY_SCRIPT_SHA256="ec3c3b94eb88bcfbc2eb4c071b80dee042d75df13d3de866171117689d7d9ee9"
+DEPLOY_SCRIPT_VERSION="2026-12-21.1"
+DEPLOY_SCRIPT_SHA256="fa54098b4007e95ffc4f1f01f5123fe5d4051ae7e17db79a4f3c9d7417a60082"
 
 case "${1:-}" in
   --print-version)
@@ -96,6 +96,22 @@ resolve_ssr_listen_host() {
   # 空值或通配绑定(0.0.0.0/::/*)一律走 loopback 访问
   case "$SSR_HOST" in ''|0.0.0.0|::|'*') SSR_HOST=127.0.0.1 ;; esac
   printf 'SSR 监听地址: %s:4321\n' "$SSR_HOST"
+}
+
+# 推导本机回环 API 冒烟基地址：优先跟随 SSR unit/.env.ssr 的回环 PB_SERVER_URL
+# （启用 ESA 回源秘钥头校验后，生产 PB_SERVER_URL 指向 127.0.0.1:18082），
+# 非回环或未配置时保守退回 http://127.0.0.1:18080。
+resolve_smoke_api_base() {
+  PB_ENV_URL="$(printf '%s\n' "${SSR_ENV:-}" | tr -d "\"'" | sed -n 's/^Environment=//p' \
+    | tr ' ' '\n' | sed -n 's/^PB_SERVER_URL=//p' | tail -1)"
+  if [ -z "$PB_ENV_URL" ] && [ -f "$CUR/.env.ssr" ]; then
+    PB_ENV_URL="$(sed -n 's/^[[:space:]]*PB_SERVER_URL=[[:space:]]*//p' "$CUR/.env.ssr" | tr -d "\"'\r" | tail -1)"
+  fi
+  PB_ENV_URL="${PB_ENV_URL%/}"
+  case "$PB_ENV_URL" in
+    http://127.0.0.1:*|http://localhost:*) SMOKE_API_BASE="$PB_ENV_URL" ;;
+    *) SMOKE_API_BASE="http://127.0.0.1:18080" ;;
+  esac
 }
 
 smoke_evidence_file() {
@@ -271,8 +287,8 @@ smoke_run() {
     SMOKE_SSR_BASE="http://${SSR_HOST}:4321"
   fi
   if [ -z "$SMOKE_API_BASE" ]; then
-    # PocketBase 只 expose 在 docker 内网，宿主机回环入口是 Caddy 的 127.0.0.1:18080。
-    SMOKE_API_BASE="http://127.0.0.1:18080"
+    # PocketBase 只 expose 在 docker 内网，宿主机回环入口优先跟随 PB_SERVER_URL（18082/18080）。
+    resolve_smoke_api_base
   fi
   printf '冒烟目标（仅本机回环、仅 GET、不写生产数据）：SSR=%s API=%s\n' "$SMOKE_SSR_BASE" "$SMOKE_API_BASE"
   smoke_check_home
@@ -410,7 +426,7 @@ smoke_run
 
 echo ""
 echo "=== 6. 冒烟：静态资产（经 Caddy，本机回环） ==="
-curl -s -o /dev/null -w 'Caddy 源站: %{http_code}\n' http://127.0.0.1:18080/
+curl -s -o /dev/null -w 'Caddy 源站: %{http_code}\n' "${SMOKE_API_BASE:-http://127.0.0.1:18080}/"
 
 echo ""
 echo "=== 7. 冒烟：外网（信息性） ==="

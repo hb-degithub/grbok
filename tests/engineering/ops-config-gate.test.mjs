@@ -115,3 +115,32 @@ test('Ops Gate 5 — 管理员 TOTP Step-up 路由与本地恢复脚本安全契
   assert.doesNotMatch(recoveryScript, /\s-RecoveryCode\b/, '恢复脚本不得通过明文命令行参数接收恢复码');
   assert.doesNotMatch(recoveryScript, /X-Admin-Step-Up/, '本地恢复脚本不得伪造或透传 step-up 头');
 });
+
+test('Ops Gate 6 — ESA 回源秘钥头校验与内部回环通道隔离', () => {
+  const caddy = read('Caddyfile');
+  const compose = read('docker-compose.yml');
+  const envExample = read('.env.example');
+
+  // 1) 必须定义 (esa_origin_guard) 并在 img.hlydwz.com 与 :80 两个公网块中均 import
+  assert.match(caddy, /^\(esa_origin_guard\)\s*\{/m, 'Caddyfile 缺少 (esa_origin_guard) snippet');
+  assert.match(caddy, /X-Origin-Verify[\s\S]*\{\$ESA_ORIGIN_SECRET\}/, 'esa_origin_guard 必须校验 X-Origin-Verify 与 {$ESA_ORIGIN_SECRET}');
+  assert.equal(
+    (caddy.match(/^\s*import\s+esa_origin_guard\s*$/gm) ?? []).length,
+    2,
+    'http://img.hlydwz.com 与 :80 两个公网块都必须 import esa_origin_guard',
+  );
+
+  // 2) 向上游转发时剥离秘钥头，且访问日志过滤删除该头，防止秘钥泄露
+  assert.match(caddy, /header_up\s+-X-Origin-Verify/, '反代上游必须剥离 X-Origin-Verify');
+  assert.match(caddy, /request>headers>X-Origin-Verify\s+delete/, 'Caddy 访问日志必须删除 X-Origin-Verify');
+
+  // 3) 独立内部回环通道 :8082 必须存在且仍无条件封堵 /_ 与 /api/admins
+  assert.match(caddy, /^:8082\s*\{/m, 'Caddyfile 必须提供独立 :8082 内部回环通道');
+  assert.match(caddy, /@internal_blocked_admin\s*\{[\s\S]*?path\s+\/_\s+\/_\/\*\s+\/api\/admins\s+\/api\/admins\/\*/);
+
+  // 4) docker-compose.yml 与 .env.example 必须声明环境变量、18082 端口与 MONITOR_SITE_URL
+  assert.match(compose, /127\.0\.0\.1:\$\{CADDY_INTERNAL_PORT:-18082\}:8082/);
+  assert.match(compose, /ESA_ORIGIN_SECRET=\$\{ESA_ORIGIN_SECRET:-\}/);
+  assert.match(compose, /MONITOR_SITE_URL=\$\{MONITOR_SITE_URL:-http:\/\/caddy:8082\/\}/);
+  assert.match(envExample, /^ESA_ORIGIN_SECRET=\r?$/m);
+});

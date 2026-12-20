@@ -13,8 +13,8 @@
     }
 }
 
-# 统一 PocketBase 反代头策略：传递可信客户端 IP，并剥离客户端可伪造的地理头
-# （地理归属改由 GeoLite2 内网解析提供，禁止上游采信外部地理头）。
+# 统一 PocketBase 反代头策略：传递可信客户端 IP，剥离外部可伪造地理头与 ESA 回源秘钥头
+# （地理归属改由 GeoLite2 内网解析提供，禁止上游采信外部地理头；秘钥头禁止透传上游）。
 (pb_proxy_headers) {
     header_up Ali-Real-Client-Ip {client_ip}
     header_up X-Real-IP {client_ip}
@@ -24,7 +24,36 @@
     header_up -Ali-Geo-Country
     header_up -Ali-Geo-Region
     header_up -Ali-Geo-City
+    header_up -X-Origin-Verify
 }
+
+# 统一 Astro SSR 反代头策略：传递客户端 IP 与 Host，并剥离 ESA 回源秘钥头。
+(ssr_proxy_headers) {
+    header_up X-Real-IP {client_ip}
+    header_up X-Forwarded-For {client_ip}
+    header_up Host {host}
+    header_up -X-Origin-Verify
+}
+
+# ESA 回源秘钥头校验（2026-12 源站 IP 泄露加固）：
+# - 环境变量 ESA_ORIGIN_SECRET 非空时启用；留空为关闭态（便于灰度切流与一键回滚，
+#   同时确保 caddy validate 在未注入密钥时仍能通过）。
+# - 仅对公网监听（http://img.hlydwz.com 与 :80）生效；容器内回环健康检查
+#   （remote_ip 127.0.0.1 ::1）豁免（经宿主机 docker-proxy 转发的外部请求 TCP peer
+#   恒为网关 10.255.2.1，无法伪造 remote_ip）。
+# - 注意：在 Caddy 2.8 中，带路径匹配器的 handle 会排在无路径匹配器的 handle 之前，
+#   因此后续所有路由必须放进同级的 fallback `handle { ... }` 子路由，确保本拦截永远最先执行。
+(esa_origin_guard) {
+    @missing_origin_verify {
+        not remote_ip 127.0.0.1 ::1
+        expression `"{$ESA_ORIGIN_SECRET}" != "" && {http.request.header.X-Origin-Verify} != "{$ESA_ORIGIN_SECRET}"`
+    }
+    handle @missing_origin_verify {
+        header Cache-Control "no-store"
+        respond "Forbidden" 403
+    }
+}
+
 # 图片专用域名（ESA 图片优化加速域）：仅放行 PocketBase 文件下载，
 # 其余路径一律 404，避免整站与 PB API 在第二域名上镜像暴露（SEO 重复/攻击面）。
 # 必须带 http:// 前缀——裸域名地址会触发 Caddy 自动申请 HTTPS 证书；
@@ -32,23 +61,27 @@
 http://img.hlydwz.com {
     encode zstd gzip
 
-    # 文件下载只需要读方法；写操作一律拒绝（该域名不接受上传，上传走主站 API）
-    @disallowed_methods not method GET HEAD OPTIONS
-    handle @disallowed_methods {
-        respond "Method Not Allowed" 405
-    }
-
-    # 缓存策略交给源站响应头（PB 文件响应自带 max-age=2592000）与 ESA 边缘规则，
-    # 此处不加 no-store。ESA 缓存键必须保留 ?thumb= 查询参数，否则缩略图与原图共键。
-    handle /api/files/* {
-        header X-Robots-Tag "noindex, nofollow, noarchive"
-        reverse_proxy pocketbase:8090 {
-            import pb_proxy_headers
-        }
-    }
+    import esa_origin_guard
 
     handle {
-        respond "Not Found" 404
+        # 文件下载只需要读方法；写操作一律拒绝（该域名不接受上传，上传走主站 API）
+        @disallowed_methods not method GET HEAD OPTIONS
+        handle @disallowed_methods {
+            respond "Method Not Allowed" 405
+        }
+
+        # 缓存策略交给源站响应头（PB 文件响应自带 max-age=2592000）与 ESA 边缘规则，
+        # 此处不加 no-store。ESA 缓存键必须保留 ?thumb= 查询参数，否则缩略图与原图共键。
+        handle /api/files/* {
+            header X-Robots-Tag "noindex, nofollow, noarchive"
+            reverse_proxy pocketbase:8090 {
+                import pb_proxy_headers
+            }
+        }
+
+        handle {
+            respond "Not Found" 404
+        }
     }
 }
 
@@ -121,120 +154,295 @@ http://img.hlydwz.com {
     }
 
     # 不向前端 API 接受压缩请求体，避免 WAF 解码边界差异。
-    @encoded_api {
-        path /api/*
-        header_regexp Content-Encoding (?i)(gzip|deflate|br|zstd)
-    }
-    handle @encoded_api {
-        respond "Unsupported Media Type" 415
-    }
+    import esa_origin_guard
 
-    # HTTP 方法限制：静态资源/页面只需 GET，但 PocketBase REST 写操作必须放行
-    # PATCH（update）/PUT（upsert）/DELETE（删除），否则管理员无法修改/删除文章。
-    @disallowed_methods not method GET POST PATCH PUT DELETE OPTIONS
-    handle @disallowed_methods {
-        respond "Method Not Allowed" 405
-    }
+    handle {
+        @encoded_api {
+            path /api/*
+            header_regexp Content-Encoding (?i)(gzip|deflate|br|zstd)
+        }
+        handle @encoded_api {
+            respond "Unsupported Media Type" 415
+        }
 
-    # User-Agent 过滤（拦截已知恶意爬虫/扫描器）
-    # 注意：header 匹配器一行只吃「一个字段 + 一个值」。原来写成
-    # `header User-Agent *sqlmap* *nikto* ...`（10 个通配值）时，caddy 2.8.4 会把它解析成
-    # 多个「字段/值」对（adapt 实测 {"User-Agent":["*sqlmap*"],"*nmap*":["*masscan*"],...}），
-    # 这些字段条件之间是 AND，而 *nmap* 之类通配字段名几乎不可能同时命中，
-    # 实测 curl -A sqlmap 仍 200 放行——整条 UA 过滤等于失效。
-    # 故改用 header_regexp（大小写不敏感，语义等价于原来的子串通配，且是 OR）。
-    @bad_ua {
-        header_regexp User-Agent "(?i)sqlmap|nikto|nmap|masscan|acunetix|nessus|openvas|w3af|burp|metasploit"
-    }
-    # 注意：此处不能用 `redir /blocked?reason=... 302`。redir 支持「首个 token 是路径匹配器」
-    # 的简写，在 handle 内会被解析成嵌套路由：match.path=["/blocked?reason=malicious-ua"]
-    # + headers.Location=["302"]（caddy 2.8.4 adapt 实测），query 不属于 path，
-    # 该匹配器永不命中，@bad_ua 等于失效。改为显式写响应头 + respond 302。
-    handle @bad_ua {
-        header Location "/blocked?reason=malicious-ua"
-        respond "" 302
-    }
+        # HTTP 方法限制：静态资源/页面只需 GET，但 PocketBase REST 写操作必须放行
+        # PATCH（update）/PUT（upsert）/DELETE（删除），否则管理员无法修改/删除文章。
+        @disallowed_methods not method GET POST PATCH PUT DELETE OPTIONS
+        handle @disallowed_methods {
+            respond "Method Not Allowed" 405
+        }
 
-    # /admin 前端页面：已移除 IP 白名单（2026-09-07）。
-    # 管理员无固定公网 IP，且后台写操作有 step-up TOTP 二次验证兜底，
-    # 页面级 IP 拦截的边际收益低于可用性损失。/_/* 与 /api/admins/* 的
-    # 服务端白名单保持不变（保护 PB 原生后台与管理员 API）。
+        # User-Agent 过滤（拦截已知恶意爬虫/扫描器）
+        # 注意：header 匹配器一行只吃「一个字段 + 一个值」。原来写成
+        # `header User-Agent *sqlmap* *nikto* ...`（10 个通配值）时，caddy 2.8.4 会把它解析成
+        # 多个「字段/值」对（adapt 实测 {"User-Agent":["*sqlmap*"],"*nmap*":["*masscan*"],...}），
+        # 这些字段条件之间是 AND，而 *nmap* 之类通配字段名几乎不可能同时命中，
+        # 实测 curl -A sqlmap 仍 200 放行——整条 UA 过滤等于失效。
+        # 故改用 header_regexp（大小写不敏感，语义等价于原来的子串通配，且是 OR）。
+        @bad_ua {
+            header_regexp User-Agent "(?i)sqlmap|nikto|nmap|masscan|acunetix|nessus|openvas|w3af|burp|metasploit"
+        }
+        # 注意：此处不能用 `redir /blocked?reason=... 302`。redir 支持「首个 token 是路径匹配器」
+        # 的简写，在 handle 内会被解析成嵌套路由：match.path=["/blocked?reason=malicious-ua"]
+        # + headers.Location=["302"]（caddy 2.8.4 adapt 实测），query 不属于 path，
+        # 该匹配器永不命中，@bad_ua 等于失效。改为显式写响应头 + respond 302。
+        handle @bad_ua {
+            header Location "/blocked?reason=malicious-ua"
+            respond "" 302
+        }
 
-    # 裸路径 /_ 与 /api/admins 也必须列出：Caddy 的 /foo/* 不匹配 /foo 本身
-    # （2026-09-18 实测 GET /api/admins 绕过拦截直达 PB 返回 401）。
-    # 2026-09-20：公网监听上一律 404，无任何白名单豁免。原因（当日审计实测）：
-    # ① client_ip（头派生）在直连源站路径可伪造（自带 Ali-Real-Client-Ip: 127.0.0.1
-    # 即 200）；② remote_ip 全部外部流量（雷池经宿主机发布端口回源）TCP 源均为
-    # docker 网关 10.255.2.1，无法与隧道/宿主机脚本区分。唯一不可伪造的判据是
-    # 入口端口：PB 原生后台与超管 API 仅经 :8080（宿主 127.0.0.1:18081）访问，
-    # 方式：ssh -L 18081:127.0.0.1:18081 root@<server> → http://127.0.0.1:18081/_/
-    # 路径解码层数不一致的兜底（2026-10-14 渗透测试 + 本地 Caddy 2.8.4/PB 0.22.21 实测）：
-    # Caddy 的 path 匹配器只看"解一层百分号编码"后的路径，而 PocketBase 会对路由参数
-    # 再解一层——/api/collections/%2575sers/records 在 Caddy 看来不等于 users/records，
-    # 于是穿过下方所有 path 封锁，被 PB 解成 users 后正常路由（实测 200 穿透
-    # @blockedAccountMailRequests，含 request-email-change/auth-with-otp/records）。
-    # 判据：解一层后若仍残留 %xx，说明 PB 还会再解一层，一律 404；与编码层数无关
-    # （%2525… 三层同样被挡）。规则收窄到 /api/*、/_*、/admin*，普通页面路径不受影响。
-    # 注：仅公网监听(:80)；:8080 是宿主 127.0.0.1:18081 隧道入口，不为此改动冒险。
-    # 2026-11-30 F42 复测加固：Caddy 只解一层百分号编码，/%255fimag%2565、/%25255fimag%252565
-    # 解一层后首段仍残留 %xx（/%5fimag%65、/%255fimag%2565），绕过了此前只匹配 %5f/%69mage 的正则。
-    # 合法站点首段路径（/, /posts, /tags, /api, /admin, /_astro 等）均为纯 ASCII 静态段，
-    # 单层解码后首段绝不会残留 %xx（中文 slug 如 /tags/%E6%8A%80%E6%9C%AF 单层解码后为 /tags/技术，
-    # 也不含残留 %xx）。因此直接封堵“首段残留 %xx”与 /api/*、/_*、/admin* 残留 %xx，
-    # 且响应带 Cache-Control: no-store 防止边缘缓存错误响应。
-    @residual_escape {
-        path /api/* /_ /_/* /admin /admin/*
-        path_regexp (?i)%[0-9a-f]{2}
-    }
-    handle @residual_escape {
-        header Cache-Control "no-store"
-        respond "Not Found" 404
-    }
+        # /admin 前端页面：已移除 IP 白名单（2026-09-07）。
+        # 管理员无固定公网 IP，且后台写操作有 step-up TOTP 二次验证兜底，
+        # 页面级 IP 拦截的边际收益低于可用性损失。/_/* 与 /api/admins/* 的
+        # 服务端白名单保持不变（保护 PB 原生后台与管理员 API）。
 
-    @residual_escape_root {
-        path_regexp (?i)^/[^/]*%[0-9a-f]{2}
-    }
-    handle @residual_escape_root {
-        header Cache-Control "no-store"
-        respond "Not Found" 404
-    }
+        # 裸路径 /_ 与 /api/admins 也必须列出：Caddy 的 /foo/* 不匹配 /foo 本身
+        # （2026-09-18 实测 GET /api/admins 绕过拦截直达 PB 返回 401）。
+        # 2026-09-20：公网监听上一律 404，无任何白名单豁免。原因（当日审计实测）：
+        # ① client_ip（头派生）在直连源站路径可伪造（自带 Ali-Real-Client-Ip: 127.0.0.1
+        # 即 200）；② remote_ip 全部外部流量（雷池经宿主机发布端口回源）TCP 源均为
+        # docker 网关 10.255.2.1，无法与隧道/宿主机脚本区分。唯一不可伪造的判据是
+        # 入口端口：PB 原生后台与超管 API 仅经 :8080（宿主 127.0.0.1:18081）访问，
+        # 方式：ssh -L 18081:127.0.0.1:18081 root@<server> → http://127.0.0.1:18081/_/
+        # 路径解码层数不一致的兜底（2026-10-14 渗透测试 + 本地 Caddy 2.8.4/PB 0.22.21 实测）：
+        # Caddy 的 path 匹配器只看"解一层百分号编码"后的路径，而 PocketBase 会对路由参数
+        # 再解一层——/api/collections/%2575sers/records 在 Caddy 看来不等于 users/records，
+        # 于是穿过下方所有 path 封锁，被 PB 解成 users 后正常路由（实测 200 穿透
+        # @blockedAccountMailRequests，含 request-email-change/auth-with-otp/records）。
+        # 判据：解一层后若仍残留 %xx，说明 PB 还会再解一层，一律 404；与编码层数无关
+        # （%2525… 三层同样被挡）。规则收窄到 /api/*、/_*、/admin*，普通页面路径不受影响。
+        # 注：仅公网监听(:80)；:8080 是宿主 127.0.0.1:18081 隧道入口，不为此改动冒险。
+        # 2026-11-30 F42 复测加固：Caddy 只解一层百分号编码，/%255fimag%2565、/%25255fimag%252565
+        # 解一层后首段仍残留 %xx（/%5fimag%65、/%255fimag%2565），绕过了此前只匹配 %5f/%69mage 的正则。
+        # 合法站点首段路径（/, /posts, /tags, /api, /admin, /_astro 等）均为纯 ASCII 静态段，
+        # 单层解码后首段绝不会残留 %xx（中文 slug 如 /tags/%E6%8A%80%E6%9C%AF 单层解码后为 /tags/技术，
+        # 也不含残留 %xx）。因此直接封堵“首段残留 %xx”与 /api/*、/_*、/admin* 残留 %xx，
+        # 且响应带 Cache-Control: no-store 防止边缘缓存错误响应。
+        @residual_escape {
+            path /api/* /_ /_/* /admin /admin/*
+            path_regexp (?i)%[0-9a-f]{2}
+        }
+        handle @residual_escape {
+            header Cache-Control "no-store"
+            respond "Not Found" 404
+        }
 
-    @blocked_admin_access {
-        path /_ /_/* /api/admins /api/admins/*
-        not path /_astro/*
-    }
-    handle @blocked_admin_access {
-        header Cache-Control "no-store"
-        respond "Not Found" 404
-    }
+        @residual_escape_root {
+            path_regexp (?i)^/[^/]*%[0-9a-f]{2}
+        }
+        handle @residual_escape_root {
+            header Cache-Control "no-store"
+            respond "Not Found" 404
+        }
 
-    # 2026-11-27 / 2026-11-30 F42/L3 加固：Astro 内置 /_image 端点前端未使用（应用层同步在
-    # astro/src/middleware.ts 迭代解码封堵）。此处与上方 @residual_escape_root 双重兜底，
-    # 拦截 /_image* 及任意多层编码变体，并禁止边缘缓存。
-    handle /_image* {
-        header Cache-Control "no-store"
-        respond "Not Found" 404
-    }
+        @blocked_admin_access {
+            path /_ /_/* /api/admins /api/admins/*
+            not path /_astro/*
+        }
+        handle @blocked_admin_access {
+            header Cache-Control "no-store"
+            respond "Not Found" 404
+        }
 
-    # 兼容旧路径：RSS 与 sitemap 的实际地址分别是 /feed.xml 与 /sitemap-index.xml
-    redir /sitemap.xml /sitemap-index.xml 301
-    redir /rss.xml /feed.xml 301
+        # 2026-11-27 / 2026-11-30 F42/L3 加固：Astro 内置 /_image 端点前端未使用（应用层同步在
+        # astro/src/middleware.ts 迭代解码封堵）。此处与上方 @residual_escape_root 双重兜底，
+        # 拦截 /_image* 及任意多层编码变体，并禁止边缘缓存。
+        handle /_image* {
+            header Cache-Control "no-store"
+            respond "Not Found" 404
+        }
 
-    # R4（2026-11）：sitemap 与 RSS 由 Astro SSR 动态生成（PB 文章发布/撤稿实时反映；
-    # PB 故障时子地图与入口都返回 503，绝不发布 200 空地图）。
-    # 旧 SSG 时代残留的 dist/client/sitemap-*.xml 会命中下方 catch-all handle 里的
-    # @existing_file 被 file_server 直接返回（陈旧 URL 集合 + PB 故障也 200），
-    # 部署时 /srv 里也可能残留同名文件。Caddy 的 handle 按路径特异性排序，path 匹配器
-    # 的 handle 一定优先于 catch-all，因此这些入口永远走 SSR，静态残骸无法遮蔽。
-    # 注意：`handle` 只接受一个匹配器参数，多个路径必须写在命名 path 匹配器里
-    # （直接写 `handle /a /b` 会被 caddy validate 拒绝）。
-    # 上游（Astro）自带 Cache-Control：成功 60s，503 为 no-store，这里不改写。
-    @ssr_sitemap_and_feed path /sitemap-index.xml /sitemap-*.xml /feed.xml
-    handle @ssr_sitemap_and_feed {
-        reverse_proxy 10.255.0.1:4321 {
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up Host {host}
+        # 兼容旧路径：RSS 与 sitemap 的实际地址分别是 /feed.xml 与 /sitemap-index.xml
+        redir /sitemap.xml /sitemap-index.xml 301
+        redir /rss.xml /feed.xml 301
+
+        # R4（2026-11）：sitemap 与 RSS 由 Astro SSR 动态生成（PB 文章发布/撤稿实时反映；
+        # PB 故障时子地图与入口都返回 503，绝不发布 200 空地图）。
+        # 旧 SSG 时代残留的 dist/client/sitemap-*.xml 会命中下方 catch-all handle 里的
+        # @existing_file 被 file_server 直接返回（陈旧 URL 集合 + PB 故障也 200），
+        # 部署时 /srv 里也可能残留同名文件。Caddy 的 handle 按路径特异性排序，path 匹配器
+        # 的 handle 一定优先于 catch-all，因此这些入口永远走 SSR，静态残骸无法遮蔽。
+        # 注意：`handle` 只接受一个匹配器参数，多个路径必须写在命名 path 匹配器里
+        # （直接写 `handle /a /b` 会被 caddy validate 拒绝）。
+        # 上游（Astro）自带 Cache-Control：成功 60s，503 为 no-store，这里不改写。
+        @ssr_sitemap_and_feed path /sitemap-index.xml /sitemap-*.xml /feed.xml
+        handle @ssr_sitemap_and_feed {
+            reverse_proxy 10.255.0.1:4321 {
+                import ssr_proxy_headers
+            }
+        }
+
+        @bad_paths {
+            path /.env* /.git* /.svn* /wp-* /xmlrpc* /vendor* /composer* /node_modules* /.htaccess* /.idea* /backup* /dump* /sql* /db* /config* /phpmyadmin* /mysql* /administrator* /shell* /cmd* /eval* /input* /server-status* /index.php* /info.php*
+            not path /_astro/* /api/*
+        }
+        # 同 @bad_ua：不要用 redir（首 token 会被当成嵌套路径匹配器且 query 永不命中）。
+        handle @bad_paths {
+            header Location "/blocked?reason=bad-path"
+            respond "" 302
+        }
+
+        # Service worker must never be cached long-term: browsers revalidate it on every
+        # navigation, and a stale sw.js breaks deploys (cached old assets/HTML).
+        handle /sw.js {
+            header Cache-Control "no-cache, no-store, must-revalidate"
+            file_server
+        }
+
+        # 静态资源缓存策略分层（O5，2026-11）：
+        # 旧配置用单个 @static 把 `immutable` 套给全部 *.js/*.css/*.png/*.svg/*.ico，
+        # 于是 /favicon.svg、/favicon.ico、/pagefind/*、根目录地图 JSON 等同名文件
+        # 被浏览器强缓存一年，更新后老访客长期看不到新版。
+        #
+        # 1) 内容哈希产物（/_astro/*）：文件名随内容变化 → 可安全 immutable。
+        @hashed_static path /_astro/*
+        handle @hashed_static {
+            header Cache-Control "public, max-age=31536000, immutable"
+            file_server
+        }
+
+        # 2) 固定路径资源（/pagefind/*、根图标/图片/地图 JSON 等）：文件名不随内容
+        #    变化 → 只给短缓存，过期必须回源校验（ETag/Last-Modified 由 file_server
+        #    提供，未变化时返回 304）。同名文件更新后最多 1 小时后生效，
+        #    且强制 revalidate 语义下不会出现「一年都看不到新版」。
+        #    - 排除 /sw.js：上方 handle 单独 no-store；
+        #    - 排除 /api/*：后缀通配（*.jpg 等）会盖过 handle /api/files/*，
+        #      把 PB 文件 URL 从 file_server 返回 404（历史踩坑）；
+        #    - 排除 /_astro/*：哈希产物已由上方规则接管。
+        @fixed_static {
+            path *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
+            not path /sw.js /api/* /_astro/*
+        }
+        handle @fixed_static {
+            header Cache-Control "public, max-age=3600, must-revalidate"
+            file_server
+        }
+
+        # 原生账号/邮件入口只封"写"与"一次性动作"，读方法必须放行：
+        # 后台用户管理依赖 GET /api/collections/users/records 列表
+        # （users.listRule = `id = @auth.id || ADMIN_RULE`，匿名 GET 仍 403），
+        # 此前全方法 404 使该页面永久无数据。注册、OAT/OTP、找回密码、验证重发
+        # 全部是 POST，仍会被本 matcher 拦下。
+        @blockedAccountMailRequests {
+            path \
+                /api/collections/users/records \
+                /api/collections/users/records/ \
+                /api/collections/users/request-password-reset \
+                /api/collections/users/request-password-reset/ \
+                /api/collections/users/request-verification \
+                /api/collections/users/request-verification/ \
+                /api/collections/users/request-email-change \
+                /api/collections/users/request-email-change/ \
+                /api/collections/users/request-otp \
+                /api/collections/users/request-otp/ \
+                /api/collections/users/auth-with-otp \
+                /api/collections/users/auth-with-otp/ \
+                /api/collections/_pb_users_auth_/request-password-reset \
+                /api/collections/_pb_users_auth_/request-password-reset/ \
+                /api/collections/_pb_users_auth_/request-verification \
+                /api/collections/_pb_users_auth_/request-verification/ \
+                /api/collections/_pb_users_auth_/request-email-change \
+                /api/collections/_pb_users_auth_/request-email-change/ \
+                /api/collections/_pb_users_auth_/request-otp \
+                /api/collections/_pb_users_auth_/request-otp/ \
+                /api/collections/_pb_users_auth_/auth-with-otp \
+                /api/collections/_pb_users_auth_/auth-with-otp/ \
+                /api/collections/_pb_users_auth_/records \
+                /api/collections/_pb_users_auth_/records/
+            not method GET HEAD
+        }
+        # 注意：必须用 handle 包裹（参与互斥路由的特异性排序，精确路径胜过 handle /api/*）；
+        # 裸 respond 指令在 Caddy 2.8 的指令排序中位于所有 handle 之后，会被 /api/* 抢先代理到
+        # PB，导致本拦截静默失效（2026-08-31 实测踩坑，adapt JSON 中 respond 排在 route 17 末位）。
+        handle @blockedAccountMailRequests {
+            respond "Not Found" 404
+        }
+
+        handle /api/blog-internal/mail-archive/* {
+            respond "Not Found" 404
+        }
+
+        # 文件下载（图片）从 /api/* 的 no-store 中豁免：PB 文件响应自带
+        # Cache-Control: max-age=2592000（apis/filesystem Serve），应保留给浏览器与
+        # ESA 边缘缓存。文件 URL 含随机文件名、内容不可变；删除文件后旧 URL 即 404。
+        handle /api/files/* {
+            header X-Robots-Tag "noindex, nofollow, noarchive"
+            # 直接打开用户文件时禁止活动内容执行，缓解媒体尾部注入。
+            header Content-Security-Policy "default-src 'none'; sandbox"
+            header X-Content-Type-Options "nosniff"
+            reverse_proxy pocketbase:8090 {
+                import pb_proxy_headers
+            }
+        }
+
+        handle /api/* {
+            header X-Robots-Tag "noindex, nofollow, noarchive"
+
+            @preflight method OPTIONS
+            handle @preflight {
+                header Cache-Control "no-store"
+                header Access-Control-Allow-Origin "https://hlydwz.com"
+                header Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
+                header Access-Control-Allow-Headers "Content-Type, Authorization, X-Admin-Step-Up, X-Admin-Session, X-Browser-Fingerprint, X-Admin-Recovery-Code"
+                header Access-Control-Max-Age "86400"
+                respond "" 204
+            }
+
+            reverse_proxy pocketbase:8090 {
+                import pb_proxy_headers
+
+                # 2026-11-29 #50 修复：使用 header_down 覆盖（而非前置 header 追加）上游
+                # Cache-Control，避免 /api/post-engagement 等路由下发两条冲突的 Cache-Control。
+                header_down Cache-Control "no-store"
+                header_down Access-Control-Allow-Origin "https://hlydwz.com"
+                header_down Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
+                header_down Access-Control-Allow-Headers "Content-Type, Authorization, X-Admin-Step-Up, X-Admin-Session, X-Browser-Fingerprint, X-Admin-Recovery-Code"
+                header_down Access-Control-Max-Age "86400"
+            }
+        }
+
+        handle /admin* {
+            header X-Robots-Tag "noindex, nofollow, noarchive"
+            # SSR HTML 一律禁止 CDN 缓存：2026-09-18 发现 ESA 把旧版 HTML 缓存 15 天，
+            # 重新部署后旧 HTML 引用已删除的带 hash 岛屿 chunk(404),搜索等交互全灭
+            # 2026-11-26：ESA 忽略 no-cache（2026-11-16 已在通用 SSR 分支确认），
+            # 实测 /admin/insights 仍为 HIT + 30 天，故与通用分支一致升级为 no-store。
+            header Cache-Control "no-store"
+            reverse_proxy 10.255.0.1:4321 {
+                import ssr_proxy_headers
+            }
+        }
+
+        handle /login* {
+            header X-Robots-Tag "noindex, nofollow, noarchive"
+            # 同 /admin*：ESA 忽略 no-cache，登录页 HTML 必须 no-store。
+            header Cache-Control "no-store"
+            reverse_proxy 10.255.0.1:4321 {
+                import ssr_proxy_headers
+            }
+        }
+
+        # SSR 模式（2026-08-31 重构）：构建产物不再产出任何预渲染页面（dist/client 仅静态资产），
+        # 所有页面一律代理到 Astro SSR（10.255.0.1:4321）。
+        # 仅当 /srv 中存在对应真实文件（_astro/pagefind/图片/robots/sitemap 等资产）时才由
+        # Caddy 直接提供。切勿回退到 try_files 优先于代理的旧结构——旧结构曾让 SSG 时代的
+        # 过期页面副本长期遮蔽 SSR 路由（含 feed.xml localhost 泄露）。
+        handle {
+            @existing_file file {path} {path}/index.html
+            handle @existing_file {
+                header Cache-Control "public, max-age=60, s-maxage=60, must-revalidate"
+                file_server
+            }
+            handle {
+                # SSR HTML 禁缓存(同上,防止 HTML 与 hash chunk 版本错配)。
+                # 2026-11-16：ESA 实测忽略 no-cache 并把 SafeLine 挑战页缓存了 23 天，
+                # 这里升级为 no-store（对遵循源站头的缓存层更明确）；ESA 侧仍需在控制台
+                # 关掉 HTML 缓存，或依赖 scripts/edge-challenge-watch.sh 的自动刷新。
+                header Cache-Control "no-store"
+                reverse_proxy 10.255.0.1:4321 {
+                    import ssr_proxy_headers
+                }
+            }
         }
     }
 
@@ -254,185 +462,6 @@ http://img.hlydwz.com {
         Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; worker-src 'self' blob: data:; connect-src 'self' https://hlydwz.com wss://hlydwz.com https://www.beian.gov.cn"
         -Server
         -X-Powered-By
-    }
-
-    @bad_paths {
-        path /.env* /.git* /.svn* /wp-* /xmlrpc* /vendor* /composer* /node_modules* /.htaccess* /.idea* /backup* /dump* /sql* /db* /config* /phpmyadmin* /mysql* /administrator* /shell* /cmd* /eval* /input* /server-status* /index.php* /info.php*
-        not path /_astro/* /api/*
-    }
-    # 同 @bad_ua：不要用 redir（首 token 会被当成嵌套路径匹配器且 query 永不命中）。
-    handle @bad_paths {
-        header Location "/blocked?reason=bad-path"
-        respond "" 302
-    }
-
-    # Service worker must never be cached long-term: browsers revalidate it on every
-    # navigation, and a stale sw.js breaks deploys (cached old assets/HTML).
-    handle /sw.js {
-        header Cache-Control "no-cache, no-store, must-revalidate"
-        file_server
-    }
-
-    # 静态资源缓存策略分层（O5，2026-11）：
-    # 旧配置用单个 @static 把 `immutable` 套给全部 *.js/*.css/*.png/*.svg/*.ico，
-    # 于是 /favicon.svg、/favicon.ico、/pagefind/*、根目录地图 JSON 等同名文件
-    # 被浏览器强缓存一年，更新后老访客长期看不到新版。
-    #
-    # 1) 内容哈希产物（/_astro/*）：文件名随内容变化 → 可安全 immutable。
-    @hashed_static path /_astro/*
-    handle @hashed_static {
-        header Cache-Control "public, max-age=31536000, immutable"
-        file_server
-    }
-
-    # 2) 固定路径资源（/pagefind/*、根图标/图片/地图 JSON 等）：文件名不随内容
-    #    变化 → 只给短缓存，过期必须回源校验（ETag/Last-Modified 由 file_server
-    #    提供，未变化时返回 304）。同名文件更新后最多 1 小时后生效，
-    #    且强制 revalidate 语义下不会出现「一年都看不到新版」。
-    #    - 排除 /sw.js：上方 handle 单独 no-store；
-    #    - 排除 /api/*：后缀通配（*.jpg 等）会盖过 handle /api/files/*，
-    #      把 PB 文件 URL 从 file_server 返回 404（历史踩坑）；
-    #    - 排除 /_astro/*：哈希产物已由上方规则接管。
-    @fixed_static {
-        path *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.webp *.avif *.woff *.woff2 *.ttf *.eot *.json
-        not path /sw.js /api/* /_astro/*
-    }
-    handle @fixed_static {
-        header Cache-Control "public, max-age=3600, must-revalidate"
-        file_server
-    }
-
-    # 原生账号/邮件入口只封"写"与"一次性动作"，读方法必须放行：
-    # 后台用户管理依赖 GET /api/collections/users/records 列表
-    # （users.listRule = `id = @auth.id || ADMIN_RULE`，匿名 GET 仍 403），
-    # 此前全方法 404 使该页面永久无数据。注册、OAT/OTP、找回密码、验证重发
-    # 全部是 POST，仍会被本 matcher 拦下。
-    @blockedAccountMailRequests {
-        path \
-            /api/collections/users/records \
-            /api/collections/users/records/ \
-            /api/collections/users/request-password-reset \
-            /api/collections/users/request-password-reset/ \
-            /api/collections/users/request-verification \
-            /api/collections/users/request-verification/ \
-            /api/collections/users/request-email-change \
-            /api/collections/users/request-email-change/ \
-            /api/collections/users/request-otp \
-            /api/collections/users/request-otp/ \
-            /api/collections/users/auth-with-otp \
-            /api/collections/users/auth-with-otp/ \
-            /api/collections/_pb_users_auth_/request-password-reset \
-            /api/collections/_pb_users_auth_/request-password-reset/ \
-            /api/collections/_pb_users_auth_/request-verification \
-            /api/collections/_pb_users_auth_/request-verification/ \
-            /api/collections/_pb_users_auth_/request-email-change \
-            /api/collections/_pb_users_auth_/request-email-change/ \
-            /api/collections/_pb_users_auth_/request-otp \
-            /api/collections/_pb_users_auth_/request-otp/ \
-            /api/collections/_pb_users_auth_/auth-with-otp \
-            /api/collections/_pb_users_auth_/auth-with-otp/ \
-            /api/collections/_pb_users_auth_/records \
-            /api/collections/_pb_users_auth_/records/
-        not method GET HEAD
-    }
-    # 注意：必须用 handle 包裹（参与互斥路由的特异性排序，精确路径胜过 handle /api/*）；
-    # 裸 respond 指令在 Caddy 2.8 的指令排序中位于所有 handle 之后，会被 /api/* 抢先代理到
-    # PB，导致本拦截静默失效（2026-08-31 实测踩坑，adapt JSON 中 respond 排在 route 17 末位）。
-    handle @blockedAccountMailRequests {
-        respond "Not Found" 404
-    }
-
-    handle /api/blog-internal/mail-archive/* {
-        respond "Not Found" 404
-    }
-
-    # 文件下载（图片）从 /api/* 的 no-store 中豁免：PB 文件响应自带
-    # Cache-Control: max-age=2592000（apis/filesystem Serve），应保留给浏览器与
-    # ESA 边缘缓存。文件 URL 含随机文件名、内容不可变；删除文件后旧 URL 即 404。
-    handle /api/files/* {
-        header X-Robots-Tag "noindex, nofollow, noarchive"
-        # 直接打开用户文件时禁止活动内容执行，缓解媒体尾部注入。
-        header Content-Security-Policy "default-src 'none'; sandbox"
-        header X-Content-Type-Options "nosniff"
-        reverse_proxy pocketbase:8090 {
-            import pb_proxy_headers
-        }
-    }
-
-    handle /api/* {
-        header X-Robots-Tag "noindex, nofollow, noarchive"
-
-        @preflight method OPTIONS
-        handle @preflight {
-            header Cache-Control "no-store"
-            header Access-Control-Allow-Origin "https://hlydwz.com"
-            header Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
-            header Access-Control-Allow-Headers "Content-Type, Authorization, X-Admin-Step-Up, X-Admin-Session, X-Browser-Fingerprint, X-Admin-Recovery-Code"
-            header Access-Control-Max-Age "86400"
-            respond "" 204
-        }
-
-        reverse_proxy pocketbase:8090 {
-            import pb_proxy_headers
-
-            # 2026-11-29 #50 修复：使用 header_down 覆盖（而非前置 header 追加）上游
-            # Cache-Control，避免 /api/post-engagement 等路由下发两条冲突的 Cache-Control。
-            header_down Cache-Control "no-store"
-            header_down Access-Control-Allow-Origin "https://hlydwz.com"
-            header_down Access-Control-Allow-Methods "GET, POST, PATCH, DELETE, OPTIONS"
-            header_down Access-Control-Allow-Headers "Content-Type, Authorization, X-Admin-Step-Up, X-Admin-Session, X-Browser-Fingerprint, X-Admin-Recovery-Code"
-            header_down Access-Control-Max-Age "86400"
-        }
-    }
-
-    handle /admin* {
-        header X-Robots-Tag "noindex, nofollow, noarchive"
-        # SSR HTML 一律禁止 CDN 缓存：2026-09-18 发现 ESA 把旧版 HTML 缓存 15 天，
-        # 重新部署后旧 HTML 引用已删除的带 hash 岛屿 chunk(404),搜索等交互全灭
-        # 2026-11-26：ESA 忽略 no-cache（2026-11-16 已在通用 SSR 分支确认），
-        # 实测 /admin/insights 仍为 HIT + 30 天，故与通用分支一致升级为 no-store。
-        header Cache-Control "no-store"
-        reverse_proxy 10.255.0.1:4321 {
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up Host {host}
-        }
-    }
-
-    handle /login* {
-        header X-Robots-Tag "noindex, nofollow, noarchive"
-        # 同 /admin*：ESA 忽略 no-cache，登录页 HTML 必须 no-store。
-        header Cache-Control "no-store"
-        reverse_proxy 10.255.0.1:4321 {
-            header_up X-Real-IP {client_ip}
-            header_up X-Forwarded-For {client_ip}
-            header_up Host {host}
-        }
-    }
-
-    # SSR 模式（2026-08-31 重构）：构建产物不再产出任何预渲染页面（dist/client 仅静态资产），
-    # 所有页面一律代理到 Astro SSR（10.255.0.1:4321）。
-    # 仅当 /srv 中存在对应真实文件（_astro/pagefind/图片/robots/sitemap 等资产）时才由
-    # Caddy 直接提供。切勿回退到 try_files 优先于代理的旧结构——旧结构曾让 SSG 时代的
-    # 过期页面副本长期遮蔽 SSR 路由（含 feed.xml localhost 泄露）。
-    handle {
-        @existing_file file {path} {path}/index.html
-        handle @existing_file {
-            header Cache-Control "public, max-age=60, s-maxage=60, must-revalidate"
-            file_server
-        }
-        handle {
-            # SSR HTML 禁缓存(同上,防止 HTML 与 hash chunk 版本错配)。
-            # 2026-11-16：ESA 实测忽略 no-cache 并把 SafeLine 挑战页缓存了 23 天，
-            # 这里升级为 no-store（对遵循源站头的缓存层更明确）；ESA 侧仍需在控制台
-            # 关掉 HTML 缓存，或依赖 scripts/edge-challenge-watch.sh 的自动刷新。
-            header Cache-Control "no-store"
-            reverse_proxy 10.255.0.1:4321 {
-                header_up X-Real-IP {client_ip}
-                header_up X-Forwarded-For {client_ip}
-                header_up Host {host}
-            }
-        }
     }
 
     handle_errors {
@@ -458,6 +487,43 @@ http://img.hlydwz.com {
                 request>headers>X-Admin-Session delete
                 request>headers>X-Browser-Fingerprint delete
                 request>headers>X-Admin-Recovery-Code delete
+                request>headers>X-Origin-Verify delete
+            }
+        }
+    }
+}
+
+# 宿主机/内网回环通道：仅宿主机 loopback 与 Docker 内网可达（compose 发布 127.0.0.1:18082:8082），
+# SafeLine 不反代此端口，与公网 :80 物理隔离。供 Astro SSR（PB_SERVER_URL）、部署冒烟与
+# PocketBase site_http 探针（http://caddy:8082/）使用，不受 ESA 回源秘钥头限制。
+# 遵循最小权限：仍无条件 404 封堵 /_/* 与 /api/admins/*（超管仅走 :8080 / 18081 SSH 隧道）。
+:8082 {
+    encode zstd gzip
+    root * /srv
+
+    @internal_blocked_admin {
+        path /_ /_/* /api/admins /api/admins/*
+        not path /_astro/*
+    }
+    handle @internal_blocked_admin {
+        header Cache-Control "no-store"
+        respond "Not Found" 404
+    }
+
+    handle /api/* {
+        reverse_proxy pocketbase:8090 {
+            import pb_proxy_headers
+        }
+    }
+
+    handle {
+        @internal_existing_file file {path} {path}/index.html
+        handle @internal_existing_file {
+            file_server
+        }
+        handle {
+            reverse_proxy 10.255.0.1:4321 {
+                import ssr_proxy_headers
             }
         }
     }
