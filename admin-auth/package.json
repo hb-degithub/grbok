@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "maxmind": "^5.1.1",
-    "nodemailer": "^10.6.6"
+    "nodemailer": "^11.2.0"
   },
   "devDependencies": {
     "altcha-lib": "^2.10.0"
