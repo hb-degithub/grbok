@@ -141,7 +141,7 @@ const initialFeed = feed.error ? undefined : feed;
       </SectionHeading>
 
       <div class="mt-8 grid gap-8 lg:mt-10 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start lg:gap-12">
-        <aside class="orbital-panel min-w-0" aria-label="首页分区导航">
+        <aside class="orbital-panel orbital-panel--subtle orbital-pop-panel min-w-0 lg:sticky lg:top-24" data-orbital-reveal data-orbital-delay="40" aria-label="首页分区导航">
           <p class="home-index-note">SECTION INDEX</p>
           <HomeSideNav client:visible />
         </aside>
@@ -152,7 +152,7 @@ const initialFeed = feed.error ? undefined : feed;
     </div>
   </section>
 
-  <!-- 热榜与最近评论：两栏错位，保留真实数据源与编号行列表 -->
+  <!-- 热榜与最近评论：两栏错位 + 抬升面/常规面分层，保留真实数据源与编号行列表 -->
   <section id="community" class="home-section" aria-labelledby="community-title">
     <div class="orbital-shell">
       <SectionHeading
@@ -163,17 +163,17 @@ const initialFeed = feed.error ? undefined : feed;
       />
 
       <div class="mt-8 grid gap-6 lg:mt-10 lg:grid-cols-[1.05fr_0.95fr] lg:items-start lg:gap-10">
-        <div class="orbital-panel min-w-0">
+        <div class="orbital-panel orbital-panel--elevated orbital-pop-panel min-w-0" data-orbital-reveal data-orbital-delay="40">
           <HotArticles client:visible />
         </div>
-        <div class="orbital-panel min-w-0 lg:mt-10">
+        <div class="orbital-panel orbital-pop-panel min-w-0 lg:mt-10" data-orbital-reveal data-orbital-delay="120" data-orbital-parallax="20">
           <RecentComments client:visible />
         </div>
       </div>
     </div>
   </section>
 
-  <!-- 作者与友链：非对称两栏，避免回到旧的等宽侧栏拼接 -->
+  <!-- 作者与友链：非对称两栏，抬升作者卡 + 弱化辅助友链面 -->
   <section id="connect" class="home-section" aria-labelledby="connect-title">
     <div class="orbital-shell">
       <SectionHeading
@@ -188,10 +188,10 @@ const initialFeed = feed.error ? undefined : feed;
       </SectionHeading>
 
       <div class="home-connect-grid mt-8 grid gap-6 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:items-start lg:mt-10">
-        <div class="orbital-panel min-w-0">
+        <div class="orbital-panel orbital-panel--elevated orbital-pop-panel min-w-0" data-orbital-reveal data-orbital-delay="40">
           <ProfileCard client:visible postsCount={postsCount} tagsCount={tagsCount} />
         </div>
-        <div class="orbital-panel min-w-0 md:mt-12">
+        <div class="orbital-panel orbital-panel--subtle orbital-pop-panel min-w-0 md:mt-12" data-orbital-reveal data-orbital-delay="120" data-orbital-parallax="16">
           <FriendLinks client:visible />
         </div>
       </div>
@@ -210,12 +210,12 @@ const initialFeed = feed.error ? undefined : feed;
       />
 
       <div class="mt-8 grid gap-6 lg:mt-10 lg:grid-cols-[1.15fr_0.85fr_1fr] lg:items-start">
-        <div class="orbital-panel min-w-0">
+        <div class="orbital-panel orbital-panel--elevated orbital-pop-panel min-w-0" data-orbital-reveal data-orbital-delay="40">
           <h3 class="home-panel-title">站点状态</h3>
           <StatusMini client:visible />
         </div>
 
-        <div class="orbital-panel min-w-0 lg:mt-10">
+        <div class="orbital-panel orbital-panel--subtle orbital-pop-panel min-w-0 lg:mt-10" data-orbital-reveal data-orbital-delay="120">
           <h3 class="home-panel-title">内容计数</h3>
           <div class="grid grid-cols-2 gap-6">
             <div>
@@ -229,7 +229,7 @@ const initialFeed = feed.error ? undefined : feed;
           </div>
         </div>
 
-        <div class="orbital-panel min-w-0">
+        <div class="orbital-panel orbital-pop-panel min-w-0" data-orbital-reveal data-orbital-delay="200">
           <h3 class="home-panel-title">快速入口</h3>
           <HomeAuthQuickEntry client:visible />
           <a

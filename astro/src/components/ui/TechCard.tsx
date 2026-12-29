@@ -42,16 +42,16 @@ export default function TechCard({ tech, id }: TechCardProps) {
   const panelId = `tech-detail-${id ?? fallbackId}`;
 
   return (
-    <div>
+    <div className="orbital-pop-panel rounded-[8px]">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((v) => !v)}
-        className={`flex min-h-[44px] w-full cursor-pointer items-center gap-3 rounded-[3px] border px-3.5 py-2.5 text-left transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-inset focus-visible:outline-none ${
+        className={`flex min-h-[44px] w-full cursor-pointer items-center gap-3 rounded-[8px] border px-3.5 py-2.5 text-left transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-inset focus-visible:outline-none ${
           open
-            ? 'border-[var(--sf-accent)] bg-[var(--sf-canvas)]'
-            : 'border-[var(--sf-line)] bg-[var(--sf-surface)] hover:border-[var(--sf-line-control)]'
+            ? 'border-[var(--sf-accent)] bg-[var(--sf-accent-soft)]'
+            : 'border-[var(--sf-line)] bg-[var(--sf-surface-elevated)] hover:border-[var(--sf-line-control)]'
         }`}
       >
         <span className="font-mono text-sm font-semibold whitespace-nowrap text-[var(--sf-ink)]">
@@ -81,7 +81,7 @@ export default function TechCard({ tech, id }: TechCardProps) {
         style={{ gridTemplateRows: open ? '1fr' : '0fr' }}
       >
         <div className="min-h-0 overflow-hidden">
-          <div className="mt-2 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-3">
+          <div className="mt-2 rounded-[8px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-3.5">
             <p className="mb-2 text-xs leading-relaxed text-[var(--sf-ink-2)]">{tech.detail}</p>
             {tech.points && tech.points.length > 0 && (
               <ul className="space-y-1">

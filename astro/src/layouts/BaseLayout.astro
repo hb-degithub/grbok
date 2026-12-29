@@ -14,6 +14,7 @@ import SplashOverlay from '../components/effects/SplashOverlay';
 import WelcomeOverlay from '../components/effects/WelcomeOverlay';
 import CursorGlow from '../components/effects/CursorGlow';
 import CursorAim from '../components/effects/CursorAim';
+import OrbitalEffects from '../components/effects/OrbitalEffects.astro';
 import ToastContainer from '../components/ui/Toast';
 import { SITE_CONFIG } from '../config/site';
 import { isShowcasePathname } from '../lib/showcase-path';
@@ -117,6 +118,15 @@ if (showChrome) {
           const mode = readMode();
           const theme = resolveTheme(mode);
           const root = document.documentElement;
+          const origin = window.__blogThemeOrigin;
+          window.__blogThemeOrigin = null;
+          const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+          const useWave = Boolean(
+            origin &&
+            typeof origin.x === 'number' &&
+            typeof origin.y === 'number' &&
+            !reducedMotion,
+          );
           const paint = () => {
             root.classList.toggle('dark', theme === 'dark');
             root.style.colorScheme = theme;
@@ -127,17 +137,56 @@ if (showChrome) {
           const shouldSkipTransition = isInitialPaint || document.readyState === 'loading';
           isInitialPaint = false;
           if (!shouldSkipTransition && typeof document.startViewTransition === 'function') {
+            if (useWave) {
+              root.dataset.themeWave = 'true';
+              const maxR = Math.hypot(
+                Math.max(origin.x, window.innerWidth - origin.x),
+                Math.max(origin.y, window.innerHeight - origin.y),
+              );
+              window.dispatchEvent(
+                new CustomEvent('blog-theme-wave', {
+                  detail: { x: origin.x, y: origin.y, radius: maxR },
+                }),
+              );
+            }
             try {
               const transition = document.startViewTransition(paint);
               // Chromium 在预绘制布局校验失败时会以
               // "Transition was aborted because of invalid state" reject ready/finished；
               // 主题类已在回调里切换完成，这里只需吞掉该 rejection，
               // 否则会冒泡成页面级 unhandled rejection（移动端实测可复现）。
-              transition.ready?.catch(() => {});
-              transition.finished?.catch(() => {});
+              if (useWave && transition.ready) {
+                transition.ready
+                  .then(() => {
+                    const maxR = Math.hypot(
+                      Math.max(origin.x, window.innerWidth - origin.x),
+                      Math.max(origin.y, window.innerHeight - origin.y),
+                    );
+                    root.animate(
+                      {
+                        clipPath: [
+                          `circle(0px at ${origin.x}px ${origin.y}px)`,
+                          `circle(${maxR}px at ${origin.x}px ${origin.y}px)`,
+                        ],
+                      },
+                      {
+                        duration: 600,
+                        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                        pseudoElement: '::view-transition-new(root)',
+                      },
+                    );
+                  })
+                  .catch(() => {});
+              } else {
+                transition.ready?.catch(() => {});
+              }
+              transition.finished?.catch(() => {}).finally(() => {
+                delete root.dataset.themeWave;
+              });
               transition.updateCallbackDone?.catch(() => {});
             } catch {
               // 浏览器不支持或调用被拒时，直接落主题类，保证切换结果一致
+              delete root.dataset.themeWave;
               paint();
             }
           } else {
@@ -148,6 +197,10 @@ if (showChrome) {
         };
 
         window.__blogApplyTheme = applyTheme;
+        window.__blogApplyThemeAt = (origin) => {
+          window.__blogThemeOrigin = origin || null;
+          applyTheme();
+        };
         applyTheme();
         systemQuery.addEventListener?.('change', applyTheme);
         window.addEventListener('storage', (event) => {
@@ -214,9 +267,23 @@ if (showChrome) {
 
     <!-- <ClientRouter /> --> <!-- 暂时禁用，修复路由混乱问题 -->
   <style is:global>
-  /* Theme switch view transition: pure crossfade without vertical page jump */
+  /* Theme switch view transition: pure crossfade by default, radial diffusion when triggered from a click origin */
   html {
     view-transition-name: none;
+  }
+  html[data-theme-wave='true'] {
+    view-transition-name: root !important;
+  }
+  html[data-theme-wave='true']::view-transition-old(root),
+  html[data-theme-wave='true']::view-transition-new(root) {
+    animation: none !important;
+    mix-blend-mode: normal;
+  }
+  html[data-theme-wave='true']::view-transition-old(root) {
+    z-index: 1;
+  }
+  html[data-theme-wave='true']::view-transition-new(root) {
+    z-index: 2;
   }
   ::view-transition-old(root) {
     animation: 0.2s cubic-bezier(0.16, 1, 0.3, 1) both vt-fade-out;
@@ -258,11 +325,12 @@ if (showChrome) {
       </div>
     )}
 
-    <main id="main-content" class:list={["w-full overflow-x-clip", mainClass]}>
+    <main id="main-content" class:list={["relative z-10 w-full overflow-x-clip", mainClass]}>
       <slot />
     </main>
 
     {showChrome && <Footer transition:persist="footer" />}
+    {showChrome && <OrbitalEffects />}
     <DebugProtection client:idle />
     {isShowcasePage && <SplashOverlay client:idle />}
     {isShowcasePage && <WelcomeOverlay client:idle />}

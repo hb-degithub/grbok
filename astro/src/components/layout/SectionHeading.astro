@@ -24,7 +24,7 @@ const { title, eyebrow, description, id = 'section-title', level = 'h2' } = Astr
 const Heading = level;
 ---
 
-<div class="orbital-heading">
+<div class="orbital-heading" data-orbital-reveal>
   <div class="orbital-heading__copy">
     {eyebrow && <p class={orbitalClasses.eyebrow}>{eyebrow}</p>}
     <Heading id={id} class="orbital-heading__title">{title}</Heading>

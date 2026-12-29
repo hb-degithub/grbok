@@ -101,20 +101,25 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
         <a
           href={`/posts/${post.slug}`}
           aria-label={`阅读文章：${post.title}`}
-          className="block border-b border-[var(--sf-line-soft)] py-5 no-underline transition-colors duration-200 hover:bg-[var(--sf-surface)] focus-visible:bg-[var(--sf-surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:py-6"
+          className="relative block rounded-[6px] border-b border-[var(--sf-line-soft)] px-3 py-5 no-underline transition-colors duration-200 hover:bg-[var(--sf-surface-elevated)] focus-visible:bg-[var(--sf-surface-elevated)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)] sm:px-4 sm:py-6"
         >
+          {/* 左侧游标光条：悬停或键盘聚焦时从中心展开 */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-4 left-0 top-4 w-[2.5px] origin-center scale-y-0 rounded-full bg-[var(--sf-accent)] transition-transform duration-200 ease-out group-hover:scale-y-100 group-focus-within:scale-y-100"
+          />
           <div className="flex items-start gap-x-4 gap-y-3 sm:items-center sm:gap-x-6">
             {/* 编号索引 */}
             <span
               aria-hidden="true"
-              className="w-8 shrink-0 pt-1 font-mono text-caption leading-none tracking-[0.12em] text-[var(--sf-ink-3)] sm:pt-0"
+              className="w-8 shrink-0 pt-1 font-mono text-caption leading-none tracking-[0.12em] text-[var(--sf-ink-3)] transition-colors duration-200 group-hover:text-[var(--sf-accent-ink)] sm:pt-0"
             >
               {ordinalLabel}
             </span>
 
             {/* 封面缩略 */}
             {post.cover && (
-              <div className="h-14 w-20 shrink-0 overflow-hidden border border-[var(--sf-line-soft)] sm:h-20 sm:w-28">
+              <div className="h-14 w-20 shrink-0 overflow-hidden rounded-[6px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] sm:h-20 sm:w-28">
                 <img
                   src={withPocketBaseThumb(post.cover, '320x0')}
                   alt={post.title}
@@ -122,7 +127,7 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
                   height={80}
                   loading="lazy"
                   decoding="async"
-                  className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+                  className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.05]"
                 />
               </div>
             )}
@@ -141,7 +146,7 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
 
               <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono text-caption tracking-[0.08em] text-[var(--sf-ink-3)]">
                 {tagNames.map((name) => (
-                  <span key={name} className="border border-[var(--sf-line)] px-1.5 py-0.5 text-[var(--sf-ink-2)]">
+                  <span key={name} className="rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-2 py-0.5 text-[var(--sf-ink-2)] transition-colors duration-200 group-hover:border-[var(--sf-accent)] group-hover:text-[var(--sf-accent-ink)]">
                     {name}
                   </span>
                 ))}
@@ -156,7 +161,7 @@ export default function PostCard({ post, index = 0, ordinal }: PostCardProps) {
             {/* 进入提示：只在桌面显示，hover 时右移并转为强调色 */}
             <span
               aria-hidden="true"
-              className="hidden shrink-0 font-mono text-sm text-[var(--sf-line-control)] transition-transform duration-200 ease-out group-hover:translate-x-1 group-hover:text-[var(--sf-accent)] sm:block"
+              className="hidden shrink-0 font-mono text-sm text-[var(--sf-line-control)] transition-transform duration-200 ease-out group-hover:translate-x-1.5 group-hover:text-[var(--sf-accent-ink)] sm:block"
             >
               →
             </span>

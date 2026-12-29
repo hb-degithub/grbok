@@ -36,6 +36,17 @@
   /* 装饰光晕 / 轨道线：只用于 aria-hidden 的静态场景，不承载信息。 */
   --sf-glow: rgb(11 99 130 / 0.18);
   --sf-orbit: rgb(11 99 130 / 0.22);
+  /* 精密观测站 · 光学表面与景深令牌（三级表面、1px 边缘折射高光、带色相轻投影） */
+  --sf-surface-elevated: #ffffff;
+  --sf-surface-subtle: rgb(232 238 242 / 0.68);
+  --sf-surface-glass: rgb(249 251 252 / 0.82);
+  --sf-hairline: rgb(255 255 255 / 0.82);
+  --sf-shadow-panel: 0 1px 2px rgb(15 23 32 / 0.04), 0 10px 28px -16px rgb(15 23 32 / 0.12);
+  --sf-shadow-float: 0 14px 36px -14px rgb(15 23 32 / 0.18), 0 2px 6px rgb(15 23 32 / 0.06);
+  --sf-shadow-pop: 0 20px 42px -18px rgb(15 23 32 / 0.22), 0 0 0 1px rgb(11 99 130 / 0.14);
+  --sf-accent-soft: rgb(11 99 130 / 0.09);
+  --sf-accent-glow: rgb(11 99 130 / 0.28);
+  --sf-spotlight: rgb(11 99 130 / 0.11);
   --sf-pad: max(clamp(1.25rem, 4vw, 3.5rem), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
   /* 全局层级表：单一事实来源，禁止组件写任意大数 z-index */
   --z-cursor: 30;
@@ -72,6 +83,16 @@
   --sf-scrim: rgb(0 0 0 / 0.74);
   --sf-glow: rgb(76 195 224 / 0.28);
   --sf-orbit: rgb(76 195 224 / 0.34);
+  --sf-surface-elevated: #15222c;
+  --sf-surface-subtle: rgb(14 23 31 / 0.72);
+  --sf-surface-glass: rgb(17 27 35 / 0.8);
+  --sf-hairline: rgb(231 238 244 / 0.08);
+  --sf-shadow-panel: 0 1px 0 rgb(255 255 255 / 0.03) inset, 0 14px 32px -18px rgb(0 0 0 / 0.56);
+  --sf-shadow-float: 0 1px 0 rgb(255 255 255 / 0.06) inset, 0 18px 42px -14px rgb(0 0 0 / 0.72);
+  --sf-shadow-pop: 0 24px 48px -18px rgb(0 0 0 / 0.74), 0 0 24px -10px rgb(76 195 224 / 0.4);
+  --sf-accent-soft: rgb(76 195 224 / 0.12);
+  --sf-accent-glow: rgb(76 195 224 / 0.42);
+  --sf-spotlight: rgb(76 195 224 / 0.14);
 }
 
 /* 共享区块包装：首页热门/评论等子组件复用（子组件内部继续使用 --sf-* 令牌）。
@@ -152,10 +173,258 @@
 .orbital-panel {
   min-width: 0;
   border: 1px solid var(--sf-line-soft);
-  border-radius: var(--radius-lg);
+  border-radius: 10px;
   background: var(--sf-surface);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-panel);
   padding: clamp(1rem, 2.5vw, 1.5rem);
+}
+
+.orbital-panel--elevated {
+  background: var(--sf-surface-elevated);
+  border-color: var(--sf-line);
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-panel);
+}
+
+.orbital-panel--subtle {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-line-soft);
+  box-shadow: none;
+}
+
+/* 浮层磨砂菜单（Header 主题/更多下拉共用，避免在 TSX 散写 backdrop-blur） */
+.orbital-dropdown {
+  border: 1px solid var(--sf-line);
+  border-radius: 10px;
+  background: var(--sf-surface-glass);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-float);
+}
+
+/* 立体弹出与微光联动容器：滚动弹性入场 + 桌面 3D 悬停弹出 + 局部表面微光 */
+.orbital-pop-panel {
+  position: relative;
+  overflow: hidden;
+  transform-style: preserve-3d;
+  will-change: transform, box-shadow;
+  transition:
+    transform 340ms var(--ease-spring),
+    border-color 220ms ease,
+    box-shadow 300ms var(--ease-out-expo),
+    opacity 480ms var(--ease-out-expo);
+}
+
+.orbital-pop-panel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    260px circle at var(--orb-x, 50%) var(--orb-y, 50%),
+    var(--sf-spotlight),
+    transparent 70%
+  );
+  transition: opacity 220ms ease;
+}
+
+.orbital-pop-panel[data-orb-lit='true']::after {
+  opacity: 1;
+}
+
+.orbital-pop-panel:hover {
+  border-color: color-mix(in srgb, var(--sf-accent) 40%, var(--sf-line));
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-pop);
+  transform: perspective(900px) translate3d(0, -5px, 0) scale(1.012) rotateX(var(--orb-tilt-x, 0deg)) rotateY(var(--orb-tilt-y, 0deg));
+}
+
+.orbital-pop-panel:active {
+  transform: perspective(900px) translate3d(0, -1px, 0) scale(0.992);
+}
+
+/* 滚入视口弹性弹出：仅在脚本确认可用后加 .orbital-anim-ready，无 JS 时完全可见 */
+.orbital-anim-ready [data-orbital-reveal] {
+  opacity: 0;
+  transform: translate3d(0, 22px, 0) scale(0.96);
+}
+
+.orbital-anim-ready [data-orbital-reveal].is-orbital-revealed {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 500ms var(--ease-out-expo) var(--orb-delay, 0ms),
+    transform 620ms var(--ease-spring) var(--orb-delay, 0ms),
+    border-color 220ms ease,
+    box-shadow 300ms var(--ease-out-expo);
+}
+
+.orbital-anim-ready .orbital-pop-panel.is-orbital-revealed:hover {
+  transition:
+    transform 320ms var(--ease-spring),
+    border-color 220ms ease,
+    box-shadow 280ms var(--ease-out-expo);
+  transform: perspective(900px) translate3d(0, -5px, 0) scale(1.012) rotateX(var(--orb-tilt-x, 0deg)) rotateY(var(--orb-tilt-y, 0deg));
+}
+
+.orbital-anim-ready .orbital-heading .orbital-eyebrow::before {
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 520ms var(--ease-out-expo) 100ms;
+}
+
+.orbital-anim-ready .orbital-heading.is-orbital-revealed .orbital-eyebrow::before {
+  transform: scaleX(1);
+}
+
+/* 文章页封面画框与续读弹性卡片（不污染组件 TSX 静态约束） */
+.orbital-cover-frame {
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--sf-line);
+  background: var(--sf-surface-elevated);
+  padding: 0.35rem;
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-panel);
+}
+
+.orbital-cover-frame img {
+  border-radius: 7px;
+}
+
+.orbital-continue-tile {
+  display: grid;
+  min-height: 2.75rem;
+  gap: 0.35rem;
+  border-radius: 8px;
+  border: 1px solid var(--sf-line);
+  background: var(--sf-surface-elevated);
+  padding: 0.9rem 1.1rem;
+  text-decoration: none;
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-panel);
+  transition:
+    transform 280ms var(--ease-spring),
+    border-color 180ms ease,
+    box-shadow 240ms var(--ease-out-expo);
+}
+
+.orbital-continue-tile:hover {
+  border-color: var(--sf-accent);
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-pop);
+  transform: translateY(-3px);
+}
+
+.orbital-continue-tile:focus-visible {
+  outline: 2px solid var(--sf-accent);
+  outline-offset: 2px;
+}
+
+/* 主题切换图标与滚轮槽动效（Header 复用） */
+.orbital-theme-icons {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+}
+
+.orbital-theme-icon {
+  position: absolute;
+  inset: 0;
+  transition:
+    opacity 320ms var(--ease-out-expo),
+    transform 440ms var(--ease-spring),
+    filter 300ms ease;
+}
+
+.orbital-theme-icon--sun {
+  opacity: 0;
+  transform: rotate(-80deg) scale(0.45);
+  filter: blur(2px);
+}
+
+.orbital-theme-icon--moon {
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+  filter: blur(0);
+}
+
+.dark .orbital-theme-icon--sun {
+  opacity: 1;
+  transform: rotate(0deg) scale(1);
+  filter: blur(0);
+}
+
+.dark .orbital-theme-icon--moon {
+  opacity: 0;
+  transform: rotate(80deg) scale(0.45);
+  filter: blur(2px);
+}
+
+.orbital-theme-roller {
+  position: relative;
+  display: inline-block;
+  height: 1.15rem;
+  overflow: hidden;
+  line-height: 1.15rem;
+  vertical-align: bottom;
+}
+
+.orbital-theme-roller__track {
+  display: flex;
+  flex-direction: column;
+  transform: translate3d(0, 0, 0);
+  transition: transform 420ms var(--ease-spring);
+}
+
+.dark .orbital-theme-roller__track {
+  transform: translate3d(0, -50%, 0);
+}
+
+.orbital-theme-roller__word {
+  display: block;
+  height: 1.15rem;
+  line-height: 1.15rem;
+  white-space: nowrap;
+  transition: opacity 260ms ease, filter 300ms ease;
+}
+
+.orbital-theme-roller__word--light {
+  opacity: 1;
+  filter: blur(0);
+}
+
+.orbital-theme-roller__word--dark {
+  opacity: 0.25;
+  filter: blur(1.5px);
+}
+
+.dark .orbital-theme-roller__word--light {
+  opacity: 0.25;
+  filter: blur(1.5px);
+}
+
+.dark .orbital-theme-roller__word--dark {
+  opacity: 1;
+  filter: blur(0);
+}
+
+/* 全屏星轨画布容器（不拦截点击/滚动） */
+.orbital-starfield-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.orbital-reading-bar {
+  box-shadow: 0 0 10px var(--sf-accent-glow);
+}
+
+.orbital-toc-bar {
+  border-radius: 999px;
+  box-shadow: 0 0 10px var(--sf-accent-glow);
 }
 
 .orbital-action {
@@ -164,8 +433,8 @@
   gap: 0.5rem;
   min-height: var(--tap, 2.5rem);
   border: 1px solid var(--sf-line-control);
-  border-radius: var(--radius-sm);
-  background: transparent;
+  border-radius: 6px;
+  background: var(--sf-surface-elevated);
   padding-inline: 1rem;
   font-family: var(--font-mono);
   font-size: 0.75rem;
@@ -174,12 +443,23 @@
   text-transform: uppercase;
   color: var(--sf-ink-2);
   text-decoration: none;
-  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    color 0.16s ease,
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.2s ease,
+    transform 0.18s var(--ease-out-expo);
 }
 
 .orbital-action:hover {
   border-color: var(--sf-accent);
   color: var(--sf-accent-ink);
+  box-shadow: 0 6px 16px -10px var(--sf-accent-glow);
+  transform: translateY(-1px);
+}
+
+.orbital-action:active {
+  transform: scale(0.98);
 }
 
 .orbital-action:focus-visible {
@@ -524,11 +804,11 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
 
 /* Blockquote */
 .prose blockquote {
-  border-left: 3px solid var(--sf-accent);
-  padding: 0.875em 1.25em;
+  border-left: 2.5px solid var(--sf-accent);
+  padding: 0.95em 1.25em;
   margin: 1.5em 0;
-  background-color: var(--sf-line-soft);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background-color: var(--sf-surface-subtle);
+  border-radius: 0 8px 8px 0;
   font-style: normal;
   color: var(--sf-ink-2);
 }
@@ -539,8 +819,8 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
   font-size: 0.875em;
   font-weight: 500;
   border-radius: var(--radius-sm);
-  padding: 0.15em 0.4em;
-  background-color: var(--sf-line-soft);
+  padding: 0.15em 0.42em;
+  background-color: var(--sf-accent-soft);
   color: var(--sf-accent-ink);
 }
 
@@ -552,15 +832,16 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
    本条规则不含任何旧调色板令牌，故不在收口范围内。 */
 .prose pre {
   position: relative;
-  background-color: #1e1e2e;
+  background-color: #141c24;
   color: #cdd6f4;
   padding: 1.25em 1.5em;
-  border-radius: var(--radius-lg);
+  border-radius: 10px;
   overflow-x: auto;
   margin: 1.5em 0;
   font-size: 0.875rem;
   line-height: 1.7;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(76, 195, 224, 0.16);
+  box-shadow: var(--sf-shadow-panel);
 }
 
 .prose pre code {
@@ -819,6 +1100,9 @@ header ul, header li { list-style: none; margin: 0; padding: 0; }
   .animate-fade-in-up,
   .animate-fade-in-up-delay-1,
   .animate-fade-in-up-delay-2 { opacity: 1; transform: none; }
+  .orbital-anim-ready [data-orbital-reveal] { opacity: 1; transform: none; }
+  .orbital-pop-panel:hover,
+  .orbital-pop-panel:active { transform: none; }
   html, body { transition: none !important; }
 }
 

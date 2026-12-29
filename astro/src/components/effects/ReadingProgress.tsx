@@ -39,7 +39,7 @@ export default function ReadingProgress() {
     >
       <div
         ref={barRef}
-        className="h-full w-full origin-left bg-[var(--sf-accent)] will-change-transform"
+        className="orbital-reading-bar h-full w-full origin-left bg-[var(--sf-accent)] will-change-transform"
         style={{ transform: 'scaleX(0)' }}
       />
     </div>

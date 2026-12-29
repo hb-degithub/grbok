@@ -417,14 +417,14 @@ describe('共享布局科幻改造 · 首页嵌套旧组件', () => {
 });
 
 describe('共享布局科幻改造 · Dock 视觉层', () => {
-  it('Dock.css 只用 --sf-* 实色/细线/小圆角，无玻璃与重阴影', () => {
+  it('Dock.css 统一消费 --sf-* 光学浮层与液态胶囊令牌，不写死色值并尊重减少动效', () => {
     const css = files.dockCss;
-    expect(css).toContain('var(--sf-');
-    expect(css).not.toContain('backdrop-filter');
-    expect(css, '不得引入重阴影').not.toContain('box-shadow');
+    expect(css).toContain('var(--sf-surface-glass)');
+    expect(css).toContain('var(--sf-shadow-float)');
+    expect(css).toContain('var(--sf-hairline)');
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(css).not.toContain('rgba(');
-    expect(css).toContain('border-radius: 4px');
+    expect(css).toContain('.dock-liquid');
     expect(css).toContain('.dock-item--active');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
   });

@@ -73,7 +73,7 @@ export default function FriendLinkLeaderboard() {
   }, []);
 
   return (
-    <motion.section variants={fadeUp} initial="hidden" whileInView="visible" viewport={{ once: true, margin: '-40px' }} className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5">
+    <motion.section variants={fadeUp} initial="hidden" whileInView="visible" viewport={{ once: true, margin: '-40px' }} className="orbital-panel orbital-panel--elevated orbital-pop-panel p-5">
       <h2 className="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">热门友链</h2>
       <p className="mt-1 text-xs text-[var(--sf-ink-3)]">近 30 天点击排行</p>
       {failed || !stats ? (

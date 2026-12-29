@@ -42,17 +42,17 @@ export default function FeatureCard({ feature, id }: FeatureCardProps) {
   const panelId = `feature-detail-${id ?? fallbackId}`;
 
   return (
-    <div className="h-full rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)]">
+    <div className="orbital-pop-panel h-full rounded-[8px] border border-[var(--sf-line)] bg-[var(--sf-surface-elevated)]">
       <h3 className="font-mono text-sm font-semibold text-[var(--sf-ink)]">
         <button
           type="button"
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen((v) => !v)}
-          className={`flex min-h-[44px] w-full cursor-pointer items-center gap-2 rounded-[3px] px-3 py-2.5 text-left transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-inset focus-visible:outline-none ${
+          className={`flex min-h-[44px] w-full cursor-pointer items-center gap-2 rounded-[8px] px-3.5 py-2.5 text-left transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[var(--sf-accent)] focus-visible:ring-inset focus-visible:outline-none ${
             open
-              ? 'bg-[var(--sf-canvas)] text-[var(--sf-accent-ink)]'
-              : 'text-[var(--sf-ink)] hover:bg-[var(--sf-canvas)]'
+              ? 'bg-[var(--sf-accent-soft)] text-[var(--sf-accent-ink)]'
+              : 'text-[var(--sf-ink)] hover:bg-[var(--sf-line-soft)]'
           }`}
         >
           <span className="min-w-0 flex-1 break-words">{feature.title}</span>

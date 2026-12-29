@@ -233,9 +233,9 @@ export default function TableOfContents({ headings }: TableOfContentsProps) {
       {/* Sliding active indicator */}
       {activeId && !prefersReducedMotion && (
         <motion.div
-          className="absolute left-0 w-0.5 bg-[var(--sf-accent)]"
+          className="orbital-toc-bar absolute left-0 w-[2.5px] bg-[var(--sf-accent)]"
           animate={{ top: activeTop, height: activeHeight }}
-          transition={{ type: 'spring', stiffness: 350, damping: 30 }}
+          transition={{ type: 'spring', stiffness: 320, damping: 28 }}
           aria-hidden="true"
         />
       )}
@@ -243,7 +243,7 @@ export default function TableOfContents({ headings }: TableOfContentsProps) {
       {/* Static indicator for reduced motion */}
       {activeId && prefersReducedMotion && (
         <div
-          className="absolute left-0 w-0.5 bg-[var(--sf-accent)]"
+          className="orbital-toc-bar absolute left-0 w-[2.5px] bg-[var(--sf-accent)]"
           style={{ top: activeTop, height: activeHeight }}
           aria-hidden="true"
         />

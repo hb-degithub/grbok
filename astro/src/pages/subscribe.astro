@@ -13,9 +13,8 @@ const readers = [
 
 <BaseLayout title="订阅" description="通过 RSS 订阅博客更新">
   <section class="mx-auto w-full max-w-3xl px-5 py-16 sm:px-8">
-    <header class="mb-10 border-b border-[var(--sf-line)] pb-6">
-      <p class="mb-3 flex items-center gap-3 font-mono text-caption uppercase tracking-[0.2em] text-[var(--sf-ink-3)]">
-        <span class="h-px w-8 bg-[var(--sf-line-strong)]" aria-hidden="true"></span>
+    <header class="mb-10 border-b border-[var(--sf-line)] pb-6" data-orbital-reveal>
+      <p class="orbital-eyebrow mb-3">
         Subscribe / 01
       </p>
       <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
@@ -25,8 +24,8 @@ const readers = [
       <p class="mt-3 max-w-xl text-[var(--sf-ink-2)]">通过 RSS 订阅，新文章会第一时间出现在你的阅读器里。</p>
     </header>
 
-    <div class="grid gap-4">
-      <section class="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 sm:p-6">
+    <div class="grid gap-5">
+      <section class="orbital-panel orbital-panel--elevated orbital-pop-panel p-5 sm:p-6" data-orbital-reveal data-orbital-delay="40">
         <p class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Feed / 01</p>
         <h2 class="mt-2 text-lg font-semibold tracking-tight text-[var(--sf-ink)]">RSS 订阅地址</h2>
         <p class="mt-2 text-sm leading-7 text-[var(--sf-ink-2)]">
@@ -53,7 +52,7 @@ const readers = [
         </div>
       </section>
 
-      <section class="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-5 sm:p-6">
+      <section class="orbital-panel orbital-pop-panel p-5 sm:p-6" data-orbital-reveal data-orbital-delay="120">
         <p class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">Readers / 02</p>
         <h2 class="mt-2 text-lg font-semibold tracking-tight text-[var(--sf-ink)]">推荐阅读器</h2>
 
@@ -63,7 +62,7 @@ const readers = [
               href={reader.url}
               target="_blank"
               rel="noopener noreferrer"
-              class="group flex flex-col rounded-[3px] border border-[var(--sf-line)] p-4 no-underline transition-colors duration-200 hover:border-[var(--sf-accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+              class="orbital-continue-tile group flex flex-col"
             >
               <span class="text-sm font-semibold text-[var(--sf-ink)] transition-colors duration-200 group-hover:text-[var(--sf-accent-ink)]">
                 {reader.name}

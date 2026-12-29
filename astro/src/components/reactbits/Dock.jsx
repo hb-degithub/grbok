@@ -1,10 +1,27 @@
 import { motion, useMotionValue, useSpring, useTransform, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { Children, cloneElement, useEffect, useMemo, useRef, useState } from 'react';
+import { Children, cloneElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EASE_OUT_EXPO, SPRING_DOCK } from '../../lib/motion';
 
 import './Dock.css';
 
-function DockItem({ children, className = '', href, onClick, mouseX, spring, distance, magnification, baseItemSize, label, active, hasPopup, expanded, prefersReducedMotion }) {
+function DockItem({
+  children,
+  className = '',
+  href,
+  onClick,
+  mouseX,
+  spring,
+  distance,
+  magnification,
+  baseItemSize,
+  label,
+  active,
+  hasPopup,
+  expanded,
+  prefersReducedMotion,
+  onLiquidTarget,
+  registerRef,
+}) {
   const ref = useRef(null);
   const isHovered = useMotionValue(0);
 
@@ -18,6 +35,14 @@ function DockItem({ children, className = '', href, onClick, mouseX, spring, dis
 
   const targetSize = useTransform(mouseDistance, [-distance, 0, distance], [baseItemSize, magnification, baseItemSize]);
   const size = useSpring(targetSize, spring);
+
+  const setNode = useCallback(
+    node => {
+      ref.current = node;
+      registerRef?.(node);
+    },
+    [registerRef],
+  );
 
   const handleKeyDown = e => {
     if (!href && (e.key === 'Enter' || e.key === ' ')) {
@@ -34,13 +59,19 @@ function DockItem({ children, className = '', href, onClick, mouseX, spring, dis
 
   return (
     <Component
-      ref={ref}
+      ref={setNode}
       href={href}
       type={href ? undefined : 'button'}
       style={reducedStyle}
-      onHoverStart={() => isHovered.set(1)}
+      onHoverStart={() => {
+        isHovered.set(1);
+        onLiquidTarget?.(ref.current);
+      }}
       onHoverEnd={() => isHovered.set(0)}
-      onFocus={() => isHovered.set(1)}
+      onFocus={() => {
+        isHovered.set(1);
+        onLiquidTarget?.(ref.current);
+      }}
       onBlur={() => isHovered.set(0)}
       onClick={onClick ? () => onClick(ref.current) : undefined}
       className={`dock-item ${active ? 'dock-item--active' : ''} ${className}`}
@@ -103,6 +134,130 @@ export default function Dock({
   const prefersReducedMotion = useReducedMotion();
   const mouseX = useMotionValue(Infinity);
   const isHovered = useMotionValue(0);
+  const panelRef = useRef(null);
+  const liquidRef = useRef(null);
+  const itemRefs = useRef([]);
+  const liquidState = useRef({
+    x: 0,
+    w: baseItemSize,
+    h: baseItemSize,
+    targetX: 0,
+    targetW: baseItemSize,
+    targetH: baseItemSize,
+    vx: 0,
+    vw: 0,
+    vh: 0,
+    initialized: false,
+    visible: false,
+    raf: 0,
+  });
+
+  const activeIndex = useMemo(() => items.findIndex(item => item.active), [items]);
+
+  const moveLiquidToElement = useCallback(
+    (el, instant = false) => {
+      const pill = liquidRef.current;
+      const panel = panelRef.current;
+      const st = liquidState.current;
+      if (!pill || !panel) return;
+
+      if (!el) {
+        st.visible = false;
+        pill.style.opacity = '0';
+        return;
+      }
+
+      const nextX = el.offsetLeft;
+      const nextW = el.offsetWidth || baseItemSize;
+      const nextH = el.offsetHeight || baseItemSize;
+      if (!nextW || !nextH) return;
+
+      st.targetX = nextX;
+      st.targetW = nextW;
+      st.targetH = nextH;
+      st.visible = true;
+
+      if (!st.initialized || instant || prefersReducedMotion || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        st.initialized = true;
+        st.x = nextX;
+        st.w = nextW;
+        st.h = nextH;
+        st.vx = 0;
+        st.vw = 0;
+        st.vh = 0;
+        pill.style.opacity = '1';
+        pill.style.width = `${st.w}px`;
+        pill.style.height = `${st.h}px`;
+        pill.style.transform = `translate3d(${st.x}px, 0, 0) scale3d(1, 1, 1)`;
+        return;
+      }
+
+      const step = () => {
+        st.raf = 0;
+        const stiffness = 0.2;
+        const damping = 0.68;
+        st.vx = (st.vx + (st.targetX - st.x) * stiffness) * damping;
+        st.vw = (st.vw + (st.targetW - st.w) * stiffness) * damping;
+        st.vh = (st.vh + (st.targetH - st.h) * stiffness) * damping;
+        st.x += st.vx;
+        st.w += st.vw;
+        st.h += st.vh;
+
+        const speed = Math.abs(st.vx);
+        const stretchX = Math.min(0.36, speed * 0.022);
+        const squashY = Math.min(0.18, speed * 0.01);
+        const skew = Math.max(-6, Math.min(6, st.vx * 0.3));
+
+        pill.style.opacity = st.visible ? '1' : '0';
+        pill.style.width = `${Math.max(24, st.w)}px`;
+        pill.style.height = `${Math.max(24, st.h)}px`;
+        pill.style.transform = `translate3d(${st.x}px, 0, 0) scaleX(${(1 + stretchX).toFixed(4)}) scaleY(${(1 - squashY).toFixed(4)}) skewX(${skew.toFixed(2)}deg)`;
+
+        if (
+          Math.abs(st.targetX - st.x) > 0.14 ||
+          Math.abs(st.vx) > 0.08 ||
+          Math.abs(st.targetW - st.w) > 0.14 ||
+          Math.abs(st.vw) > 0.08
+        ) {
+          st.raf = window.requestAnimationFrame(step);
+        } else {
+          st.x = st.targetX;
+          st.w = st.targetW;
+          st.h = st.targetH;
+          st.vx = 0;
+          st.vw = 0;
+          st.vh = 0;
+          pill.style.width = `${st.w}px`;
+          pill.style.height = `${st.h}px`;
+          pill.style.transform = `translate3d(${st.x}px, 0, 0) scale3d(1, 1, 1)`;
+        }
+      };
+
+      if (!st.raf) st.raf = window.requestAnimationFrame(step);
+    },
+    [baseItemSize, prefersReducedMotion],
+  );
+
+  const syncToActive = useCallback(
+    (instant = false) => {
+      const activeEl = activeIndex >= 0 ? itemRefs.current[activeIndex] ?? null : null;
+      moveLiquidToElement(activeEl, instant);
+    },
+    [activeIndex, moveLiquidToElement],
+  );
+
+  useEffect(() => {
+    syncToActive(false);
+    const onResize = () => syncToActive(true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (liquidState.current.raf) {
+        window.cancelAnimationFrame(liquidState.current.raf);
+        liquidState.current.raf = 0;
+      }
+    };
+  }, [syncToActive]);
 
   const maxHeight = useMemo(
     () => Math.max(dockHeight, magnification + magnification / 2 + 4),
@@ -118,6 +273,7 @@ export default function Dock({
   return (
     <motion.div style={outerStyle} className="dock-outer">
       <motion.div
+        ref={panelRef}
         onMouseMove={({ pageX }) => {
           if (!prefersReducedMotion) {
             isHovered.set(1);
@@ -127,12 +283,19 @@ export default function Dock({
         onMouseLeave={() => {
           isHovered.set(0);
           mouseX.set(Infinity);
+          syncToActive(false);
         }}
         className={`dock-panel ${className}`}
         style={{ height: panelHeight }}
         role="toolbar"
         aria-label="站点导航工具栏"
       >
+        {/* 液态过渡胶囊：在图标底层随悬停/激活项平滑滑移并产生速度拉伸形变 */}
+        <span ref={liquidRef} className="dock-liquid" aria-hidden="true">
+          <span className="dock-liquid__sheen" />
+          <span className="dock-liquid__bar" />
+        </span>
+
         {items.map((item, index) => (
           <DockItem
             key={index}
@@ -149,6 +312,10 @@ export default function Dock({
             hasPopup={item.hasPopup}
             expanded={item.expanded}
             prefersReducedMotion={prefersReducedMotion}
+            onLiquidTarget={el => moveLiquidToElement(el, false)}
+            registerRef={node => {
+              itemRefs.current[index] = node;
+            }}
           >
             <DockIcon>{item.icon}</DockIcon>
             <DockLabel>{item.label}</DockLabel>

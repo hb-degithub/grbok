@@ -57,7 +57,7 @@ export default function FriendLinksGrid() {
 
   if (visibleLinks.length === 0) {
     return (
-      <div className="rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-10 text-center text-sm text-[var(--sf-ink-3)]">
+      <div className="orbital-panel orbital-panel--subtle p-10 text-center text-sm text-[var(--sf-ink-3)]">
         暂无友链，欢迎通过下方邮箱申请互换。
       </div>
     );
@@ -74,7 +74,7 @@ export default function FriendLinksGrid() {
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => trackLinkClick(link.url)}
-            className="group focus-ring flex items-start gap-3 rounded-[3px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-4 no-underline transition-colors duration-200 hover:border-[var(--sf-accent)]"
+            className="orbital-panel orbital-panel--elevated orbital-pop-panel group focus-ring flex items-start gap-3 p-4 no-underline"
           >
             {link.avatar ? (
               <img

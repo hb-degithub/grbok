@@ -208,25 +208,27 @@ export default function RequestPath() {
 
   return (
     <div
-      className={cn(orbitalClasses.panel, 'relative flex w-full flex-col')}
+      className={cn(orbitalClasses.panel, 'orbital-panel--elevated orbital-pop-panel relative flex w-full flex-col')}
       data-request-path="true"
       data-request-overall={overallKey}
+      data-orbital-reveal
+      data-orbital-delay="120"
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -left-px -top-px h-3 w-3 border-l border-t border-[var(--sf-line-strong)]"
+        className="pointer-events-none absolute left-0 top-0 h-3 w-3 border-l border-t border-[var(--sf-accent)] opacity-60"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -right-px -top-px h-3 w-3 border-r border-t border-[var(--sf-line-strong)]"
+        className="pointer-events-none absolute right-0 top-0 h-3 w-3 border-r border-t border-[var(--sf-accent)] opacity-60"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-px -left-px h-3 w-3 border-b border-l border-[var(--sf-line-strong)]"
+        className="pointer-events-none absolute bottom-0 left-0 h-3 w-3 border-b border-l border-[var(--sf-accent)] opacity-60"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-px -right-px h-3 w-3 border-b border-r border-[var(--sf-line-strong)]"
+        className="pointer-events-none absolute bottom-0 right-0 h-3 w-3 border-b border-r border-[var(--sf-accent)] opacity-60"
       />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--sf-line-soft)] pb-3">

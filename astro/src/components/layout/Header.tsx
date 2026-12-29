@@ -207,13 +207,29 @@ export default function Header() {
 
   const activeThemeLabel = useMemo(() => themeOptions.find((item) => item.mode === themeMode)?.label ?? '跟随系统', [themeMode]);
 
-  const setMode = (mode: ThemeMode) => {
+  const setMode = (mode: ThemeMode, event?: React.MouseEvent<HTMLButtonElement>) => {
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, mode);
     } catch {
       // Storage blocked (Safari private mode etc.) — still apply theme for this session.
     }
-    (window as unknown as { __blogApplyTheme?: () => void }).__blogApplyTheme?.();
+    const triggerEl = event?.currentTarget ?? activeTriggerRef.current;
+    const rect = triggerEl?.getBoundingClientRect();
+    const hasCoords = Boolean(event && (event.clientX !== 0 || event.clientY !== 0));
+    const origin = hasCoords && event
+      ? { x: event.clientX, y: event.clientY }
+      : rect
+        ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+        : null;
+    const win = window as unknown as {
+      __blogApplyTheme?: () => void;
+      __blogApplyThemeAt?: (o: { x: number; y: number } | null) => void;
+    };
+    if (origin && typeof win.__blogApplyThemeAt === 'function') {
+      win.__blogApplyThemeAt(origin);
+    } else {
+      win.__blogApplyTheme?.();
+    }
     window.dispatchEvent(new Event('blog-theme-change'));
     closeMenus(true);
   };
@@ -243,7 +259,16 @@ export default function Header() {
         active: false,
       },
       {
-        icon: <Icon d={resolvedTheme === 'dark' ? 'M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z' : 'M12 3v2m0 14v2m7.071-16.071-1.414 1.414M6.343 17.657l-1.414 1.414M21 12h-2M5 12H3m16.071 7.071-1.414-1.414M6.343 6.343 4.929 4.929M16 12a4 4 0 11-8 0 4 4 0 018 0z'} />,
+        icon: (
+          <span className="orbital-theme-icons" aria-hidden="true">
+            <svg className="orbital-theme-icon orbital-theme-icon--sun" width={22} height={22} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M12 3v2m0 14v2m7.071-16.071-1.414 1.414M6.343 17.657l-1.414 1.414M21 12h-2M5 12H3m16.071 7.071-1.414-1.414M6.343 6.343 4.929 4.929M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+            </svg>
+            <svg className="orbital-theme-icon orbital-theme-icon--moon" width={22} height={22} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
+            </svg>
+          </span>
+        ),
         label: `主题：${activeThemeLabel}`,
         onClick: (triggerEl?: HTMLElement | null) => {
           if (closedByOutsideClickRef.current) { closedByOutsideClickRef.current = false; return; }
@@ -345,18 +370,27 @@ export default function Header() {
                 exit="exit"
                 style={{ left: `${menuLeft}px` }}
                 onKeyDown={handleMenuKeyDown}
-                className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] origin-top overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
+                className="orbital-dropdown pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] origin-top overflow-hidden p-1.5"
                 role="menu"
               >
+                <div className="mb-1 flex items-center justify-between border-b border-[var(--sf-line-soft)] px-2.5 py-1.5 font-mono text-caption text-[var(--sf-ink-3)]" aria-hidden="true">
+                  <span>当前界面</span>
+                  <span className="orbital-theme-roller text-[var(--sf-accent-ink)]">
+                    <span className="orbital-theme-roller__track">
+                      <span className="orbital-theme-roller__word orbital-theme-roller__word--light">浅色模式</span>
+                      <span className="orbital-theme-roller__word orbital-theme-roller__word--dark">暗色模式</span>
+                    </span>
+                  </span>
+                </div>
                 {themeOptions.map((item) => (
                   <button
                     key={item.mode}
                     type="button"
-                    onClick={() => setMode(item.mode)}
+                    onClick={(e) => setMode(item.mode, e)}
                     className={cn(
                       'focus-ring flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-3 rounded-[4px] px-3 py-2 text-left leading-snug transition-colors',
                       themeMode === item.mode
-                        ? 'bg-[var(--sf-line-soft)] text-[var(--sf-ink)]'
+                        ? 'bg-[var(--sf-accent-soft)] text-[var(--sf-accent-ink)]'
                         : 'text-[var(--sf-ink-2)] hover:bg-[var(--sf-line-soft)] hover:text-[var(--sf-ink)]'
                     )}
                     role="menuitemradio"
@@ -386,7 +420,7 @@ export default function Header() {
                 exit="exit"
                 style={{ left: `${menuLeft}px` }}
                 onKeyDown={handleMenuKeyDown}
-                className="pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] origin-top overflow-hidden rounded-[4px] border border-[var(--sf-line)] bg-[var(--sf-surface)] p-1.5"
+                className="orbital-dropdown pointer-events-auto fixed top-20 w-[min(14rem,calc(100vw-2rem))] origin-top overflow-hidden p-1.5"
                 role="menu"
               >
                 {MORE_LINKS.map((item) => (

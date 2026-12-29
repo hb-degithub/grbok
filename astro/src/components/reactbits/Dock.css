@@ -1,5 +1,6 @@
-/* Dock 视觉层：实色表面 + 冷灰细线 + 4px 小圆角，不使用玻璃/重阴影。
-   深浅主题由 global.css 的 --sf-* 令牌整体切换，交互（放大/键盘/焦点）全部保留在 Dock.jsx。 */
+/* Dock 视觉层（精密观测站光学浮条）：
+   颜色/浮层/阴影全部复用 global.css 的 --sf-* 令牌（不写死任何色值），
+   液态胶囊（.dock-liquid）由 Dock.jsx 弹簧物理驱动，交互与键盘语义全部保留。 */
 
 .dock-outer {
   margin: 0;
@@ -18,20 +19,78 @@
   display: flex;
   align-items: flex-start;
   width: fit-content;
-  gap: 0.5rem;
-  border-radius: 4px;
-  background-color: var(--sf-surface);
+  gap: 0.45rem;
+  border-radius: 12px;
+  background-color: var(--sf-surface-glass);
+  backdrop-filter: blur(16px) saturate(155%);
+  -webkit-backdrop-filter: blur(16px) saturate(155%);
   border: 1px solid var(--sf-line);
-  padding: 0 0.5rem 0.5rem;
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-float);
+  padding: 0.45rem 0.55rem 0.5rem;
   pointer-events: auto;
+  transition:
+    padding 240ms var(--ease-out-expo),
+    border-color 200ms ease,
+    box-shadow 260ms ease;
+}
+
+.dock-panel--scrolled {
+  border-color: color-mix(in srgb, var(--sf-accent) 26%, var(--sf-line));
+  box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-pop);
+}
+
+/* 液态滑动玻璃胶囊：在图标底层滑移 + 速度拉伸形变 + 底部发光液面短线 */
+.dock-liquid {
+  position: absolute;
+  left: 0;
+  top: 0.45rem;
+  z-index: 0;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--sf-accent) 34%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--sf-accent) 16%, var(--sf-surface-elevated)) 0%,
+    var(--sf-accent-soft) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 var(--sf-hairline),
+    inset 0 -6px 12px -8px var(--sf-accent-glow),
+    0 6px 16px -8px var(--sf-accent-glow);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, width, height;
+  overflow: hidden;
+  transition: opacity 180ms ease;
+}
+
+.dock-liquid__sheen {
+  position: absolute;
+  inset: 0 15% auto 15%;
+  height: 44%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--sf-hairline), transparent);
+  opacity: 0.65;
+}
+
+.dock-liquid__bar {
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  width: 16px;
+  height: 2.5px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background-color: var(--sf-accent);
+  box-shadow: 0 0 10px var(--sf-accent-glow);
 }
 
 .dock-item {
   position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 4px;
+  border-radius: 9px;
   background-color: transparent;
   border: 1px solid transparent;
   cursor: pointer;
@@ -40,31 +99,24 @@
   font: inherit;
   text-decoration: none;
   transition:
-    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
-    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+    border-color 160ms var(--ease-out-expo),
+    color 160ms var(--ease-out-expo),
+    transform 180ms var(--ease-spring);
 }
 
 .dock-item:active {
-  transform: scale(0.95);
+  transform: scale(0.93);
 }
 
 .dock-item:hover {
-  border-color: var(--sf-line-strong);
-  background-color: var(--sf-line-soft);
   color: var(--sf-ink);
 }
 
 .dock-item--active {
-  border-color: var(--sf-accent);
-  background-color: var(--sf-line-soft);
-  color: var(--sf-accent);
+  color: var(--sf-accent-ink);
 }
 
 .dock-item--active:hover {
-  border-color: var(--sf-accent);
-  background-color: var(--sf-line-soft);
   color: var(--sf-accent-ink);
 }
 
@@ -76,14 +128,16 @@
 
 .dock-label {
   position: absolute;
-  bottom: -1.75rem;
+  bottom: -2rem;
   left: 50%;
   width: fit-content;
   white-space: pre;
-  border-radius: 2px;
+  border-radius: 6px;
   border: 1px solid var(--sf-line);
-  background-color: var(--sf-surface);
-  padding: 0.125rem 0.5rem;
+  background-color: var(--sf-surface-elevated);
+  box-shadow: var(--sf-shadow-panel);
+  padding: 0.175rem 0.55rem;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
   color: var(--sf-ink);
   transform: translateX(-50%);

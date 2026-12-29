@@ -89,7 +89,7 @@ const controlDisabledClass =
         </div>
       ) : (
         <>
-          <nav aria-label="归档年份" class="mt-6 border-y border-[var(--sf-line)] py-3">
+          <nav aria-label="归档年份" class="mt-6 border-y border-[var(--sf-line)] py-3" data-orbital-reveal>
             <ul class="m-0 flex list-none flex-wrap gap-2 p-0">
               {snapshot.years.map((entry) => (
                 <li>
@@ -97,10 +97,10 @@ const controlDisabledClass =
                     href={buildArchiveHref(entry.year, 1)}
                     aria-current={entry.year === selectedYear ? "page" : undefined}
                     class:list={[
-                      "inline-flex items-baseline gap-2 rounded-[3px] border px-3 py-1.5 font-mono text-sm no-underline transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]",
+                      "inline-flex items-baseline gap-2 rounded-[6px] border px-3 py-1.5 font-mono text-sm no-underline transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]",
                       entry.year === selectedYear
-                        ? "border-[var(--sf-accent)] text-[var(--sf-accent-ink)]"
-                        : "border-[var(--sf-line)] text-[var(--sf-ink-2)] hover:border-[var(--sf-line-strong)] hover:text-[var(--sf-ink)]",
+                        ? "border-[var(--sf-accent)] bg-[var(--sf-accent-soft)] text-[var(--sf-accent-ink)]"
+                        : "border-[var(--sf-line)] bg-[var(--sf-surface-elevated)] text-[var(--sf-ink-2)] hover:-translate-y-0.5 hover:border-[var(--sf-accent)] hover:text-[var(--sf-ink)]",
                     ]}
                   >
                     <span>{entry.year}</span>
@@ -161,8 +161,8 @@ const controlDisabledClass =
                 <>
                   {snapshot.groups.map((yearGroup) => (
                     <div>
-                      {yearGroup.months.map((monthGroup) => (
-                        <div class="archive-month mt-5">
+                      {yearGroup.months.map((monthGroup, monthIdx) => (
+                        <div class="archive-month mt-6" data-orbital-reveal data-orbital-delay={String(Math.min(monthIdx, 6) * 50)}>
                           <h3 class="font-mono text-caption uppercase tracking-[0.18em] text-[var(--sf-ink-3)]">
                             {monthGroup.month} 月
                           </h3>
@@ -171,7 +171,7 @@ const controlDisabledClass =
                               <li>
                                 <a
                                   href={"/posts/" + post.slug}
-                                  class="archive-entry group flex items-baseline gap-4 py-1.5 text-sm no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
+                                  class="archive-entry group flex items-baseline gap-4 rounded-[6px] px-2.5 py-2 text-sm no-underline transition-colors duration-200 hover:bg-[var(--sf-surface-elevated)] focus-visible:bg-[var(--sf-surface-elevated)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sf-accent)]"
                                 >
                                   <time
                                     datetime={post.published_at}
@@ -295,7 +295,8 @@ const controlDisabledClass =
     .archive-entry:hover::before,
     .archive-entry:focus-visible::before {
       background: var(--sf-accent);
-      transform: scale(1.6);
+      box-shadow: 0 0 8px var(--sf-accent-glow);
+      transform: scale(1.7);
     }
 
     @media (prefers-reduced-motion: reduce) {

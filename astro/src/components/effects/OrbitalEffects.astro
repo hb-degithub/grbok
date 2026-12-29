@@ -1,0 +1,563 @@
+---
+/**
+ * 轨道日志 · 全站轻量光学交互特效层（纯静态 Astro 壳 + 轻量脚本，零 React 水合）：
+ * 1. 全屏星轨拖尾（响应桌面鼠标与移动端手指滑屏 + 点击星芒绽放 + 滚动星尘视差 + 主题扩散同步星波）；
+ * 2. 滚入视口弹性弹出（[data-orbital-reveal]）与桌面悬停立体弹出/微光响应（.orbital-pop-panel）；
+ * 3. 滚动视差（[data-orbital-parallax]）与顶栏 Dock 滚动紧致形变（.dock-panel--scrolled）。
+ *
+ * 严格遵循：
+ * - aria-hidden + pointer-events:none，不参与命中测试与可访问树；
+ * - prefers-reduced-motion: reduce 时只画静态微星且关闭所有动画循环；
+ * - 静止或页面隐藏时自动停帧，零后台空转开销。
+ */
+---
+
+<canvas id="orbital-starfield-canvas" class="orbital-starfield-canvas" aria-hidden="true"></canvas>
+
+<script>
+  const initOrbitalEffects = () => {
+    const win = window as unknown as { __orbitalEffectsInit?: boolean };
+    if (win.__orbitalEffectsInit) return;
+    win.__orbitalEffectsInit = true;
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // 1. 全屏星轨拖尾画布
+    const canvas = document.getElementById('orbital-starfield-canvas') as HTMLCanvasElement | null;
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        interface TrailPoint {
+          x: number;
+          y: number;
+          bornAt: number;
+          nx: number;
+          ny: number;
+        }
+        interface StarDust {
+          x: number;
+          y: number;
+          vx: number;
+          vy: number;
+          size: number;
+          bornAt: number;
+          life: number;
+          curve: number;
+          bright: boolean;
+        }
+        interface StarBurstRing {
+          x: number;
+          y: number;
+          radius: number;
+          maxRadius: number;
+          bornAt: number;
+          life: number;
+        }
+        interface AmbientStar {
+          x: number;
+          y: number;
+          z: number;
+          r: number;
+          alpha: number;
+          phase: number;
+        }
+
+        let width = 0;
+        let height = 0;
+        let dpr = 1;
+        let stars: AmbientStar[] = [];
+        const trail: TrailPoint[] = [];
+        const dust: StarDust[] = [];
+        const rings: StarBurstRing[] = [];
+        const head = { x: -9999, y: -9999, active: false, lastMoveAt: 0 };
+        let lastScrollY = window.scrollY;
+        let scrollVel = 0;
+
+        let palette = {
+          starRgb: '15, 23, 32',
+          trailRgb: '11, 99, 130',
+          coreRgb: '8, 74, 97',
+          glowRgb: '11, 99, 130',
+          starOpacity: 0.18,
+          trailOpacity: 0.65,
+          haloOpacity: 0.11,
+        };
+
+        const refreshPalette = () => {
+          const isDark = document.documentElement.classList.contains('dark');
+          if (isDark) {
+            palette = {
+              starRgb: '231, 238, 244',
+              trailRgb: '76, 195, 224',
+              coreRgb: '220, 247, 255',
+              glowRgb: '76, 195, 224',
+              starOpacity: 0.3,
+              trailOpacity: 0.85,
+              haloOpacity: 0.18,
+            };
+          } else {
+            palette = {
+              starRgb: '15, 23, 32',
+              trailRgb: '11, 99, 130',
+              coreRgb: '8, 74, 97',
+              glowRgb: '11, 99, 130',
+              starOpacity: 0.18,
+              trailOpacity: 0.65,
+              haloOpacity: 0.11,
+            };
+          }
+        };
+
+        const seedStars = () => {
+          width = window.innerWidth;
+          height = window.innerHeight;
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.round(width * dpr);
+          canvas.height = Math.round(height * dpr);
+          canvas.style.width = `${width}px`;
+          canvas.style.height = `${height}px`;
+
+          const count = width < 640 ? 44 : 76;
+          stars = Array.from({ length: count }, (_, idx) => {
+            const s1 = Math.sin(idx * 12.9898 + 1.23) * 43758.5453;
+            const s2 = Math.sin(idx * 78.233 + 4.56) * 43758.5453;
+            const s3 = Math.sin(idx * 39.425 + 7.89) * 43758.5453;
+            const fx = s1 - Math.floor(s1);
+            const fy = s2 - Math.floor(s2);
+            const fz = s3 - Math.floor(s3);
+            return {
+              x: fx * width,
+              y: fy * height,
+              z: 0.28 + fz * 0.72,
+              r: 0.65 + fz * 1.1,
+              alpha: 0.35 + fz * 0.65,
+              phase: idx * 0.73,
+            };
+          });
+        };
+
+        let rafId = 0;
+        const TRAIL_LIFE = 620;
+        const MAX_TRAIL = 32;
+
+        const drawStaticStars = () => {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, width, height);
+          for (let i = 0; i < stars.length; i++) {
+            const st = stars[i];
+            ctx.fillStyle = `rgba(${palette.starRgb}, ${st.alpha * palette.starOpacity})`;
+            ctx.beginPath();
+            ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        };
+
+        const renderFrame = (now: number) => {
+          rafId = 0;
+          if (document.visibilityState === 'hidden') return;
+
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, width, height);
+
+          scrollVel *= 0.88;
+          if (Math.abs(scrollVel) < 0.08) scrollVel = 0;
+
+          for (let i = 0; i < stars.length; i++) {
+            const st = stars[i];
+            if (scrollVel !== 0) {
+              st.y -= scrollVel * st.z * 0.5;
+              if (st.y < -12) st.y += height + 24;
+              if (st.y > height + 12) st.y -= height + 24;
+            }
+            const twinkle = 0.78 + 0.22 * Math.sin(now * 0.0016 + st.phase);
+            const alpha = st.alpha * palette.starOpacity * twinkle;
+            if (Math.abs(scrollVel) > 1.2) {
+              const streak = Math.min(20, Math.abs(scrollVel) * st.z * 0.82);
+              const dir = scrollVel > 0 ? 1 : -1;
+              ctx.strokeStyle = `rgba(${palette.trailRgb}, ${Math.min(0.42, alpha * 1.35)})`;
+              ctx.lineWidth = st.r * 0.95;
+              ctx.lineCap = 'round';
+              ctx.beginPath();
+              ctx.moveTo(st.x, st.y);
+              ctx.lineTo(st.x, st.y + dir * streak);
+              ctx.stroke();
+            } else {
+              ctx.fillStyle = `rgba(${palette.starRgb}, ${alpha})`;
+              ctx.beginPath();
+              ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          while (trail.length > 0 && now - trail[0].bornAt > TRAIL_LIFE) {
+            trail.shift();
+          }
+
+          if (trail.length >= 2) {
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let i = 1; i < trail.length; i++) {
+              const p0 = trail[i - 1];
+              const p1 = trail[i];
+              const age = 1 - (now - p1.bornAt) / TRAIL_LIFE;
+              const ratio = i / (trail.length - 1);
+              const energy = Math.max(0, age * ratio);
+              if (energy <= 0.01) continue;
+
+              ctx.strokeStyle = `rgba(${palette.glowRgb}, ${energy * 0.16})`;
+              ctx.lineWidth = 2 + energy * 9.5;
+              ctx.beginPath();
+              ctx.moveTo(p0.x, p0.y);
+              ctx.lineTo(p1.x, p1.y);
+              ctx.stroke();
+
+              ctx.strokeStyle = `rgba(${palette.trailRgb}, ${energy * palette.trailOpacity})`;
+              ctx.lineWidth = 0.8 + energy * 2.3;
+              ctx.beginPath();
+              ctx.moveTo(p0.x, p0.y);
+              ctx.lineTo(p1.x, p1.y);
+              ctx.stroke();
+
+              if (energy > 0.35) {
+                ctx.strokeStyle = `rgba(${palette.coreRgb}, ${(energy - 0.35) * 1.05})`;
+                ctx.lineWidth = 0.9;
+                ctx.beginPath();
+                ctx.moveTo(p0.x, p0.y);
+                ctx.lineTo(p1.x, p1.y);
+                ctx.stroke();
+              }
+
+              const offset = 5.2 + (1 - ratio) * 3.8;
+              ctx.strokeStyle = `rgba(${palette.trailRgb}, ${energy * 0.3})`;
+              ctx.lineWidth = 0.75;
+              ctx.beginPath();
+              ctx.moveTo(p0.x + p0.nx * offset, p0.y + p0.ny * offset);
+              ctx.lineTo(p1.x + p1.nx * offset, p1.y + p1.ny * offset);
+              ctx.stroke();
+            }
+          }
+
+          const headAge = head.active ? Math.max(0, 1 - (now - head.lastMoveAt) / 700) : 0;
+          if (headAge > 0.02 && head.x > -9000) {
+            const halo = ctx.createRadialGradient(head.x, head.y, 0, head.x, head.y, 40);
+            halo.addColorStop(0, `rgba(${palette.glowRgb}, ${palette.haloOpacity * headAge})`);
+            halo.addColorStop(1, `rgba(${palette.glowRgb}, 0)`);
+            ctx.fillStyle = halo;
+            ctx.beginPath();
+            ctx.arc(head.x, head.y, 40, 0, Math.PI * 2);
+            ctx.fill();
+
+            const flare = 8 * headAge;
+            ctx.strokeStyle = `rgba(${palette.coreRgb}, ${0.58 * headAge})`;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(head.x - flare, head.y);
+            ctx.lineTo(head.x + flare, head.y);
+            ctx.moveTo(head.x, head.y - flare);
+            ctx.lineTo(head.x, head.y + flare);
+            ctx.stroke();
+
+            ctx.fillStyle = `rgba(${palette.coreRgb}, ${0.88 * headAge})`;
+            ctx.beginPath();
+            ctx.arc(head.x, head.y, 2 * headAge + 0.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          for (let i = dust.length - 1; i >= 0; i--) {
+            const p = dust[i];
+            const elapsed = now - p.bornAt;
+            if (elapsed >= p.life) {
+              dust.splice(i, 1);
+              continue;
+            }
+            const t = 1 - elapsed / p.life;
+            const cosC = Math.cos(p.curve);
+            const sinC = Math.sin(p.curve);
+            const nvx = p.vx * cosC - p.vy * sinC;
+            const nvy = p.vx * sinC + p.vy * cosC;
+            p.vx = nvx * 0.965;
+            p.vy = nvy * 0.965;
+            p.x += p.vx;
+            p.y += p.vy;
+
+            const rgb = p.bright ? palette.coreRgb : palette.trailRgb;
+            ctx.fillStyle = `rgba(${rgb}, ${t * t * 0.82})`;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, Math.max(0.5, p.size * t), 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          for (let i = rings.length - 1; i >= 0; i--) {
+            const rg = rings[i];
+            const progress = (now - rg.bornAt) / rg.life;
+            if (progress >= 1) {
+              rings.splice(i, 1);
+              continue;
+            }
+            const eased = 1 - Math.pow(1 - progress, 3);
+            const curR = rg.radius + (rg.maxRadius - rg.radius) * eased;
+            const alpha = (1 - progress) * 0.42;
+            ctx.strokeStyle = `rgba(${palette.trailRgb}, ${alpha})`;
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.arc(rg.x, rg.y, curR, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+
+          if (
+            trail.length > 0 ||
+            dust.length > 0 ||
+            rings.length > 0 ||
+            headAge > 0.02 ||
+            Math.abs(scrollVel) > 0.08
+          ) {
+            rafId = requestAnimationFrame(renderFrame);
+          }
+        };
+
+        const scheduleRender = () => {
+          if (reduced) {
+            drawStaticStars();
+            return;
+          }
+          if (!rafId) rafId = requestAnimationFrame(renderFrame);
+        };
+
+        const pushTrailPoint = (x: number, y: number) => {
+          if (reduced) return;
+          const now = performance.now();
+          const prev = trail[trail.length - 1];
+          const dx = prev ? x - prev.x : 0;
+          const dy = prev ? y - prev.y : 0;
+          const dist = Math.hypot(dx, dy);
+
+          head.x = x;
+          head.y = y;
+          head.active = true;
+          head.lastMoveAt = now;
+
+          if (prev && dist < 3.5) {
+            scheduleRender();
+            return;
+          }
+
+          const nx = dist > 0.01 ? -dy / dist : 0;
+          const ny = dist > 0.01 ? dx / dist : 1;
+          trail.push({ x, y, bornAt: now, nx, ny });
+          if (trail.length > MAX_TRAIL) trail.shift();
+
+          const emitCount = dist > 26 ? 2 : 1;
+          for (let k = 0; k < emitCount; k++) {
+            const spread = (Math.random() - 0.5) * 1.3;
+            dust.push({
+              x: x + nx * (Math.random() - 0.5) * 7,
+              y: y + ny * (Math.random() - 0.5) * 7,
+              vx: dx * 0.042 + (Math.random() - 0.5) * 0.85 + nx * spread * 0.35,
+              vy: dy * 0.042 + (Math.random() - 0.5) * 0.85 + ny * spread * 0.35,
+              size: 1.05 + Math.random() * 1.35,
+              bornAt: now,
+              life: 500 + Math.random() * 440,
+              curve: (Math.random() - 0.5) * 0.042,
+              bright: Math.random() > 0.55,
+            });
+          }
+          if (dust.length > 84) dust.splice(0, dust.length - 84);
+          scheduleRender();
+        };
+
+        const spawnStarBurst = (x: number, y: number, maxR?: number) => {
+          if (reduced) return;
+          const now = performance.now();
+          rings.push({
+            x,
+            y,
+            radius: 6,
+            maxRadius: maxR ?? (width < 640 ? 92 : 126),
+            bornAt: now,
+            life: maxR ? 720 : 600,
+          });
+          if (rings.length > 4) rings.shift();
+
+          const sparks = maxR ? 10 : 7;
+          for (let i = 0; i < sparks; i++) {
+            const angle = (Math.PI * 2 * i) / sparks + (Math.random() - 0.5) * 0.35;
+            const speed = 1.5 + Math.random() * 2;
+            dust.push({
+              x,
+              y,
+              vx: Math.cos(angle) * speed,
+              vy: Math.sin(angle) * speed,
+              size: 1.5 + Math.random() * 1.1,
+              bornAt: now,
+              life: 620 + Math.random() * 320,
+              curve: (i % 2 === 0 ? 1 : -1) * 0.036,
+              bright: i % 2 === 0,
+            });
+          }
+          scheduleRender();
+        };
+
+        refreshPalette();
+        seedStars();
+        drawStaticStars();
+
+        window.addEventListener('pointermove', (e) => pushTrailPoint(e.clientX, e.clientY), { passive: true });
+        window.addEventListener(
+          'pointerdown',
+          (e) => {
+            pushTrailPoint(e.clientX, e.clientY);
+            spawnStarBurst(e.clientX, e.clientY);
+          },
+          { passive: true },
+        );
+        window.addEventListener(
+          'touchmove',
+          (e) => {
+            const t = e.touches[0];
+            if (t) pushTrailPoint(t.clientX, t.clientY);
+          },
+          { passive: true },
+        );
+        window.addEventListener(
+          'scroll',
+          () => {
+            const cur = window.scrollY;
+            const delta = cur - lastScrollY;
+            lastScrollY = cur;
+            scrollVel = Math.max(-26, Math.min(26, scrollVel * 0.5 + delta * 0.42));
+            scheduleRender();
+          },
+          { passive: true },
+        );
+        window.addEventListener('resize', () => {
+          seedStars();
+          if (reduced) drawStaticStars();
+          else scheduleRender();
+        });
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') scheduleRender();
+        });
+        window.addEventListener('blog-theme-wave', (event) => {
+          const detail = (event as CustomEvent<{ x: number; y: number; radius: number }>).detail;
+          if (detail) spawnStarBurst(detail.x, detail.y, Math.min(detail.radius, 900));
+        });
+
+        const themeObserver = new MutationObserver(() => {
+          refreshPalette();
+          if (reduced) drawStaticStars();
+          else scheduleRender();
+        });
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      }
+    }
+
+    // 2. 滚入弹性弹出 + 桌面立体 3D 悬停弹出 + 局部表面微光 + 滚动视差
+    const setupPageInteractions = () => {
+      if (reduced) return;
+
+      const revealEls = Array.from(document.querySelectorAll<HTMLElement>('[data-orbital-reveal]'));
+      if (revealEls.length > 0 && 'IntersectionObserver' in window) {
+        document.documentElement.classList.add('orbital-anim-ready');
+        const observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (!entry.isIntersecting) return;
+              (entry.target as HTMLElement).classList.add('is-orbital-revealed');
+              observer.unobserve(entry.target);
+            });
+          },
+          { rootMargin: '0px 0px -6% 0px', threshold: 0.06 },
+        );
+
+        revealEls.forEach((el) => {
+          const delay = Number(el.dataset.orbitalDelay || '0');
+          el.style.setProperty('--orb-delay', `${delay}ms`);
+          const rect = el.getBoundingClientRect();
+          if (rect.top < window.innerHeight * 0.94) {
+            requestAnimationFrame(() => el.classList.add('is-orbital-revealed'));
+          } else {
+            observer.observe(el);
+          }
+        });
+      }
+
+      const popPanels = Array.from(document.querySelectorAll<HTMLElement>('.orbital-pop-panel'));
+      popPanels.forEach((panel) => {
+        if (panel.dataset.orbBound === 'true') return;
+        panel.dataset.orbBound = 'true';
+        panel.addEventListener(
+          'pointermove',
+          (event) => {
+            const rect = panel.getBoundingClientRect();
+            panel.style.setProperty('--orb-x', `${event.clientX - rect.left}px`);
+            panel.style.setProperty('--orb-y', `${event.clientY - rect.top}px`);
+            panel.dataset.orbLit = 'true';
+            if (event.pointerType === 'touch') return;
+            const px = (event.clientX - rect.left) / Math.max(1, rect.width) - 0.5;
+            const py = (event.clientY - rect.top) / Math.max(1, rect.height) - 0.5;
+            panel.style.setProperty('--orb-tilt-x', `${(-py * 4.2).toFixed(2)}deg`);
+            panel.style.setProperty('--orb-tilt-y', `${(px * 5.2).toFixed(2)}deg`);
+          },
+          { passive: true },
+        );
+        panel.addEventListener('pointerleave', () => {
+          panel.dataset.orbLit = 'false';
+          panel.style.setProperty('--orb-tilt-x', '0deg');
+          panel.style.setProperty('--orb-tilt-y', '0deg');
+        });
+      });
+    };
+
+    // 滚动视差 & 顶栏滚动紧致态
+    let scrollRaf = 0;
+    const applyScrollFx = () => {
+      scrollRaf = 0;
+      const y = window.scrollY;
+      const dockPanel = document.querySelector<HTMLElement>('.dock-panel');
+      if (dockPanel) dockPanel.classList.toggle('dock-panel--scrolled', y > 48);
+      if (reduced) return;
+
+      const orbitsSvg = document.querySelector<SVGElement>('.orbital-scene__orbits');
+      if (orbitsSvg && y < window.innerHeight * 1.4) {
+        const shift = Math.min(84, y * 0.13);
+        const rot = (y * 0.012).toFixed(3);
+        orbitsSvg.style.transform = `translate3d(0, ${shift.toFixed(1)}px, 0) rotate(${rot}deg)`;
+      }
+
+      const parallaxEls = document.querySelectorAll<HTMLElement>('[data-orbital-parallax]');
+      if (window.innerWidth >= 1024) {
+        const vh = window.innerHeight || 900;
+        parallaxEls.forEach((el) => {
+          const range = Number(el.dataset.orbitalParallax || '18');
+          const rect = el.getBoundingClientRect();
+          const progress = (rect.top + rect.height * 0.5 - vh * 0.5) / vh;
+          const offset = Math.max(-range, Math.min(range, progress * range));
+          el.style.transform = `translate3d(0, ${offset.toFixed(1)}px, 0)`;
+        });
+      } else {
+        parallaxEls.forEach((el) => {
+          el.style.transform = '';
+        });
+      }
+    };
+
+    const scheduleScrollFx = () => {
+      if (!scrollRaf) scrollRaf = requestAnimationFrame(applyScrollFx);
+    };
+
+    setupPageInteractions();
+    applyScrollFx();
+    window.addEventListener('scroll', scheduleScrollFx, { passive: true });
+    window.addEventListener('resize', scheduleScrollFx, { passive: true });
+    document.addEventListener('astro:page-load', () => {
+      setupPageInteractions();
+      applyScrollFx();
+    });
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initOrbitalEffects, { once: true });
+  } else {
+    initOrbitalEffects();
+  }
+</script>

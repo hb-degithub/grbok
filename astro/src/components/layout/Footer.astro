@@ -4,17 +4,25 @@ import FooterFriendLinks from '../links/FooterFriendLinks';
 const currentYear = new Date().getFullYear();
 ---
 
-<footer class="relative z-10 mt-16 sm:mt-20 border-t border-[var(--sf-line)] bg-[var(--sf-canvas)]">
+<footer class="orbital-footer relative z-10 mt-16 sm:mt-20 bg-[var(--sf-canvas)]">
+  <div class="orbital-footer__glowline" aria-hidden="true"></div>
   <div class="mx-auto max-w-[1180px] px-[var(--sf-pad)] py-10 sm:py-12">
     <div class="flex flex-col items-center gap-6 sm:flex-row sm:items-start sm:justify-between">
-      <!-- 站点信息 -->
+      <!-- 站点信息与定制轨道几何徽标 -->
       <div class="flex flex-col items-center gap-2 text-center sm:items-start sm:text-left">
-        <div class="flex items-center gap-2">
-          <span class="flex h-8 w-8 items-center justify-center rounded-[4px] border border-[var(--sf-line-strong)] text-sm font-bold text-[var(--sf-ink)]">B</span>
-          <span class="text-sm font-semibold text-[var(--sf-ink)]">{SITE_CONFIG.name}</span>
+        <div class="flex items-center gap-2.5">
+          <span class="orbital-footer__emblem" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 28 28" fill="none">
+              <circle cx="14" cy="14" r="10.5" stroke="currentColor" stroke-width="1.25" opacity="0.34" />
+              <ellipse cx="14" cy="14" rx="10.5" ry="4.8" transform="rotate(-28 14 14)" stroke="var(--sf-accent)" stroke-width="1.45" />
+              <circle cx="14" cy="14" r="2.2" fill="var(--sf-accent)" />
+              <circle cx="22.4" cy="9.4" r="1.4" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">{SITE_CONFIG.name}</span>
         </div>
-        <p class="text-xs text-[var(--sf-ink-2)] max-w-xs">{SITE_CONFIG.description}</p>
-        <p class="text-xs text-[var(--sf-ink-3)]">&copy; {currentYear} {SITE_CONFIG.author}. All rights reserved.</p>
+        <p class="max-w-xs text-xs leading-relaxed text-[var(--sf-ink-2)]">{SITE_CONFIG.description}</p>
+        <p class="font-mono text-caption text-[var(--sf-ink-3)]">&copy; {currentYear} {SITE_CONFIG.author}. All rights reserved.</p>
       </div>
 
       <!-- 社交链接 -->
@@ -24,7 +32,7 @@ const currentYear = new Date().getFullYear();
             href={link.url}
             target="_blank"
             rel="noopener noreferrer"
-            class="flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-[4px] border border-[var(--sf-line)] text-[var(--sf-ink-3)] transition-colors hover:border-[var(--sf-accent)] hover:text-[var(--sf-accent)]"
+            class="orbital-footer__social flex h-11 w-11 sm:h-9 sm:w-9 items-center justify-center rounded-[6px] border border-[var(--sf-line)] text-[var(--sf-ink-3)]"
             aria-label={link.name}
           >
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -76,6 +84,49 @@ const currentYear = new Date().getFullYear();
 </footer>
 
 <style>
+  .orbital-footer__glowline {
+    height: 1px;
+    width: 100%;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--sf-line) 20%,
+      var(--sf-accent) 50%,
+      var(--sf-line) 80%,
+      transparent 100%
+    );
+    opacity: 0.65;
+  }
+
+  .orbital-footer__emblem {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    border: 1px solid var(--sf-line);
+    background: var(--sf-surface-elevated);
+    color: var(--sf-ink);
+    box-shadow: inset 0 1px 0 var(--sf-hairline), var(--sf-shadow-panel);
+  }
+
+  .orbital-footer__social {
+    background: var(--sf-surface-elevated);
+    transition:
+      border-color 160ms ease,
+      color 160ms ease,
+      transform 180ms var(--ease-spring),
+      box-shadow 180ms ease;
+  }
+
+  .orbital-footer__social:hover {
+    border-color: var(--sf-accent);
+    color: var(--sf-accent-ink);
+    box-shadow: 0 6px 16px -10px var(--sf-accent-glow);
+    transform: translateY(-2px);
+  }
+
   .beian-link, .beian-link:visited {
     display: inline-flex;
     align-items: center;
