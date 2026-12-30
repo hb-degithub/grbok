@@ -199,7 +199,7 @@
             for (let i = 1; i < trail.length; i++) {
               const p0 = trail[i - 1];
               const p1 = trail[i];
-              const age = 1 - (now - p1.bornAt) / TRAIL_LIFE;
+              const age = Math.max(0, Math.min(1, 1 - Math.max(0, now - p1.bornAt) / TRAIL_LIFE));
               const ratio = i / (trail.length - 1);
               const energy = Math.max(0, age * ratio);
               if (energy <= 0.01) continue;
@@ -237,7 +237,9 @@
             }
           }
 
-          const headAge = head.active ? Math.max(0, 1 - (now - head.lastMoveAt) / 700) : 0;
+          const headAge = head.active
+            ? Math.max(0, Math.min(1, 1 - Math.max(0, now - head.lastMoveAt) / 700))
+            : 0;
           if (headAge > 0.02 && head.x > -9000) {
             const halo = ctx.createRadialGradient(head.x, head.y, 0, head.x, head.y, 40);
             halo.addColorStop(0, `rgba(${palette.glowRgb}, ${palette.haloOpacity * headAge})`);
@@ -265,12 +267,12 @@
 
           for (let i = dust.length - 1; i >= 0; i--) {
             const p = dust[i];
-            const elapsed = now - p.bornAt;
+            const elapsed = Math.max(0, now - p.bornAt);
             if (elapsed >= p.life) {
               dust.splice(i, 1);
               continue;
             }
-            const t = 1 - elapsed / p.life;
+            const t = Math.max(0, Math.min(1, 1 - elapsed / p.life));
             const cosC = Math.cos(p.curve);
             const sinC = Math.sin(p.curve);
             const nvx = p.vx * cosC - p.vy * sinC;
@@ -289,14 +291,14 @@
 
           for (let i = rings.length - 1; i >= 0; i--) {
             const rg = rings[i];
-            const progress = (now - rg.bornAt) / rg.life;
+            const progress = Math.max(0, (now - rg.bornAt) / rg.life);
             if (progress >= 1) {
               rings.splice(i, 1);
               continue;
             }
             const eased = 1 - Math.pow(1 - progress, 3);
-            const curR = rg.radius + (rg.maxRadius - rg.radius) * eased;
-            const alpha = (1 - progress) * 0.42;
+            const curR = Math.max(0.5, rg.radius + (rg.maxRadius - rg.radius) * eased);
+            const alpha = Math.max(0, (1 - progress) * 0.42);
             ctx.strokeStyle = `rgba(${palette.trailRgb}, ${alpha})`;
             ctx.lineWidth = 1.2;
             ctx.beginPath();
@@ -517,11 +519,11 @@
       if (dockPanel) dockPanel.classList.toggle('dock-panel--scrolled', y > 48);
       if (reduced) return;
 
-      const orbitsSvg = document.querySelector<SVGElement>('.orbital-scene__orbits');
-      if (orbitsSvg && y < window.innerHeight * 1.4) {
-        const shift = Math.min(84, y * 0.13);
+      const orbitsLayer = document.querySelector<SVGGElement>('.orbital-scene__parallax');
+      if (orbitsLayer && y < window.innerHeight * 1.4) {
+        const shift = Math.min(24, y * 0.04);
         const rot = (y * 0.012).toFixed(3);
-        orbitsSvg.style.transform = `translate3d(0, ${shift.toFixed(1)}px, 0) rotate(${rot}deg)`;
+        orbitsLayer.style.transform = `translate3d(0, ${shift.toFixed(1)}px, 0) rotate(${rot}deg)`;
       }
 
       const parallaxEls = document.querySelectorAll<HTMLElement>('[data-orbital-parallax]');

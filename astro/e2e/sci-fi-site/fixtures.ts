@@ -98,6 +98,16 @@ const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-headers': '*',
 };
 
+function corsHeadersFor(origin?: string): Record<string, string> {
+  if (!origin) return CORS_HEADERS;
+  return {
+    ...CORS_HEADERS,
+    'access-control-allow-origin': origin,
+    'access-control-allow-credentials': 'true',
+    vary: 'Origin',
+  };
+}
+
 const EMPTY_LIST = () => ({ page: 1, perPage: 20, totalItems: 0, totalPages: 0, items: [] });
 
 /**
@@ -120,16 +130,17 @@ export async function mockPocketBase(page: Page) {
   await mockLocalPublicApis(page);
   await page.route(PB_ROUTE, async (route) => {
     const req = route.request();
+    const headers = corsHeadersFor(req.headers()['origin']);
     if (req.method() === 'OPTIONS') {
-      return route.fulfill({ status: 204, headers: CORS_HEADERS });
+      return route.fulfill({ status: 204, headers });
     }
     const url = new URL(req.url());
     if (url.pathname.startsWith('/api/files/')) {
-      return route.fulfill({ status: 404, headers: CORS_HEADERS, body: '' });
+      return route.fulfill({ status: 404, headers, body: '' });
     }
     return route.fulfill({
       status: 200,
-      headers: { ...CORS_HEADERS, 'content-type': 'application/json' },
+      headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify(EMPTY_LIST()),
     });
   });
