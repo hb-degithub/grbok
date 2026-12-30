@@ -216,33 +216,32 @@ function tasks(c) {
   secure(c, 'ESA_TASKS_VIEWED');
   var records = $app.dao().findRecordsByFilter(TASKS_COLLECTION, 'id != ""', '-created', 20, 0);
 
-  // 对 submitted 状态的记录按需回源同步（DescribePurgeTasks），失败不阻断列表
+  // 对 submitted 状态的记录按需回源同步（DescribePurgeTasks），失败不阻断列表。
+  // 与 purge() 一致：未保存手动凭证时传 null，由 admin-auth 回退到 .env / ECS STS 凭证。
   var synced = 0;
-  var credentials = config.resolve($app.dao());
-  if (credentials) {
-    for (var i = 0; i < records.length && synced < MAX_SYNC_PER_LIST; i++) {
-      var record = records[i];
-      if (String(record.getString('status')) !== 'submitted') continue;
-      var taskId = String(record.getString('task_id') || '');
-      if (!taskId) continue;
-      synced++;
-      try {
-        var remote = gateway.describeTasks(credentials, taskId);
-        for (var j = 0; j < remote.length; j++) {
-          if (String(remote[j].taskId) === taskId) {
-            var next = mapRemoteStatus(remote[j]);
-            if (next !== 'submitted') {
-              record.set('status', next);
-              if (next === 'failed' && remote[j].error) {
-                record.set('message', String(remote[j].error).slice(0, 512));
-              }
-              $app.dao().saveRecord(record);
+  var credentials = config.resolve($app.dao()) || null;
+  for (var i = 0; i < records.length && synced < MAX_SYNC_PER_LIST; i++) {
+    var record = records[i];
+    if (String(record.getString('status')) !== 'submitted') continue;
+    var taskId = String(record.getString('task_id') || '');
+    if (!taskId) continue;
+    synced++;
+    try {
+      var remote = gateway.describeTasks(credentials, taskId);
+      for (var j = 0; j < remote.length; j++) {
+        if (String(remote[j].taskId) === taskId) {
+          var next = mapRemoteStatus(remote[j]);
+          if (next !== 'submitted') {
+            record.set('status', next);
+            if (next === 'failed' && remote[j].error) {
+              record.set('message', String(remote[j].error).slice(0, 512));
             }
-            break;
+            $app.dao().saveRecord(record);
           }
+          break;
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
   }
 
   return c.json(200, {

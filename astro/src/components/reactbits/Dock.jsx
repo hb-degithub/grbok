@@ -144,6 +144,8 @@ export default function Dock({
     targetX: 0,
     targetW: baseItemSize,
     targetH: baseItemSize,
+    targetEl: null,
+    trackingHover: false,
     vx: 0,
     vw: 0,
     vh: 0,
@@ -155,11 +157,14 @@ export default function Dock({
   const activeIndex = useMemo(() => items.findIndex(item => item.active), [items]);
 
   const moveLiquidToElement = useCallback(
-    (el, instant = false) => {
+    (el, instant = false, isHoverTarget = false) => {
       const pill = liquidRef.current;
       const panel = panelRef.current;
       const st = liquidState.current;
       if (!pill || !panel) return;
+
+      st.targetEl = el ?? null;
+      st.trackingHover = Boolean(isHoverTarget && el);
 
       if (!el) {
         st.visible = false;
@@ -194,7 +199,18 @@ export default function Dock({
 
       const step = () => {
         st.raf = 0;
-        const stiffness = 0.2;
+        // 悬停或放大回弹期间实时同步目标图标尺寸与 offsetLeft，避免 46px→62px 放大错位
+        if (st.targetEl && st.targetEl.isConnected) {
+          const liveW = st.targetEl.offsetWidth;
+          const liveH = st.targetEl.offsetHeight;
+          if (liveW > 0 && liveH > 0) {
+            st.targetX = st.targetEl.offsetLeft;
+            st.targetW = liveW;
+            st.targetH = liveH;
+          }
+        }
+
+        const stiffness = 0.22;
         const damping = 0.68;
         st.vx = (st.vx + (st.targetX - st.x) * stiffness) * damping;
         st.vw = (st.vw + (st.targetW - st.w) * stiffness) * damping;
@@ -204,21 +220,24 @@ export default function Dock({
         st.h += st.vh;
 
         const speed = Math.abs(st.vx);
-        const stretchX = Math.min(0.36, speed * 0.022);
-        const squashY = Math.min(0.18, speed * 0.01);
-        const skew = Math.max(-6, Math.min(6, st.vx * 0.3));
+        const stretchX = Math.min(0.34, speed * 0.02);
+        const squashY = Math.min(0.16, speed * 0.009);
+        const skew = Math.max(-5.5, Math.min(5.5, st.vx * 0.28));
 
         pill.style.opacity = st.visible ? '1' : '0';
         pill.style.width = `${Math.max(24, st.w)}px`;
         pill.style.height = `${Math.max(24, st.h)}px`;
         pill.style.transform = `translate3d(${st.x}px, 0, 0) scaleX(${(1 + stretchX).toFixed(4)}) scaleY(${(1 - squashY).toFixed(4)}) skewX(${skew.toFixed(2)}deg)`;
 
-        if (
+        const unsettled =
           Math.abs(st.targetX - st.x) > 0.14 ||
           Math.abs(st.vx) > 0.08 ||
           Math.abs(st.targetW - st.w) > 0.14 ||
-          Math.abs(st.vw) > 0.08
-        ) {
+          Math.abs(st.vw) > 0.08 ||
+          Math.abs(st.targetH - st.h) > 0.14 ||
+          Math.abs(st.vh) > 0.08;
+
+        if (unsettled || st.trackingHover) {
           st.raf = window.requestAnimationFrame(step);
         } else {
           st.x = st.targetX;
@@ -241,7 +260,7 @@ export default function Dock({
   const syncToActive = useCallback(
     (instant = false) => {
       const activeEl = activeIndex >= 0 ? itemRefs.current[activeIndex] ?? null : null;
-      moveLiquidToElement(activeEl, instant);
+      moveLiquidToElement(activeEl, instant, false);
     },
     [activeIndex, moveLiquidToElement],
   );
@@ -312,7 +331,7 @@ export default function Dock({
             hasPopup={item.hasPopup}
             expanded={item.expanded}
             prefersReducedMotion={prefersReducedMotion}
-            onLiquidTarget={el => moveLiquidToElement(el, false)}
+            onLiquidTarget={el => moveLiquidToElement(el, false, true)}
             registerRef={node => {
               itemRefs.current[index] = node;
             }}
