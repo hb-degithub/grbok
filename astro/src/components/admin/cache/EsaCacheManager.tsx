@@ -129,7 +129,15 @@ export default function EsaCacheManager() {
 
   const configured = config?.configured === true;
   const configEnabled = config?.enabled === true;
-  const purgeDisabled = purging || !configured || !configEnabled;
+  // 2026-09-18 起后端已支持「手动覆盖凭证 → admin-auth .env 环境变量 → ECS RAM 角色 STS」三级回退，
+  // 因此数据库未填写手动凭证时不得锁死刷新按钮；若三者皆未配置，后端会返回明确的 ESA_NOT_CONFIGURED。
+  const purgeDisabled = loading || purging;
+  const configStatusLabel = configured
+    ? (configEnabled ? '手动凭证已启用' : '手动凭证已停用（回退服务端默认）')
+    : '服务端默认凭证（.env / STS）';
+  const configStatusTone = configured
+    ? (configEnabled ? CONFIG_TONE.enabled : CONFIG_TONE.idle)
+    : CONFIG_TONE.enabled;
 
   return (
     <div className="mx-auto min-w-0 max-w-5xl space-y-6">
@@ -151,15 +159,18 @@ export default function EsaCacheManager() {
       {/* 凭证配置 */}
       <section className={PANEL}>
         <div className={PANEL_HEAD}>
-          <h2 className="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">ESA API 凭证</h2>
+          <h2 className="text-sm font-semibold tracking-tight text-[var(--sf-ink)]">ESA API 凭证（可选手动覆盖）</h2>
           <span className={HAIRLINE} aria-hidden="true" />
           {config && (
-            <span className={cn(CHIP, configured && configEnabled ? CONFIG_TONE.enabled : configured ? CONFIG_TONE.idle : CONFIG_TONE.unset)}>
-              {configured ? (configEnabled ? '已启用' : '已配置未启用') : '未配置'}
+            <span className={cn(CHIP, configStatusTone)}>
+              {configStatusLabel}
             </span>
           )}
         </div>
         <div className={PANEL_BODY}>
+          <p className="mb-4 break-words text-xs leading-relaxed text-[var(--sf-ink-2)] [overflow-wrap:anywhere]">
+            未填写手动覆盖凭证时，刷新请求会自动回退到服务器 <code className="rounded-[2px] border border-[var(--sf-line)] bg-[var(--sf-canvas)] px-1 font-mono text-caption text-[var(--sf-ink)]">admin-auth</code> 的环境变量（<code className="font-mono text-caption">ESA_ACCESS_KEY_ID</code> / <code className="font-mono text-caption">ESA_SITE_ID</code>）或 ECS RAM 角色 STS 凭证；下方表单仅用于在后台手动覆盖。
+          </p>
           {loading ? (
             <div className="h-24 animate-pulse rounded-[3px] border border-[var(--sf-line-soft)] bg-[var(--sf-canvas)]" aria-hidden="true" />
           ) : (
